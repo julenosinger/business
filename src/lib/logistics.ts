@@ -128,6 +128,7 @@ export type ErrorCode =
   | 'decision_required'
   | 'return_not_arrived'
   | 'invalid_resolution'
+  | 'excess_not_confirmed'
 
 export type Outcome<T> = { ok: true; data: AppData; value: T } | { ok: false; errors: ErrorCode[] }
 

@@ -8,9 +8,6 @@ import { t } from '@/lib/i18n'
 import type { Shipment } from '@/lib/types'
 import { dateTimeText, explain } from './labels'
 
-const discrepancyLabel = (d: string): string =>
-  d === 'short' ? t('Falta', 'Short') : d === 'over' ? t('Sobra', 'Over') : d === 'damaged' ? t('Danificado', 'Damaged') : t('Ok', 'OK')
-
 interface Row {
   received: string
   damaged: string
@@ -18,7 +15,8 @@ interface Row {
 
 /**
  * Recebimento de mercadorias de uma remessa de entrada. É o único ponto da logística que soma estoque:
- * só depois de a remessa ter chegado, só com a conferência confirmada e uma única vez.
+ * só depois de a remessa ter chegado, só com a conferência confirmada. Compra ligada aceita recebimentos
+ * parciais sucessivos e excedentes (com confirmação explícita), sem nunca duplicar estoque.
  */
 export function ReceivingPanel({ s }: { s: Shipment }) {
   const { data, receiveShipmentGoods } = useStore()
@@ -26,6 +24,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
   const [rows, setRows] = useState<Record<string, Row>>({})
   const [notes, setNotes] = useState('')
   const [choice, setChoice] = useState<'post' | 'already_counted' | ''>('')
+  const [allowExcess, setAllowExcess] = useState(false)
   const [error, setError] = useState('')
 
   if (s.direction !== 'inbound') return null
@@ -37,43 +36,52 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     )
   }
 
-  const receipt = s.receiptId ? data.receipts.find((r) => r.id === s.receiptId) : undefined
   const purchase = s.orderRef?.kind === 'purchase' && s.orderRef.id ? data.purchases.find((p) => p.id === s.orderRef?.id) : undefined
-  const row = (id: string, qty: number): Row => rows[id] ?? { received: String(qty), damaged: '0' }
+  const receipts = data.receipts.filter((r) => r.shipmentId === s.id)
+  const totalQty = purchase ? purchase.items.reduce((sum, i) => sum + i.qty, 0) : 0
+  const receivedQty = purchase?.receivedQty ?? 0
+  const receivedByItem = new Map<string, number>()
+  for (const r of receipts) {
+    for (const l of r.lines) receivedByItem.set(l.itemId, (receivedByItem.get(l.itemId) ?? 0) + l.acceptedQty)
+  }
+
   const num0 = (v: string): number => (v.trim() === '' ? NaN : parseNum(v))
+  const row = (id: string, qty: number): Row => {
+    const already = receivedByItem.get(id) ?? 0
+    return rows[id] ?? { received: String(Math.max(0, qty - already)), damaged: '0' }
+  }
+
   // Remessa ligada a compra pode ser recebida direto de `ready` (compra "aguardar recebimento").
   const linkedPurchase = s.orderRef?.kind === 'purchase' && !!s.orderRef.id
   const canReceive = s.status === 'delivered' || (s.status === 'ready' && linkedPurchase)
+  const fullyReceived = purchase ? receivedQty >= totalQty : receipts.length > 0
 
-  if (receipt) {
+  if (fullyReceived) {
     return (
       <section aria-label={t('Recebimento', 'Goods receipt')} className="space-y-2 rounded-xl border border-line p-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <PackageOpen size={16} className="text-violet" /> {t('Recebimento', 'Goods receipt')} · <span className="mono">{receipt.id}</span>
+            <PackageOpen size={16} className="text-violet" /> {t('Recebimento', 'Goods receipt')} · <span className="mono">{receipts.map((r) => r.id).join(', ')}</span>
           </h3>
           <Badge tone="ok">{t('Recebida', 'Received')}</Badge>
         </div>
         <ul className="divide-y divide-line rounded-lg border border-line">
-          {receipt.lines.map((l) => (
-            <li key={l.itemId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-              <span className="min-w-0 flex-1 truncate">{l.name}</span>
+          {s.items.map((i) => (
+            <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate">{i.name}</span>
               <span className="num shrink-0 text-xs text-muted">
-                {t('previsto', 'expected')} {num(l.expectedQty)} · {t('recebido', 'received')} {num(l.receivedQty)}
-                {l.damagedQty ? ` · ${t('danificado', 'damaged')} ${num(l.damagedQty)}` : ''} · {t('aceito', 'accepted')} <b className="text-ink">{num(l.acceptedQty)}</b>
+                {t('previsto', 'expected')} {num(i.qty)} · {t('recebido', 'received')} <b className="text-ink">{num(receivedByItem.get(i.id) ?? 0)}</b>
               </span>
-              {l.discrepancy !== 'none' ? <Badge tone="warn">{discrepancyLabel(l.discrepancy)}</Badge> : null}
             </li>
           ))}
         </ul>
-        <p className="text-sm text-muted">
-          {receipt.stockMode === 'posted'
-            ? t('Estoque atualizado com as quantidades aceitas.', 'Stock updated with the accepted quantities.')
-            : t('Estoque não alterado: já estava lançado antes do recebimento.', 'Stock not changed: it was already counted before receiving.')}
-        </p>
-        {receipt.notes ? <p className="text-sm text-muted">{receipt.notes}</p> : null}
+        {receipts[0]?.stockMode === 'already_counted' ? (
+          <p className="text-sm text-muted">{t('Estoque não alterado: já estava lançado antes do recebimento.', 'Stock not changed: it was already counted before receiving.')}</p>
+        ) : (
+          <p className="text-sm text-muted">{t('Estoque atualizado com as quantidades aceitas.', 'Stock updated with the accepted quantities.')}</p>
+        )}
         <p className="text-xs text-subtle">
-          {dateTimeText(receipt.receivedAt)} · {t('conferido por', 'checked by')} {receipt.receivedBy}
+          {dateTimeText(receipts[0]?.receivedAt ?? '')} · {t('conferido por', 'checked by')} {receipts[0]?.receivedBy}
         </p>
       </section>
     )
@@ -95,6 +103,8 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     return Number.isFinite(rec) && Number.isFinite(dmg) ? Math.max(0, rec - dmg) : 0
   })
   const toStock = s.items.reduce((sum, i, idx) => sum + (i.productId ? (accepted[idx] ?? 0) : 0), 0)
+  const potentialExcess = purchase ? receivedQty + toStock - totalQty : 0
+  const partial = receivedQty > 0 && receivedQty < totalQty
 
   const confirm = () => {
     const res = receiveShipmentGoods(s.id, {
@@ -104,6 +114,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
       }),
       notes,
       stockChoice: choice || undefined,
+      allowExcess,
     })
     if (!res.ok) {
       setError(explain(res.errors))
@@ -112,6 +123,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     toast.success(res.value.stockMode === 'posted' ? t('Recebimento confirmado e estoque atualizado.', 'Receipt confirmed and stock updated.') : t('Recebimento confirmado (estoque já lançado).', 'Receipt confirmed (stock already counted).'))
     setOpen(false)
     setError('')
+    setAllowExcess(false)
   }
 
   return (
@@ -120,8 +132,15 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
         <h3 className="flex items-center gap-2 text-sm font-semibold">
           <PackageOpen size={16} className="text-violet" /> {t('Recebimento de mercadorias', 'Goods receipt')}
         </h3>
-        <Badge tone="warn">{t('Aguardando conferência', 'Awaiting check')}</Badge>
+        {partial ? <Badge tone="warn">{t('Parcial', 'Partial')}</Badge> : <Badge tone="warn">{t('Aguardando conferência', 'Awaiting check')}</Badge>}
       </div>
+
+      {purchase && receivedQty > 0 ? (
+        <p className="rounded-lg border border-line bg-fill/5 p-2.5 text-sm text-muted">
+          {t('Já recebido', 'Already received')}: <b className="text-ink">{num(receivedQty)}</b> {t('de', 'of')} <b className="text-ink">{num(totalQty)}</b> {t('unidades.', 'units.')}
+        </p>
+      ) : null}
+
       {!open ? (
         <>
           <p className="text-sm text-muted">{t('A remessa chegou. Confira as quantidades e a condição antes de confirmar. O estoque ainda não foi alterado.', 'The shipment arrived. Check quantities and condition before confirming. Stock has not changed yet.')}</p>
@@ -136,10 +155,11 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
           <ul className="space-y-2">
             {s.items.map((i, idx) => {
               const r = row(i.id, i.qty)
+              const already = receivedByItem.get(i.id) ?? 0
               return (
                 <li key={i.id} className="rounded-lg border border-line p-2.5">
                   <p className="text-sm font-medium">
-                    {i.name} <span className="text-xs text-subtle">· {t('previsto', 'expected')} {num(i.qty)}</span>
+                    {i.name} <span className="text-xs text-subtle">· {t('previsto', 'expected')} {num(i.qty)}{already > 0 ? ` · ${t('já recebido', 'already received')} ${num(already)}` : ''}</span>
                   </p>
                   <div className="mt-2 grid grid-cols-3 gap-2">
                     <Field label={t('Recebido', 'Received')}>
@@ -161,8 +181,8 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
           {purchase ? (
             <p className="rounded-lg border border-line bg-fill/5 p-2.5 text-sm text-muted">
               {purchase.stockPosted
-                ? t(`A compra ${purchase.id} já somou o estoque ao ser registrada. O recebimento só confirma a chegada e não soma de novo.`, `Purchase ${purchase.id} already added stock when it was recorded. Receiving only confirms arrival and does not add it again.`)
-                : t(`A compra ${purchase.id} aguardava recebimento: o estoque aceito (${num(toStock)} un) será somado agora, uma única vez. Itens danificados não entram.`, `Purchase ${purchase.id} was awaiting receipt: the accepted stock (${num(toStock)} units) will be added now, only once. Damaged items are not added.`)}
+                ? t(`A compra ${purchase.id} já somou o estoque ao ser registrada. O recebimento só soma o excedente, quando houver.`, `Purchase ${purchase.id} already added stock when it was recorded. Receiving only adds the excess, if any.`)
+                : t(`A compra ${purchase.id} aguardava recebimento: o estoque aceito (${num(toStock)} un) será somado agora. Itens danificados não entram.`, `Purchase ${purchase.id} was awaiting receipt: the accepted stock (${num(toStock)} units) will be added now. Damaged items are not added.`)}
             </p>
           ) : (
             <fieldset className="space-y-1.5 rounded-lg border border-line p-2.5">
@@ -177,6 +197,16 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
               </label>
             </fieldset>
           )}
+
+          {potentialExcess > 0 ? (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm">
+              <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={allowExcess} onChange={(e) => { setAllowExcess(e.target.checked); setError('') }} />
+              <span className="text-pretty">
+                <span className="font-medium">{t('Receber excedente', 'Receive excess')}</span>
+                <span className="block text-xs text-muted">{t(`Confirma receber ${num(Math.max(0, potentialExcess))} unidade(s) acima do pedido.`, `Confirm receiving ${num(Math.max(0, potentialExcess))} unit(s) above the order.`)}</span>
+              </span>
+            </label>
+          ) : null}
 
           <Field label={t('Observações (obrigatório se houver divergência)', 'Notes (required if there is a discrepancy)')}>
             <textarea className={`${inputCls} min-h-16 py-2`} value={notes} maxLength={300} onChange={(e) => { setNotes(e.target.value); setError('') }} />

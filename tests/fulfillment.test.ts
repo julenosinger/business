@@ -218,10 +218,19 @@ describe('inbound receiving: the only place that adds stock', () => {
     expect(r.data.receipts[0]?.lines[0]).toMatchObject({ expectedQty: 10, receivedQty: 9, damagedQty: 2, acceptedQty: 7, discrepancy: 'damaged' })
     expect(r.data.shipments[0]?.receiptId).toBe('GR-0001')
 
-    // Receber de novo não soma nada.
-    expect(errs(receiveGoods(r.data, id, { lines: lines(r.data, id, 10), notes: '' }, NOW, TODAY, 't'))).toContain('already_received')
+    // Receber o restante (3 unidades) funciona como recebimento parcial.
+    const r2 = receiveGoods(r.data, id, { lines: lines(r.data, id, 3), notes: '' }, NOW, TODAY, 't')
+    if (!r2.ok) throw new Error(r2.errors.join())
+    expect(r2.value.stockMode).toBe('posted')
+    expect(r2.value.posted).toEqual([{ productId: 'p1', qty: 3 }])
+    expect(r2.data.products.find((p) => p.id === 'p1')!.stock).toBe(20) // 17 + 3
+    // Receber acima do restante é excedente: exige confirmação explícita (além da nota da divergência).
+    expect(errs(receiveGoods(r2.data, id, { lines: lines(r2.data, id, 1), notes: 'Excedente informado' }, NOW, TODAY, 't'))).toContain('excess_not_confirmed')
+    expect(errs(receiveGoods(r2.data, id, { lines: lines(r2.data, id, 1), notes: 'Excedente informado', allowExcess: true }, NOW, TODAY, 't'))).toEqual([])
+    // Remessa totalmente recebida não aceita nova baixa.
+    expect(errs(receiveGoods(r2.data, id, { lines: lines(r2.data, id, 0), notes: '' }, NOW, TODAY, 't'))).toContain('already_received')
     // A compra já recebida não aceita nova remessa.
-    expect(errs(createShipment(r.data, inboundInput(), NOW, 't'))).toContain('purchase_already_received')
+    expect(errs(createShipment(r2.data, inboundInput(), NOW, 't'))).toContain('purchase_already_received')
   })
 
   test('purchases already counted by the default flow are confirmed without adding stock', () => {

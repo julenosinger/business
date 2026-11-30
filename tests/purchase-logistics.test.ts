@@ -166,3 +166,66 @@ describe('Compras — "Pago agora" não liquida sem evidência', () => {
     unmount()
   })
 })
+
+describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => {
+  const setup = () => {
+    const { store, unmount } = renderStore()
+    const supplierId = addSupplier(store)
+    const pid = commit(store, (s) => s.addProduct({ sku: 'P1', name: 'Produto', category: 'Geral', unit: 'un', cost: 5, price: 8, stock: 0, minStock: 0 }))
+    commit(store, (s) => s.recordPurchase({ supplierId, paidNow: false, dueDate: '2026-12-31', awaitReceipt: true, items: [{ productId: pid, qty: 10, cost: 8 }] }))
+    const shipment = store().data.shipments.find((s) => s.orderRef?.kind === 'purchase')!
+    const lines = (qty: number) => shipment.items.map((i) => ({ itemId: i.id, receivedQty: qty, damagedQty: 0 }))
+    return { store, unmount, pid, shipment, lines }
+  }
+
+  test('recebimento parcial: recebe menos e o restante depois, somando estoque a cada vez', () => {
+    const { store, unmount, pid, shipment, lines } = setup()
+    const r1 = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(4), notes: 'Recebimento parcial' }))
+    expect(r1.ok).toBe(true)
+    expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(4)
+    expect(store().data.purchases[0]!.receivedQty).toBe(4)
+
+    const r2 = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(6), notes: '' }))
+    expect(r2.ok).toBe(true)
+    expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(10)
+    expect(store().data.purchases[0]!.receivedQty).toBe(10)
+    expect(store().data.receipts).toHaveLength(2)
+    unmount()
+  })
+
+  test('excedente sem confirmação é rejeitado e não soma estoque', () => {
+    const { store, unmount, pid, shipment, lines } = setup()
+    const res = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(12), notes: 'Excedente' }))
+    expect(res.ok).toBe(false)
+    if (res.ok) return
+    expect(res.errors).toContain('excess_not_confirmed')
+    expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(0)
+    expect(store().data.purchases[0]!.receivedQty).toBeUndefined()
+    unmount()
+  })
+
+  test('excedente com confirmação soma estoque e fica auditável', () => {
+    const { store, unmount, pid, shipment, lines } = setup()
+    const res = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(12), notes: 'Excedente confirmado', allowExcess: true }))
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(12)
+    expect(store().data.purchases[0]!.receivedQty).toBe(12)
+    const after = store().data.shipments.find((s) => s.orderRef?.kind === 'purchase')!
+    expect(after.events.some((e) => e.kind === 'receipt' && e.fields?.includes('excess'))).toBe(true)
+    unmount()
+  })
+
+  test('remessa totalmente recebida não aceita nova baixa (idempotência)', () => {
+    const { store, unmount, pid, shipment, lines } = setup()
+    const r1 = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(10), notes: '' }))
+    expect(r1.ok).toBe(true)
+    const r2 = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(0), notes: '' }))
+    expect(r2.ok).toBe(false)
+    if (r2.ok) return
+    expect(r2.errors).toContain('already_received')
+    expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(10) // não duplicou
+    expect(store().data.receipts).toHaveLength(1)
+    unmount()
+  })
+})

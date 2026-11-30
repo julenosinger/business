@@ -187,6 +187,7 @@ export function explain(errors: readonly ErrorCode[]): string {
     decision_required: t('Escolha o destino de cada item recebido (reestocar, descartar ou devolver ao fornecedor).', 'Choose what to do with each received item (restock, discard or return to supplier).'),
     return_not_arrived: t('A remessa de retorno ainda não foi entregue.', 'The return shipment has not been delivered yet.'),
     invalid_resolution: t('Escolha a resolução e informe a referência (exigida para reembolso e troca).', 'Choose the resolution and enter a reference (required for refund and replacement).'),
+    excess_not_confirmed: t('Recebimento acima do pedido exige confirmação explícita do excedente.', 'Receiving more than ordered requires explicit confirmation of the excess.'),
   }
   return [...new Set(errors)].map((e) => msg[e]).join(' ')
 }

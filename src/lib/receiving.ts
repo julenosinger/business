@@ -23,6 +23,8 @@ export interface ReceiptInput {
   notes: string
   /** Obrigatório só quando a remessa não está ligada a uma compra registrada. */
   stockChoice?: 'post' | 'already_counted'
+  /** Confirmação explícita para receber quantidade acima da pedida (excedente). */
+  allowExcess?: boolean
 }
 
 export function nextPurchaseId(purchases: readonly { id: string }[]): string {
@@ -154,7 +156,18 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   // recebimento" já cria a remessa pronta para receber). As demais exigem `delivered`.
   const linkedPurchase = cur.orderRef?.kind === 'purchase' && !!cur.orderRef.id
   if (cur.status !== 'delivered' && !(cur.status === 'ready' && linkedPurchase)) return fail('not_delivered')
-  if (cur.receiptId) return fail('already_received')
+  // Remessa sem compra é recebida uma única vez. Com compra, aceita recebimentos parciais (e excedentes,
+  // com confirmação) até a quantidade total ser recebida.
+  if (cur.receiptId && !linkedPurchase) return fail('already_received')
+
+  // Já aceito nesta remessa (por item), para calcular o que ainda falta em recebimentos parciais.
+  const receivedByItem = new Map<string, number>()
+  for (const r of d.receipts) {
+    if (r.shipmentId !== cur.id) continue
+    for (const l of r.lines) {
+      receivedByItem.set(l.itemId, (receivedByItem.get(l.itemId) ?? 0) + l.acceptedQty)
+    }
+  }
 
   // Cada item da remessa precisa ser conferido exatamente uma vez.
   if (input.lines.length !== cur.items.length || new Set(input.lines.map((l) => l.itemId)).size !== cur.items.length) return fail('invalid_receipt')
@@ -164,34 +177,45 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     if (!l || !isQty(l.receivedQty) || !isQty(l.damagedQty) || l.damagedQty > l.receivedQty) return fail('invalid_receipt')
     const received = round2(l.receivedQty)
     const damaged = round2(l.damagedQty)
+    const remainingExpected = round2(Math.max(0, item.qty - (receivedByItem.get(item.id) ?? 0)))
     lines.push({
       itemId: item.id,
       productId: item.productId,
       name: item.name,
       sku: item.sku,
-      expectedQty: item.qty,
+      expectedQty: remainingExpected,
       receivedQty: received,
       damagedQty: damaged,
       acceptedQty: round2(received - damaged),
-      discrepancy: damaged > 0 ? 'damaged' : received < item.qty ? 'short' : received > item.qty ? 'over' : 'none',
+      discrepancy: damaged > 0 ? 'damaged' : received < remainingExpected ? 'short' : received > remainingExpected ? 'over' : 'none',
     })
   }
   const notes = clean(input.notes, 300)
   if (lines.some((l) => l.discrepancy !== 'none') && notes.length < 3) return fail('receipt_note_required')
 
-  // Define se o estoque entra agora (permite recebimentos parciais sucessivos).
   const purchase = cur.orderRef?.kind === 'purchase' && cur.orderRef.id ? d.purchases.find((p) => p.id === cur.orderRef?.id) : undefined
   if (cur.orderRef?.kind === 'purchase' && cur.orderRef.id && !purchase) return fail('unknown_purchase')
-  const totalQty = purchase ? purchase.items.reduce((s, i) => s + i.qty, 0) : 0
-  const receivedSoFar = purchase?.receivedQty ?? 0
+  // Totais da compra (nível da compra) e da remessa (nível da remessa): a remessa pode ser um subconjunto
+  // da compra (remessa parcial) e só aceita até a própria quantidade, com excedente explícito.
+  const purchaseTotalQty = purchase ? purchase.items.reduce((s, i) => s + i.qty, 0) : 0
+  const purchaseReceived = purchase?.receivedQty ?? 0
+  const shipmentTotal = cur.items.reduce((s, i) => s + i.qty, 0)
+  const shipmentReceived = [...receivedByItem.values()].reduce((s, x) => s + x, 0)
+  const acceptedTotal = round2(lines.reduce((s, l) => s + (l.acceptedQty ?? 0), 0))
+  const excessQty = round2(shipmentReceived + acceptedTotal - shipmentTotal)
+
+  // Remessa integralmente recebida (sem excedente) não aceita nova baixa.
+  if (purchase && excessQty <= 0 && shipmentReceived >= shipmentTotal) return fail('already_received')
+  // Excedente (receber acima do pedido da compra) exige confirmação explícita.
+  if (purchase && excessQty > 0 && input.allowExcess !== true) return fail('excess_not_confirmed')
+
+  // Define se o estoque entra agora (permite recebimentos parciais e excedentes sucessivos).
   let stockMode: ReceiptStockMode
   if (purchase) {
-    if (!purchase.stockPosted) {
-      stockMode = 'posted' // primeira entrada de estoque de compra que aguardava recebimento
-    } else if (receivedSoFar > 0 && receivedSoFar < totalQty) {
-      stockMode = 'posted' // recebimento parcial: ainda entra estoque
+    if (excessQty > 0 || !purchase.stockPosted || (purchaseReceived > 0 && purchaseReceived < purchaseTotalQty)) {
+      stockMode = 'posted'
     } else {
-      stockMode = 'already_counted' // compra imediata ou já integralmente recebida
+      stockMode = 'already_counted'
     }
   } else {
     if (input.stockChoice !== 'post' && input.stockChoice !== 'already_counted') return fail('stock_mode_required')
@@ -210,11 +234,11 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       if (!l.productId || l.acceptedQty <= 0) continue
       const product = products.find((p) => p.id === l.productId)
       if (!product) return fail('unknown_product')
-      // Produto na compra: aloca por linha (excedente não é valorizado automaticamente). Fora da compra: custo atual.
+      // Produto na compra: aloca por linha; excedente é valorizado pelo custo atual. Fora da compra: custo atual.
       let value: number
       if (allocQueue.has(l.productId)) {
         const r = allocatePurchaseValue(allocQueue.get(l.productId) ?? [], l.acceptedQty)
-        value = r.value
+        value = r.value + r.excess * product.cost
         if (r.excess > 0) hasExcess = true
       } else {
         value = l.acceptedQty * product.cost
@@ -229,7 +253,6 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     }
   }
 
-  const acceptedTotal = round2(lines.reduce((s, l) => s + (l.acceptedQty ?? 0), 0))
   const receipt: GoodsReceipt = {
     id: receiptId,
     orgId: DEFAULT_ORG,
@@ -248,7 +271,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     products,
     moves: moves.length ? [...moves, ...d.moves] : d.moves,
     receipts: [receipt, ...d.receipts],
-    purchases: purchase && stockMode === 'posted' ? d.purchases.map((p) => (p.id === purchase.id ? { ...p, stockPosted: true, receiptId, receivedQty: round2(receivedSoFar + acceptedTotal) } : p)) : d.purchases,
+    purchases: purchase && stockMode === 'posted' ? d.purchases.map((p) => (p.id === purchase.id ? { ...p, stockPosted: true, receiptId, receivedQty: round2(purchaseReceived + acceptedTotal) } : p)) : d.purchases,
   }
   return { ok: true, data: next, value: { receiptId, stockMode, posted } }
 }
