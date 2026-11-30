@@ -7,6 +7,7 @@ import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { DateField } from '@/components/DateField'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
+import { RecoveryPanel } from './RecoveryPanel'
 import { EntryDrawer } from './EntryDrawer'
 import { explainLedger, reasonText } from './messages'
 import { useStore } from '@/lib/store'
@@ -280,6 +281,8 @@ export function ReconciliationTab() {
   return (
     <div className="space-y-4 sm:space-y-5">
       <AutoPostingPanel />
+
+      <RecoveryPanel />
 
       <div role="group" aria-label={t('Resumo da conciliação', 'Reconciliation summary')} className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <KpiTile tone="ok" icon={<CheckCircle2 size={20} />} label={t('Conferidos', 'Matched')} value={String(summary.matched)} sub={t('Conferem com o razão', 'Match the ledger')} onClick={() => pick('matched')} selected={state === 'matched'} />

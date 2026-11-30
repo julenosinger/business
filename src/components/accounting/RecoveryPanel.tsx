@@ -1,0 +1,94 @@
+import { useMemo } from 'react'
+import { FileSearch, PackageCheck } from 'lucide-react'
+import { toast } from 'sonner'
+import { Badge, Button } from '@/components/ui'
+import { PanelTitle, TCard } from '@/components/ds/Panel'
+import { useStore } from '@/lib/store'
+import { planReconciliation, type ReconItem } from '@/lib/accounting/reconcile-missing'
+import { fmtDate } from '@/lib/format'
+import { t } from '@/lib/i18n'
+
+const kindLabel = (kind: ReconItem['kind']): string =>
+  kind === 'purchase' ? t('Compra', 'Purchase') : kind === 'sale' ? t('Venda', 'Sale') : t('Liquidação', 'Settlement')
+
+const reasonText = (reason?: string): string => {
+  switch (reason) {
+    case 'awaiting_receipt':
+      return t('Aguardando recebimento.', 'Awaiting receipt.')
+    case 'obligation_missing':
+      return t('Obrigação não lançada no razão.', 'Obligation not posted in the ledger.')
+    case 'no_evidence':
+      return t('Sem evidência de pagamento.', 'No payment evidence.')
+    case 'event_pending':
+      return t('Lançamento anterior pendente.', 'Previous posting still pending.')
+    case 'event_rejected':
+      return t('Lançamento anterior rejeitado.', 'Previous posting rejected.')
+    default:
+      return reason ? t('Requer revisão manual.', 'Requires manual review.') : ''
+  }
+}
+
+/**
+ * Recuperação segura (RECONCILIATION 1.0): lista operações sem lançamento no razão (compras, vendas e
+ * liquidações) e aplica apenas os itens `ready`, com idempotência. Operações já lançadas e as novas
+ * (que lançam automaticamente) não aparecem aqui.
+ */
+export function RecoveryPanel() {
+  const { data, reconcileMissing } = useStore()
+  const plan = useMemo(() => planReconciliation(data), [data])
+  const ready = plan.filter((i) => i.status === 'ready')
+  const review = plan.filter((i) => i.status === 'requires_review')
+
+  if (plan.length === 0) return null
+
+  const apply = () => {
+    if (ready.length === 0) return
+    const r = reconcileMissing(ready.map((i) => i.key))
+    if (!r.ok) {
+      toast.error(t('Falha ao recuperar lançamentos.', 'Failed to recover entries.'))
+      return
+    }
+    toast.success(
+      t(
+        `Recuperados: ${r.value.posted} lançado(s), ${r.value.duplicates} já existia(m), ${r.value.rejected} recusado(s).`,
+        `Recovered: ${r.value.posted} posted, ${r.value.duplicates} already existed, ${r.value.rejected} rejected.`,
+      ),
+    )
+  }
+
+  return (
+    <TCard className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:px-5">
+        <PanelTitle
+          icon={<FileSearch size={18} />}
+          title={t('Recuperar lançamentos faltantes', 'Recover missing entries')}
+          subtitle={t('Operações antigas sem lançamento no razão. Nada é alterado além do razão contábil.', 'Old operations without a ledger entry. Nothing changes except the accounting ledger.')}
+        />
+        <div className="flex items-center gap-2">
+          <Badge tone="neutral">{ready.length} {t('prontas', 'ready')}</Badge>
+          {review.length > 0 ? <Badge tone="warn">{review.length} {t('revisão', 'review')}</Badge> : null}
+          <Button small disabled={ready.length === 0} onClick={apply}>
+            <PackageCheck size={15} /> {t('Aplicar todos os seguros', 'Apply all safe')}
+          </Button>
+        </div>
+      </div>
+
+      <ul className="divide-y divide-line">
+        {plan.map((i) => (
+          <li key={i.key} className="flex flex-wrap items-start justify-between gap-3 px-4 py-2.5 sm:px-5">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={i.kind === 'purchase' ? 'accent' : i.kind === 'sale' ? 'ok' : 'neutral'}>{kindLabel(i.kind)}</Badge>
+                <span className="text-sm font-medium">{i.label}</span>
+              </div>
+              <p className="mt-0.5 text-xs text-muted">{fmtDate(i.date)} · {reasonText(i.reason) || t('Pronto para recuperar', 'Ready to recover')}</p>
+            </div>
+            <div className="shrink-0 text-right">
+              {i.status === 'ready' ? <Badge tone="ok">{t('Pronto', 'Ready')}</Badge> : i.status === 'posted' ? <Badge tone="ok">{t('Lançado', 'Posted')}</Badge> : <Badge tone="warn">{t('Revisão', 'Review')}</Badge>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </TCard>
+  )
+}

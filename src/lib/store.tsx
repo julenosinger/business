@@ -44,6 +44,7 @@ import * as chartOps from './accounting/chart-ops'
 import * as reviewOps from './accounting/reviews'
 import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
+import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
 import { fromNumber, toDisplayNumber, EXPONENT, parseRate } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
@@ -555,6 +556,8 @@ export interface Store {
   setAccountingPeriodReview: (key: string) => LedgerResult<{ key: string }>
   /** Reconciliação histórica de compras: aplica os lançamentos propostos (dry-run), com aprovação humana. */
   reconcilePurchases: (ids: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
+  /** Reconciliação unificada (compras + vendas + liquidações): aplica apenas itens seguros selecionados. */
+  reconcileMissing: (keys: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   updateEntry: (id: string, patch: Partial<Entry>) => EntryResult
   removeEntry: (id: string) => EntryResult
   addAccount: (a: Omit<Account, 'id' | 'status' | 'source'> & { source?: Account['source'] }) => string
@@ -932,6 +935,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const again = planPurchaseReconciliation(d).filter((i) => wanted.has(i.purchaseId))
           return { ...d, ledger: applyPurchaseReconciliation(d.ledger, again, mk(d)).ledger }
         }, false)
+        return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
+      },
+      reconcileMissing: (keys) => {
+        const wanted = new Set(keys)
+        const mk = (d: AppData): Ctx => ({ now: new Date().toISOString(), actor: { id: d.settings.owner.trim() || 'local-user', kind: 'user' } })
+        // Replanifica contra o snapshot autoritativo e aplica apenas os itens `ready` selecionados.
+        const selected = planReconciliation(dataRef.current).filter((i) => i.status === 'ready' && wanted.has(i.key))
+        const out = applyReconciliation(dataRef.current.ledger, selected, mk(dataRef.current))
+        replace({ ...dataRef.current, ledger: out.ledger })
         return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
       },
       setLedgerAdapter: (name, on) => set((d) => ({ ...d, ledger: setAdapterFlag(d.ledger, name, on, ledgerCtx(d)) })),

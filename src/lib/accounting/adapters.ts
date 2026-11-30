@@ -86,8 +86,8 @@ export interface SaleInput {
 }
 
 /** Venda: receita (e CMV). A baixa de contas a receber é outro evento, para nunca reconhecer a receita duas vezes. */
-export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: CurrencyCode): AdapterResult {
-  if (!isAdapterEnabled(ledger, 'sales')) return { ok: false, reason: 'adapter_disabled' }
+export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: CurrencyCode, opts?: { forceEnabled?: boolean; imported?: boolean }): AdapterResult {
+  if (!opts?.forceEnabled && !isAdapterEnabled(ledger, 'sales')) return { ok: false, reason: 'adapter_disabled' }
   if (sale.canceled || !sale.id) return { ok: false, reason: 'insufficient_data' }
   if (!DATE_RE.test(sale.date)) return { ok: false, reason: 'invalid_date' }
   const amountMinor = minorOf(sale.total, currency)
@@ -103,7 +103,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
       accountingDate: sale.date,
       currency,
       amountMinor,
-      payload: { paidNow, settleIn: sale.method === 'usdc' && currency === 'USDC' ? 'usdc_wallet' : 'cash', cogsMinor },
+      payload: { paidNow, settleIn: sale.method === 'usdc' && currency === 'USDC' ? 'usdc_wallet' : 'cash', cogsMinor, ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }
@@ -120,8 +120,8 @@ export interface SettlementInput {
   settleIn: 'cash' | 'usdc_wallet' | 'usdc_gateway'
 }
 
-export function settlementEvent(ledger: LedgerState, s: SettlementInput, currency: CurrencyCode): AdapterResult {
-  if (!isAdapterEnabled(ledger, 'payables')) return { ok: false, reason: 'adapter_disabled' }
+export function settlementEvent(ledger: LedgerState, s: SettlementInput, currency: CurrencyCode, opts?: { forceEnabled?: boolean; imported?: boolean }): AdapterResult {
+  if (!opts?.forceEnabled && !isAdapterEnabled(ledger, 'payables')) return { ok: false, reason: 'adapter_disabled' }
   if (!s.accountId || s.sequence < 1) return { ok: false, reason: 'insufficient_data' }
   if (!DATE_RE.test(s.date)) return { ok: false, reason: 'invalid_date' }
   const amountMinor = minorOf(s.amount, currency)
@@ -135,7 +135,7 @@ export function settlementEvent(ledger: LedgerState, s: SettlementInput, currenc
       accountingDate: s.date,
       currency,
       amountMinor,
-      payload: { settleIn: s.settleIn },
+      payload: { settleIn: s.settleIn, ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }
