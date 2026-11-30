@@ -45,6 +45,26 @@ A conta institucional creditada deve estar em **Configurações** (Treasury):
 
 Nenhum segredo vai para o frontend. O fluxo direto não toca no backend nem em cookies de sessão.
 
+## Segurança (GATEWAY-DIRECT 1.1)
+
+A baixa automática só ocorre quando **todas** as verificações passam (defesa em profundidade — o
+`PaymentWatcher` filtra o `Transfer` pelo destinatário e valor exato; o `receiveGatewayDirect` revalida a
+integridade antes de liquidar):
+
+1. **Via correta** — `paymentRail === 'gateway_direct'` e cobrança ainda `open`.
+2. **Rede correta** — `chainId` da cobrança bate com a Arc do ambiente atual.
+3. **GatewayWallet oficial** — o destinatário é o `GatewayWallet` do registro on-chain (nunca uma carteira arbitrária).
+4. **Depositor configurado** — a conta institucional (`treasuryDepositors`/`treasuryRecipients`) existe, é válida
+   (nunca GatewayWallet/GatewayMinter/USDC) e **idêntica** à registrada na cobrança.
+5. **Hash válido + proteção contra replay** — o hash é um `0x…` de 64 hex e **não** foi usado por outra cobrança.
+
+Integridade do `PaymentRequest`: os campos `amount`, `recipient`, `depositor`, `paymentRail`, `chainId`,
+`chainKey`, `accountId` e `fiatAmount` são **imutáveis** após a criação (`updateRequest` ignora tentativas de
+alterá-los em cobranças `gateway_direct`).
+
+Tentativa de baixa inválida é **ignorada** (a conta não muda) e registrada no console do watcher
+(`[gateway-direct] …`) — sem alterar o fluxo feliz, que mantém o toast de sucesso.
+
 ## Como testar
 
 ### Local (sem backend)
