@@ -219,7 +219,7 @@ export interface ApprovalRequest {
 }
 
 export interface LedgerFlags {
-  /** Adaptadores ativos. Somente `cashBook` vem ligado nesta fase. */
+  /** Adaptadores ativos. `sales`, `purchases` e `payables` vêm ligados (FIN-AUTOMATION 1.0). */
   adapters: {
     cashBook: boolean
     sales: boolean

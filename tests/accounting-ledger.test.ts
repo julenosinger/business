@@ -41,8 +41,8 @@ const acct = (over: Partial<Account> = {}): Account => ({ id: 'a1', kind: 'payab
 const bal = (d: AppData, code: string, cur: 'BRL' | 'USDC' = 'BRL'): bigint => trialBalance(d.ledger, { currency: cur })[0]?.rows.find((r) => r.code === code)?.balance ?? 0n
 
 describe('lançamento automático por diferença de estado (atrás de flags)', () => {
-  test('com tudo desligado (padrão) nada é lançado', () => {
-    const prev = base()
+  test('com tudo desligado nada é lançado', () => {
+    const prev = base({ sales: false, purchases: false, payables: false })
     const next = { ...prev, sales: [sale()], entries: [cashIn()] }
     expect(autoPost(prev, next, opts)).toBe(next)
     expect(prev.ledger.flags.adapters.sales).toBe(false)

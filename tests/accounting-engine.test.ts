@@ -262,13 +262,13 @@ describe('pendente, falho e confirmado', () => {
   })
 })
 
-describe('adaptadores preparados ficam desligados por padrão', () => {
+describe('adaptadores preparados — padrão FIN-AUTOMATION 1.0', () => {
   const l = emptyLedger()
-  test('somente o Livro-Caixa vem ligado', () => {
-    expect(l.flags.adapters).toEqual({ cashBook: true, sales: false, purchases: false, payables: false, payroll: false, logistics: false, treasury: false })
-    expect(saleEvent(l, { id: 's1', date: '2026-11-22', total: 10, cogs: 4, method: 'prazo' }, 'BRL')).toEqual({ ok: false, reason: 'adapter_disabled' })
-    expect(purchaseEvent(l, { id: 'p1', date: '2026-11-22', total: 10, paidNow: true, stockPosted: true }, 'BRL')).toEqual({ ok: false, reason: 'adapter_disabled' })
-    expect(settlementEvent(l, { accountId: 'a', kind: 'payable', amount: 1, date: '2026-11-22', sequence: 1, settleIn: 'cash' }, 'BRL')).toEqual({ ok: false, reason: 'adapter_disabled' })
+  test('vendas, compras e contas vêm ligados; folha, logística e tesouraria desligados', () => {
+    expect(l.flags.adapters).toEqual({ cashBook: true, sales: true, purchases: true, payables: true, payroll: false, logistics: false, treasury: false })
+    expect(saleEvent(l, { id: 's1', date: '2026-11-22', total: 10, cogs: 4, method: 'prazo' }, 'BRL').ok).toBe(true)
+    expect(purchaseEvent(l, { id: 'p1', date: '2026-11-22', total: 10, paidNow: true, stockPosted: true }, 'BRL').ok).toBe(true)
+    expect(settlementEvent(l, { accountId: 'a', kind: 'payable', amount: 1, date: '2026-11-22', sequence: 1, settleIn: 'cash' }, 'BRL').ok).toBe(true)
     expect(payrollEvent(l, { accountId: 'a', month: '2026-11', amount: 1, date: '2026-11-22' }, 'BRL')).toEqual({ ok: false, reason: 'adapter_disabled' })
     expect(freightEvent(l, { shipmentId: 's', total: 1, date: '2026-11-22', currency: 'BRL' })).toEqual({ ok: false, reason: 'adapter_disabled' })
   })

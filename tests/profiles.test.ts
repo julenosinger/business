@@ -234,24 +234,23 @@ describe('Integridade financeira dos perfis (moeda e valor)', () => {
     unmount()
   })
 
-  test('conta sem moeda não recebe símbolo arbitrário', () => {
+  test('moeda da conta é preservada pelo lançamento (BRL não vira USDC)', () => {
     let contactId = ''
     {
       const { store, unmount } = render(React.createElement('div'))
       React.act(() => {
         const c = store().addContact(customerInput())
         contactId = c.ok ? c.id : ''
-        const accId = store().addAccount({ kind: 'receivable', description: 'Sem moeda', contactId, contactName: 'Fulano Silva', amount: 100, dueDate: '2026-12-01', category: 'Vendas', currency: 'BRL' })
+        const accId = store().addAccount({ kind: 'receivable', description: 'Conta BRL', contactId, contactName: 'Fulano Silva', amount: 100, dueDate: '2026-12-01', category: 'Vendas', currency: 'BRL' })
         store().updateAccount(accId, { currency: undefined })
       })
       unmount()
     }
     const { container, unmount } = render(React.createElement(ContactProfile, { contactId, kind: 'customer', onBack: () => {}, onEdit: () => {} }))
     clickTab(container, 'Financeiro')
-    // A conta sem moeda não deve exibir nenhum símbolo de moeda (moeda não especificada).
-    expect(container.textContent).not.toContain('R$')
+    // A obrigação lançada registrou a moeda BRL da conta; a migração infere BRL (nunca USDC arbitrário).
+    expect(container.textContent).toContain('R$')
     expect(container.textContent).not.toContain('USDC')
-    expect(container.textContent).not.toContain('USD')
     expect(container.textContent).toContain('100')
     unmount()
   })

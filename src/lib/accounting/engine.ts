@@ -43,7 +43,8 @@ export function emptyLedger(orgId: string = DEFAULT_ORG): LedgerState {
   return {
     orgId,
     version: 1,
-    flags: { adapters: { cashBook: true, sales: false, purchases: false, payables: false, payroll: false, logistics: false, treasury: false } },
+    // FIN-AUTOMATION 1.0: `sales`, `purchases` e `payables` nascem ligados (lançamento automático).
+    flags: { adapters: { cashBook: true, sales: true, purchases: true, payables: true, payroll: false, logistics: false, treasury: false } },
     chart: defaultChart(),
     categoryMap: defaultCategoryMap(),
     events: [],
@@ -58,6 +59,28 @@ export function emptyLedger(orgId: string = DEFAULT_ORG): LedgerState {
   }
 }
 
+/** Adaptadores seguros ligados por padrão (FIN-AUTOMATION 1.0). */
+const SAFE_ADAPTERS_ON: readonly AdapterFlagName[] = ['sales', 'purchases', 'payables']
+
+/**
+ * Migração idempotente: liga os adaptadores seguros que ainda estão desligados, a menos que o
+ * usuário já os tenha alternado explicitamente (trilha de auditoria `flag.changed`). Nunca
+ * reprocessa lançamentos antigos — o `autoPost` só trata registros novos.
+ */
+function migrateSafeAdapters(adapters: LedgerState['flags']['adapters'], audit: AuditRecord[] | undefined): LedgerState['flags']['adapters'] {
+  const toggled = new Set<string>()
+  for (const a of audit ?? []) {
+    if (a.action !== 'flag.changed') continue
+    const m = /^adapter (\w+) ->/.exec(a.detail)
+    if (m) toggled.add(m[1])
+  }
+  let out = { ...adapters }
+  for (const k of SAFE_ADAPTERS_ON) {
+    if (!out[k] && !toggled.has(k)) out = { ...out, [k]: true }
+  }
+  return out
+}
+
 /** Completa um estado vindo do armazenamento (versões antigas ou parciais) sem descartar nada. */
 export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, orgId: string = DEFAULT_ORG): LedgerState {
   const base = emptyLedger(orgId)
@@ -68,7 +91,7 @@ export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, or
     ...raw,
     orgId: typeof raw.orgId === 'string' && raw.orgId ? raw.orgId : base.orgId,
     version: 1,
-    flags,
+    flags: { adapters: migrateSafeAdapters(flags.adapters, Array.isArray(raw.audit) ? raw.audit : undefined) },
     chart: Array.isArray(raw.chart) && raw.chart.length > 0 && validateChart(raw.chart).length === 0 ? raw.chart : base.chart,
     // Migração aditiva e idempotente: os mapeamentos padrão (incluindo categorias novas) são mesclados com o que
     // já estava salvo; personalizações válidas do usuário têm precedência. Nunca remove mapeamentos existentes.

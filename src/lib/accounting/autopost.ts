@@ -15,7 +15,7 @@
  *   sem decisão humana (Centro de Conciliação).
  * - Nunca lança exceção: em caso de erro devolve o estado novo sem alteração no razão.
  */
-import type { Account, AppData, Environment, PurchaseRef, Sale, TreasuryOp } from '../types'
+import type { Account, AppData, CurrencyCode, Environment, PurchaseRef, Sale, TreasuryOp } from '../types'
 import { fromNumber } from './money'
 import { activeEntryForCashEntry, isReversed, postEvent, reverseEntry, type Ctx } from './engine'
 import { purchaseEvent, saleEvent, treasuryEvent } from './adapters'
@@ -128,14 +128,17 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
   // ----- Obrigações (contas a pagar/receber) e baixas --------------------------------------------------------------
   const before = new Map(prev.accounts.map((a) => [a.id, a]))
   const after = new Map(next.accounts.map((a) => [a.id, a]))
-  const minor = (value: number): string | null => {
-    const m = fromNumber(value, currency)
+  const minor = (value: number, cur: CurrencyCode = currency): string | null => {
+    const m = fromNumber(value, cur)
     return m !== null && m > 0n ? m.toString() : null
   }
   const enabledFor = (a: Account): boolean => (a.source === 'payroll' ? flags.payroll : flags.payables)
 
   const postObligation = (a: Account, rev: number): void => {
-    const amountMinor = minor(a.amount)
+    // A obrigação é registrada na MOEDA DA CONTA (nunca adivinhada como a moeda do app): o razão
+    // registra a moeda real da obrigação, permitindo que a migração infira corretamente.
+    const acctCurrency = a.currency ?? currency
+    const amountMinor = minor(a.amount, acctCurrency)
     if (!amountMinor || !/^\d{4}-\d{2}-\d{2}$/.test(opts.today)) return
     if (a.source === 'manual' && flags.payables) {
       post(
@@ -144,7 +147,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           type: a.kind === 'payable' ? 'payable.created' : 'receivable.created',
           source: { module: a.kind === 'payable' ? 'payables' : 'receivables', recordId: a.id },
           accountingDate: opts.today,
-          currency,
+          currency: acctCurrency,
           amountMinor,
           payload: { accountId: a.id, category: a.category, description: a.description.slice(0, 120), revision: rev },
           confirmation: 'confirmed',
@@ -158,7 +161,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           type: 'payroll.accrued',
           source: { module: 'payroll', recordId: a.id },
           accountingDate: opts.today,
-          currency,
+          currency: acctCurrency,
           amountMinor,
           payload: { accountId: a.id, month: a.description.slice(-7) },
           confirmation: 'confirmed',
@@ -189,7 +192,9 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const newSettlements = (a.settlements ?? []).filter((s) => !prevSettlements.has(s.id))
     const postSettlement = (amount: number, date: string, sequence: number, treasuryTx: string | undefined, settlementId?: string, verified?: boolean): void => {
       if (!hasActiveObligation(ledger, a.id)) return
-      const amountMinor = minor(amount)
+      // A baixa acompanha a moeda da conta (consistente com a obrigação lançada).
+      const acctCurrency = a.currency ?? currency
+      const amountMinor = minor(amount, acctCurrency)
       if (!amountMinor) return
       // Vínculo individual por liquidação (settlementId) quando disponível; legado cai no vínculo pela conta.
       const cashEntryId = settlementId
@@ -203,10 +208,10 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           type,
           source: { module: a.source === 'payroll' ? 'payroll' : a.kind === 'payable' ? 'payables' : 'receivables', recordId: a.id },
           accountingDate: date,
-          currency,
+          currency: acctCurrency,
           amountMinor,
           // Pagamento via USDC/Gateway só vira liquidação CONFIRMADA quando já verificado (verified) ou quando for caixa.
-          payload: { accountId: a.id, settleIn: viaTreasury && currency === 'USDC' ? 'usdc_gateway' : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}) },
+          payload: { accountId: a.id, settleIn: viaTreasury && acctCurrency === 'USDC' ? 'usdc_gateway' : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}) },
           confirmation: viaTreasury && !verified ? 'pending' : 'confirmed',
           environment: a.environment,
         }, opts.now),
