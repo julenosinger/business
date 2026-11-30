@@ -70,6 +70,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { LedgerState, PostErrorCode } from './accounting/types'
 import { syncAdded, syncRemoved, syncUpdated, type SyncCtx } from './accounting/cashbook-sync'
 import { requiresGatewayVerification } from './gateway-charge'
+import { GATEWAY_DIRECT_IMMUTABLE_FIELDS, verifyGatewayDirectRequest, type GatewayDirectSettleResult } from './gateway-direct'
 import { t } from './i18n'
 
 const STORAGE_KEY = 'gbos:v1'
@@ -583,7 +584,7 @@ export interface Store {
   updateRequest: (id: string, patch: Partial<PaymentRequest>) => void
   receiveRequest: (id: string, txHash: string, payer: string, explorerUrl: string) => void
   /** Baixa uma cobrança de depósito direto Circle Gateway (`gateway_direct`) ao encontrar a Transfer on-chain. */
-  receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string) => void
+  receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string) => GatewayDirectSettleResult
   addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
   verifyAndSettle: (opId: string) => Promise<VerifyOutcome>
@@ -1451,7 +1452,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, requests: [{ ...r, id, status: 'open', createdAt: new Date().toISOString() }, ...d.requests] }))
         return id
       },
-      updateRequest: (id, patch) => set((d) => ({ ...d, requests: d.requests.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
+      updateRequest: (id, patch) =>
+        set((d) => ({
+          ...d,
+          requests: d.requests.map((r) => {
+            if (r.id !== id) return r
+            // Cobranças gateway_direct têm campos financeiros IMUTÁVEIS após a criação:
+            // valor, destinatário, depositor, via, chain e vínculo da obrigação não podem mudar.
+            if (r.paymentRail === 'gateway_direct') {
+              const allowed: Partial<PaymentRequest> = { ...patch }
+              for (const k of GATEWAY_DIRECT_IMMUTABLE_FIELDS) delete allowed[k]
+              return { ...r, ...allowed }
+            }
+            return { ...r, ...patch }
+          }),
+        })),
       receiveRequest: (id, txHash, payer, explorerUrl) =>
         set((d) => {
           const r = d.requests.find((x) => x.id === id)
@@ -1471,13 +1486,41 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // — nenhuma entrada de caixa genérica é fabricada.
           return next
         }),
-      receiveGatewayDirect: (id, txHash, payer, explorerUrl) =>
+      receiveGatewayDirect: (id, txHash, payer, explorerUrl) => {
+        let result: GatewayDirectSettleResult = { ok: false, reason: 'not_found' }
         set((d) => {
           const r = d.requests.find((x) => x.id === id)
-          if (!r || r.status !== 'open' || r.paymentRail !== 'gateway_direct') return d
+          if (!r) {
+            result = { ok: false, reason: 'not_found' }
+            return d
+          }
+          if (r.status !== 'open') {
+            result = { ok: false, reason: 'not_open' }
+            return d
+          }
+          if (r.paymentRail !== 'gateway_direct') {
+            result = { ok: false, reason: 'wrong_rail' }
+            return d
+          }
+          // Hash válido + proteção contra replay: a mesma tx nunca baixa duas contas.
+          if (typeof txHash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+            result = { ok: false, reason: 'invalid_tx' }
+            return d
+          }
+          const hash = txHash.toLowerCase()
+          if (d.requests.some((x) => x.id !== id && x.txHash === hash)) {
+            result = { ok: false, reason: 'duplicate_tx' }
+            return d
+          }
+          // Verificação de integridade: chain correta + GatewayWallet oficial + depositor configurado.
+          const v = verifyGatewayDirectRequest(r, d.settings, getNetwork())
+          if (!v.ok) {
+            result = { ok: false, reason: v.reason }
+            return d
+          }
           let next: AppData = {
             ...d,
-            requests: d.requests.map((x) => (x.id === id ? { ...x, status: 'paid', txHash, payer, explorerUrl, paidAt: new Date().toISOString() } : x)),
+            requests: d.requests.map((x) => (x.id === id ? { ...x, status: 'paid', txHash: hash, payer, explorerUrl, paidAt: new Date().toISOString() } : x)),
           }
           // A evidência on-chain (Transfer → GatewayWallet com a marca única) já é a verificação
           // independente; baixa exatamente o valor da obrigação, nunca o saldo em aberto inteiro.
@@ -1485,8 +1528,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (acc) {
             next = settle(next, r.accountId, r.fiatAmount, explorerUrl)
           }
+          result = { ok: true }
           return next
-        }),
+        })
+        return result
+      },
       // Logística: as regras ficam em lib/logistics.ts. Aqui só se valida no estado atual e aplica no próximo.
       // Remessas não alteram estoque nem financeiro.
       createShipment: (input) => runShipmentOp((d, now) => logistics.createShipment(d, input, now, actor(), getNetwork())),

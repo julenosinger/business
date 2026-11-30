@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { config } from '@/config'
 import { useStore } from '@/lib/store'
 import { t } from '@/lib/i18n'
+import { gatewayDirectRejectionMessage } from '@/lib/gateway-direct'
 import type { GatewayChainId } from '@/lib/gateway'
 import { Amount } from '@/onchain-money'
 import { USDC_DECIMALS, buildTxExplorerUrl, getUsdc } from '@/onchain-facts'
@@ -71,11 +72,18 @@ export function PaymentWatcher() {
       const hit = logs.find((l) => l.args.value === raw && l.transactionHash && !taken.has(l.transactionHash))
       if (hit?.transactionHash) {
         if (r.paymentRail === 'gateway_direct') {
-          receiveGatewayDirect(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
+          // O depósito direto passa por verificação de integridade (chain, GatewayWallet oficial e
+          // depositor). Só dá baixa quando a validação do store aceitar; rejeição é apenas observada.
+          const res = receiveGatewayDirect(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
+          if (res.ok) {
+            toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
+          } else {
+            console.warn(`[gateway-direct] ${r.id}: ${gatewayDirectRejectionMessage(res.reason)}`)
+          }
         } else {
           receiveRequest(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
+          toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
         }
-        toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
       } else {
         updateRequest(r.id, { scannedTo: scannedTo.toString() })
       }
