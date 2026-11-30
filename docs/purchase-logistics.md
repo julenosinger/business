@@ -37,20 +37,50 @@ Ao registrar com **"Pago agora"**, a compra **não** é mais liquidada automatic
 Continua somando estoque + custo médio imediatamente (sem remessa), e a obrigação vira conta a pagar
 até ser liquidada.
 
+## PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes
+
+### Recebimento parcial
+
+Na remessa de entrada ligada a uma compra, o usuário pode receber **menos** do que a quantidade pedida:
+
+- Estoque e custo médio sobem **apenas pela quantidade aceita** (nunca a pedida inteira).
+- A compra fica **parcialmente recebida** (`receivedQty` < total); a remessa permanece aberta.
+- O painel mostra "Já recebido X de Y" e permite receber o restante depois (o campo "Recebido" já vem
+  preenchido com o que falta).
+- A contabilidade lança apenas o valor correspondente à quantidade aceita em cada recebimento
+  (`purchase.recorded` entra na primeira baixa; os recebimentos seguintes somam estoque sem relançar).
+
+### Excedente
+
+Receber **mais** do que o pedido exige **confirmação explícita** (checkbox "Receber excedente"):
+
+- Sem confirmação → rejeitado com `excess_not_confirmed` (estoque não muda).
+- Com confirmação → o estoque e o custo médio sobem pela quantidade real; o excedente é valorizado pelo
+  custo atual do produto e registrado no evento da remessa (`fields` inclui `excess`), mantendo rastro.
+
+### Integridade do estoque
+
+- Recebimento de remessa totalmente recebida é bloqueado (`already_received`) — idempotência.
+- Quantidade/valores inválidos e itens fora da remessa são rejeitados (`invalid_receipt`/`unknown_product`).
+- Divergência (falta, sobra, danificado) exige nota (`receipt_note_required`).
+- Remessa sem compra continua recebendo **uma única vez**, como antes.
+
 ## Arquivos
 
 | Arquivo | Mudança |
 |---|---|
 | `src/lib/store.tsx` | `recordPurchase`: "Pago agora" vira conta a pagar; "aguardar" cria remessa automática. |
-| `src/lib/receiving.ts` | `awaitingReceiptShipment` (nova); `receiveGoods` aceita `ready` para compra ligada. |
-| `src/components/logistics/ReceivingPanel.tsx` | Habilita o recebimento direto de `ready` (compra ligada). |
+| `src/lib/receiving.ts` | `awaitingReceiptShipment`; `receiveGoods` com parciais/excedentes e integridade. |
+| `src/components/logistics/ReceivingPanel.tsx` | Recebimento parcial + confirmação de excedente. |
+| `src/lib/logistics.ts` / `labels.tsx` | Novo erro `excess_not_confirmed` + mensagem. |
 | `src/pages/Purchases.tsx` | Textos/toasts atualizados para a nova semântica. |
-| `tests/purchase-logistics.test.ts` | 5 testes novos cobrindo os dois fluxos. |
+| `tests/purchase-logistics.test.ts` / `fulfillment.test.ts` | Testes de parcial, excedente e rejeições. |
 
 ## Regressões
 
 - Compras antigas (`PUR-0001`, etc.) continuam funcionando: nenhum campo existente mudou de tipo nem
   foi removido; `shipments`, `receipts`, `receiving` mantêm o comportamento para `delivered`.
+- Recebimento total (quantidade = pedida) permanece idêntico ao comportamento anterior.
 - Suíte completa, typecheck (app + servidor), lint e build de produção verdes.
 
 ## Rollback
