@@ -8,7 +8,7 @@ try {
 }
 
 const { accountDisplayAmount, accountOutstanding } = await import('../src/lib/selectors')
-const { saleNote, purchaseNote, accountNote } = await import('../src/lib/note')
+const { saleNote, purchaseNote, accountNote, noteIntegrity } = await import('../src/lib/note')
 const { setLang } = await import('../src/lib/i18n')
 import type { Account, PurchaseRef, Sale, Settings } from '../src/lib/types'
 
@@ -85,5 +85,56 @@ describe('notas / comprovantes (HTML imprimível)', () => {
     const a: Account = { id: 'a2', kind: 'payable', description: 'Aluguel', contactName: 'Credor', amount: 80, dueDate: '2026-12-01', category: 'Aluguel', status: 'paid', source: 'manual' }
     const html = accountNote(a, settings)
     expect(html).toContain('Paga')
+  })
+})
+
+describe('notas — integridade monetária', () => {
+  test('noteIntegrity soma os itens e bate com o total (sem divergência)', () => {
+    const items = [{ name: 'A', qty: 2, unitValue: 10, total: 20 }, { name: 'B', qty: 1, unitValue: 5, total: 5 }]
+    expect(noteIntegrity(25, items)).toEqual({ itemsTotal: 25, total: 25, diff: 0, diverged: false })
+  })
+
+  test('noteIntegrity detecta divergência acima da tolerância', () => {
+    const items = [{ name: 'A', qty: 3, unitValue: 10, total: 30 }]
+    const r = noteIntegrity(25, items)
+    expect(r.itemsTotal).toBe(30)
+    expect(r.diff).toBe(5)
+    expect(r.diverged).toBe(true)
+  })
+
+  test('saleNote exibe a soma dos itens e o total autoritativo', () => {
+    const s: Sale = { id: 'S1', date: '2026-11-20', customerName: 'Ana', items: [{ productId: 'p1', name: 'Produto', qty: 2, price: 10, cost: 6 }], total: 20, cogs: 12, method: 'pix' }
+    const html = saleNote(s, settings)
+    expect(html).toContain('Soma dos itens')
+    expect(html).toContain('Total')
+  })
+
+  test('saleNote com total divergente exibe aviso visível', () => {
+    const s: Sale = { id: 'S1', date: '2026-11-20', customerName: 'Ana', items: [{ productId: 'p1', name: 'Produto', qty: 3, price: 10, cost: 6 }], total: 25, cogs: 18, method: 'pix' } // itens somam 30
+    const html = saleNote(s, settings)
+    expect(html).toContain('difere')
+  })
+})
+
+describe('notas — campos extras e moeda', () => {
+  test('saleNote inclui forma de pagamento e ambiente', () => {
+    const s: Sale = { id: 'S1', date: '2026-11-20', customerName: 'Ana', items: [{ productId: 'p1', name: 'Produto', qty: 2, price: 10, cost: 6 }], total: 20, cogs: 12, method: 'pix', environment: 'mainnet' }
+    const html = saleNote(s, settings)
+    expect(html).toContain('Pix')
+    expect(html).toContain('Mainnet')
+  })
+
+  test('accountNote inclui vencimento e categoria', () => {
+    const a: Account = { id: 'a1', kind: 'payable', description: 'Aluguel', contactName: 'Credor', amount: 100, dueDate: '2026-12-01', category: 'Aluguel', status: 'open', source: 'manual' }
+    const html = accountNote(a, settings)
+    expect(html).toContain('Vencimento')
+    expect(html).toContain('Aluguel')
+  })
+
+  test('valores usam a moeda do app (settings.currency = BRL)', () => {
+    const a: Account = { id: 'a1', kind: 'receivable', description: 'Venda', contactName: 'Cliente', amount: 120, dueDate: '2026-12-10', category: 'Vendas', status: 'open', source: 'sale' }
+    const html = accountNote(a, settings) // settings.currency = BRL
+    expect(html).toContain('R$')
+    expect(html).not.toContain('USDC')
   })
 })

@@ -4,15 +4,22 @@
  * Gera um HTML imprimível (limpo, com CSS de impressão) e abre a janela de impressão do navegador
  * via `window.print()`. Não é um documento fiscal (NF-e); é um comprovante interno para imprimir/salvar.
  *
+ * Integridade monetária: o TOTAL exibido é sempre o valor AUTORITATIVO da operação (nunca a soma dos
+ * itens); a soma dos itens é calculada e, quando diverge do total além da tolerância de arredondamento,
+ * a divergência é exibida de forma visível.
+ *
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
-import type { Account, PurchaseRef, Sale, Settings } from './types'
-import { fmtDate, money, num } from './format'
-import { t } from './i18n'
+import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
+import { formatCurrency, fmtDate, num, round2 } from './format'
+import { locale, t } from './i18n'
 
 const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string)
+
+/** Formata um valor na moeda do app (settings.currency), nunca na moeda global do processo. */
+const fmt = (settings: Settings, value: number): string => formatCurrency(value, settings.currency)
 
 export interface NoteItem {
   name: string
@@ -34,38 +41,74 @@ export interface NotePayload {
   total: number
   items: NoteItem[]
   extra: { label: string; value: string }[]
+  /** Ambiente de origem (Mainnet/Testnet), quando aplicável. */
+  environment?: Environment
 }
+
+export interface NoteIntegrity {
+  itemsTotal: number
+  total: number
+  diff: number
+  /** True quando a soma dos itens diverge do total autoritativo além da tolerância de arredondamento. */
+  diverged: boolean
+}
+
+/** Soma os itens e compara com o total da operação (integridade monetária, testável). */
+export function noteIntegrity(total: number, items: NoteItem[]): NoteIntegrity {
+  const itemsTotal = round2(items.reduce((s, i) => s + i.total, 0))
+  const diff = round2(Math.abs(total - itemsTotal))
+  return { itemsTotal, total, diff, diverged: diff > 0.005 }
+}
+
+const envLabel = (e?: Environment): string | undefined => (e === 'mainnet' ? 'Mainnet' : e === 'testnet' ? 'Testnet' : undefined)
 
 const CSS = `
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; color: #111; margin: 24px; font-size: 13px; line-height: 1.45; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 16px; }
-  h1 { font-size: 20px; margin: 0; }
-  .co { color: #444; font-size: 12px; }
-  .tag { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #666; }
-  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111; margin: 0; padding: 20px 24px; font-size: 13px; line-height: 1.45; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #111; padding-bottom: 14px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; line-height: 1.25; }
+  .co { color: #555; font-size: 12px; }
+  .tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #666; }
+  .number { font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .emitted { margin-top: 6px; color: #777; font-size: 11px; }
+  .meta { width: 100%; border-collapse: collapse; }
+  .meta td { border: none; padding: 3px 0; vertical-align: top; }
+  .meta td:first-child { color: #666; width: 42%; }
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+  thead th { border-bottom: 2px solid #ddd; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
   th { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #666; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .total { font-size: 15px; font-weight: 700; }
+  .summary { margin-top: 16px; width: 260px; margin-left: auto; }
+  .summary .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  .summary .row.sub { color: #555; }
+  .summary .row.grand { border-top: 2px solid #111; margin-top: 4px; padding-top: 8px; font-size: 16px; font-weight: 700; }
   .status { display: inline-block; margin-top: 14px; padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; background: #eee; }
-  .foot { margin-top: 20px; color: #888; font-size: 11px; }
-  .meta { width: 100%; border-collapse: collapse; }
-  .meta td { border: none; padding: 3px 0; }
-  .meta td:first-child { color: #666; width: 40%; }
+  .env { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; background: #eef2f7; color: #334; }
+  .divergence { margin-top: 12px; padding: 8px 10px; border: 1px solid #d9a514; background: #fff7e0; border-radius: 8px; color: #7a5b00; font-size: 12px; }
+  .foot { margin-top: 22px; padding-top: 10px; border-top: 1px solid #ddd; color: #888; font-size: 11px; }
   .print-btn { margin-top: 18px; padding: 8px 16px; font-size: 13px; }
-  @media print { .print-btn { display: none; } body { margin: 0; } }
+  tr { break-inside: avoid; }
+  @page { margin: 16mm; }
+  @media print {
+    .print-btn { display: none; }
+    body { padding: 0; }
+  }
 `
 
 function renderNote(settings: Settings, p: NotePayload): string {
+  const integrity = noteIntegrity(p.total, p.items)
+  const emittedAt = new Date().toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })
+  const env = envLabel(p.environment)
+
   const itemRows = p.items.length
     ? p.items
         .map(
           (i) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
             `<td class="num">${num(i.qty)}</td>` +
-            `<td class="num">${money(i.unitValue)}</td>` +
-            `<td class="num">${money(i.total)}</td></tr>`,
+            `<td class="num">${fmt(settings, i.unitValue)}</td>` +
+            `<td class="num">${fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
     : ''
@@ -79,7 +122,16 @@ function renderNote(settings: Settings, p: NotePayload): string {
       </table>`
     : ''
 
-  const extraSection = p.extra.length ? `<table class="meta"><tbody>${extraRows}</tbody></table>` : ''
+  const summarySection = p.items.length
+    ? `<div class="summary">
+        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${fmt(settings, integrity.itemsTotal)}</span></div>
+        <div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div>
+      </div>`
+    : `<div class="summary"><div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div></div>`
+
+  const divergence = integrity.diverged
+    ? `<div class="divergence">${t('Atenção: a soma dos itens difere do total da operação em', 'Note: the sum of items differs from the operation total by')} ${fmt(settings, integrity.diff)}. ${t('O valor da operação é o autoritativo.', 'The operation value is authoritative.')}</div>`
+    : ''
 
   return `<!doctype html>
 <html lang="pt">
@@ -93,7 +145,8 @@ function renderNote(settings: Settings, p: NotePayload): string {
     </div>
     <div style="text-align:right">
       <div class="tag">${esc(p.kindLabel)}</div>
-      <div style="font-size:14px;font-weight:700">${esc(p.number)}</div>
+      <div class="number">${esc(p.number)}</div>
+      <div class="emitted">${t('Emitido em', 'Issued at')} ${esc(emittedAt)}</div>
     </div>
   </header>
 
@@ -101,18 +154,18 @@ function renderNote(settings: Settings, p: NotePayload): string {
     <tbody>
       <tr><td>${t('Data', 'Date')}</td><td>${esc(fmtDate(p.date))}</td></tr>
       <tr><td>${esc(p.partyLabel)}</td><td>${esc(p.party || '—')}</td></tr>
+      ${env ? `<tr><td>${t('Ambiente', 'Environment')}</td><td>${esc(env)}</td></tr>` : ''}
       ${extraRows}
     </tbody>
   </table>
 
   ${itemsSection}
 
-  <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:16px">
-    <span class="status">${esc(p.status)}</span>
-    <div class="total">${t('Total', 'Total')}: ${money(p.total)}</div>
-  </div>
+  ${summarySection}
 
-  ${extraSection}
+  <span class="status">${esc(p.status)}</span>${env ? `<span class="env">${esc(env)}</span>` : ''}
+
+  ${divergence}
 
   <div class="foot">${t('Comprovante interno — não é documento fiscal.', 'Internal receipt — not a fiscal document.')}</div>
   <button class="print-btn" onclick="window.print()">${t('Imprimir / Salvar PDF', 'Print / Save PDF')}</button>
@@ -145,6 +198,7 @@ export function saleNote(sale: Sale, settings: Settings): string {
     total: sale.total,
     items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: i.qty * i.price })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
+    environment: sale.environment,
   })
 }
 
@@ -162,6 +216,7 @@ export function purchaseNote(purchase: PurchaseRef, settings: Settings): string 
     total: purchase.total,
     items: purchase.items.map((i) => ({ name: i.name, sku: i.sku, qty: i.qty, unitValue: i.cost, total: i.qty * i.cost })),
     extra: [],
+    environment: purchase.environment,
   })
 }
 
@@ -179,6 +234,7 @@ export function accountNote(account: Account, settings: Settings): string {
   const extra: { label: string; value: string }[] = []
   if (account.kind === 'payable' && account.dueDate) extra.push({ label: t('Vencimento', 'Due date'), value: fmtDate(account.dueDate) })
   if (account.category) extra.push({ label: t('Categoria', 'Category'), value: account.category })
+  if (account.documentNumber) extra.push({ label: t('Documento', 'Document'), value: account.documentNumber })
   return renderNote(settings, {
     kind: 'account',
     kindLabel: account.kind === 'payable' ? t('Conta a pagar', 'Payable') : t('Conta a receber', 'Receivable'),
@@ -190,6 +246,7 @@ export function accountNote(account: Account, settings: Settings): string {
     total: account.amount,
     items: [{ name: account.description, qty: 1, unitValue: account.amount, total: account.amount }],
     extra,
+    environment: account.environment,
   })
 }
 
