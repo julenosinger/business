@@ -12,6 +12,7 @@ export interface DepositReceipt {
   finalizedThrough: bigint
   block: { number: bigint | null; hash: Hex | null; timestamp: bigint }
   receipt: {
+    from?: string; gasUsed?: bigint; effectiveGasPrice?: bigint
     transactionHash: Hex; status: string; blockNumber: bigint; blockHash: Hex
     logs: readonly { address: string; topics: readonly Hex[]; data: Hex; logIndex: number | null; removed?: boolean }[]
   }

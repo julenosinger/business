@@ -30,7 +30,7 @@ export interface Verification {
   state: SettlementState
   chainId: number
   txHash: string
-  gatewayProof?: { kind: 'deposit' | 'spend'; contract: string; depositor: string; logIndex: number; blockHash: string }
+  gatewayProof?: { transferSpecHash?: string; kind: 'deposit' | 'spend'; contract: string; depositor: string; logIndex: number; blockHash: string }
   blockNumber?: bigint
   transfers?: UsdcTransfer[]
   reason?: string

@@ -14,6 +14,7 @@ export type AccountSubtype =
   | 'inventory'
   | 'supplier_advance'
   | 'unallocated_receipt'
+  | 'customer_refund'
   | 'payable'
   | 'payroll_payable'
   | 'tax_payable'
@@ -173,6 +174,8 @@ export type FeeStatus = 'estimated' | 'confirmed'
 export type FeePaidFrom = 'cash' | 'usdc_wallet' | 'usdc_gateway' | 'payable'
 
 export interface FeeRecord {
+  evidenceKind?: 'gateway_burn' | 'arc_native_gas'
+  environment?: Environment
   id: string
   /** Chave única: módulo + registro + tipo + referência. Impede lançar a mesma taxa duas vezes. */
   dedupeKey: string
@@ -278,6 +281,8 @@ export interface AccountingPeriod {
 }
 
 export interface LedgerState {
+  paymentTagPolicy?: { orgId: string; credit: 'customer_refund'; authorizedBy: string; effectiveAt: string; document: string }
+
   /** Commercial orders awaiting delivery. These are limits on advances, not journal balances. */
   purchaseOrders?: { purchaseId: string; accountId: string; orgId: string; environment: Environment; currency: CurrencyCode; amountMinor: string }[]
   orgId: string

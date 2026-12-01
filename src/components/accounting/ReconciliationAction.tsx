@@ -1,3 +1,9 @@
+import {getCircleFeeComponents} from '@/lib/gateway-fee-details'
+import { gatewayBurnFee, readFeeReceipts, type FeeReceipts } from '@/lib/accounting/gateway-burn-fee'
+import type { TreasuryOp } from '@/lib/types'
+import { arcGasPlan, type GasSource } from '@/lib/accounting/arc-fee'
+import type { DepositReceipt } from '@/lib/gateway-deposit-proof'
+import { chargeBreakdown } from '@/lib/payment-tag'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button, Modal, Field, inputCls } from '../ui'
@@ -30,8 +36,9 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
   const req = data.requests.find(r => r.id === refs.requestId)
   const difference = item.reason === 'unallocated_receipt'
   const plan = difference && req ? differencePlan(data, req.id) : undefined
+  const split = req && chargeBreakdown(req)
   const op = data.treasuryOps.find(o => o.id === refs.opId)
-  const onchain = !difference && !ship && ((req?.txHash && req.paymentRail === 'gateway_direct') || op?.txHash)
+  const onchain = item.reason !== 'economic_mismatch' && !difference && !ship && ((req?.txHash && req.paymentRail === 'gateway_direct') || op?.txHash)
   const missing = (item.reason === 'purchase_missing' || item.reason === 'sale_missing' || item.reason === 'settlement_missing') &&
     planReconciliation(data).find(p => (p.key === item.key || (!!refs.accountId && p.key.startsWith('settlement:' + refs.accountId + ':'))) && p.status === 'ready' && p.drafts.every(e=>e.confirmation === 'confirmed'))
   const title = ship ? t('Sincronizar remessa', 'Synchronize shipment') : difference ? t('Classificar diferença financeira', 'Classify receipt difference')
@@ -80,8 +87,10 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
         <p>{eligible ? t('Registrar a entrega no histórico da remessa. Impacto no estoque e no financeiro: zero.', 'Record delivery in shipment history. Inventory and financial impact: zero.') : t('A conferência integral ainda requer revisão.', 'Full receipt still requires review.')}</p></>}
       {item.reason === 'receipt_date_mismatch' && <p>{date ? date.entry.accountingDate + ' → ' + date.date + ' · ' + formatDecimal(BigInt(date.event.amountMinor), date.event.currency) + ' ' + date.event.currency : t('Origem ambígua', 'Ambiguous source')} · {date?.closed ? t('Período encerrado', 'Closed period') : t('Estorno e relançamento nas mesmas contas', 'Reversal and repost to the same accounts')}</p>}
       {difference && <><p>{plan ? formatDecimal(plan.delta, 'USDC') : item.amount?.toFixed(6)} USDC · {t('Débito 2300', 'Debit 2300')} · {plan?.entry.id}</p>
+        {split && <p>{t('Cotação / solicitado / creditado','Quote / requested / credited')} · {[split.quoted,split.requested,split.received].map(v=>v?.toString() ?? '—').join(' / ')} µUSDC</p>}
+        {(split?.tag || split?.historicalCandidate) && <p>{split.tag ? t('Identificador gerado pelo ERP','ERP-generated payment tag') : t('Valor compatível com a marca histórica da cobrança','Amount consistent with the historical payment tag')} · {(split.tag ?? split.historicalCandidate)?.toString()} µUSDC</p>}
         <Field label={t('Conta de crédito documentada', 'Documented credit account')}><select className={inputCls} value={credit} onChange={e=>setCredit(e.target.value as typeof credit)}><option value="">—</option>
-          {data.ledger.chart.filter(a => a.active && differenceCategories.some(c=>c===a.subtype)).map(a=><option key={a.code} value={a.subtype}>{a.code} · {a.name[getLang()]}</option>)}</select></Field></>}
+          {data.ledger.chart.filter(a => a.active && (!(split?.tag || split?.historicalCandidate) || ['customer_refund','revenue_other'].includes(a.subtype ?? '')) && differenceCategories.some(c=>c===a.subtype)).map(a=><option key={a.code} value={a.subtype}>{a.code} · {a.name[getLang()]}</option>)}</select></Field></>}
       {(difference || date) && <Field label={t('Documento e motivo da autorização', 'Document and reason for authorization')}><input className={inputCls} value={document} onChange={e=>setDocument(e.target.value)} /></Field>}
       {refs.txHash && <p className="break-all">{refs.txHash}</p>}
       {req?.depositEvidence && <p>{req.depositEvidence.receivedMinor} µUSDC · {req.depositEvidence.blockNumber} · {receiptJournalMatches(data, req) ? t('Baixa lançada', 'Settlement posted') : t('Lançamento pendente', 'Posting pending')}</p>}
@@ -90,10 +99,92 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
     </div></Modal></>
 }
 
+function FeeComponents({op,proof}:{op:TreasuryOp;proof:NonNullable<TreasuryOp['burnFee']>}) {
+  const [parts,setParts]=useState<Awaited<ReturnType<typeof getCircleFeeComponents>>>()
+  const [busy,setBusy]=useState(false)
+  if (!op.transferId) return null
+  const read=async()=>{
+    setBusy(true);setParts(undefined)
+    try {setParts(await getCircleFeeComponents(op,proof))}
+    catch {toast.info(t('Detalhamento indisponível ou divergente','Breakdown unavailable or inconsistent'))}
+    finally {setBusy(false)}
+  }
+  return <><Button variant="ghost" disabled={busy} onClick={()=>void read()}>{t('Consultar composição na Circle','Check breakdown with Circle')}</Button>
+    {parts && <dl className="text-xs">
+      <dt>{t('Taxa-base','Base fee')}</dt><dd>{formatDecimal(parts.base,'USDC')} USDC</dd>
+      <dt>{t('Taxa de transferência','Transfer fee')}</dt><dd>{formatDecimal(parts.transfer,'USDC')} USDC</dd>
+      <dt>{t('Encaminhamento','Forwarding')}</dt><dd>{formatDecimal(parts.forwarding,'USDC')} USDC</dd>
+    </dl>}</>
+}
+
+function BurnFeeEvidence({op}:{op:TreasuryOp}) {
+  const {checkBurnFee}=useStore()
+  const [reads,setReads]=useState<FeeReceipts>()
+  const [source,setSource]=useState('')
+  const [busy,setBusy]=useState(false)
+  const proof=reads && gatewayBurnFee(op,reads)
+  if (op.burnFee) return <><p>GatewayBurned · {op.burnFee.feeMinor} µUSDC · {op.burnFee.txHash}</p><FeeComponents key={op.id} op={op} proof={op.burnFee}/></>
+  return <div className="my-2 space-y-2">
+    <input className={inputCls} aria-label={t('Hash de queima na origem','Source burn hash')} placeholder={t('Hash de queima na origem (opcional na mesma rede)','Source burn hash (optional on same chain)')} value={source} onChange={e=>{setSource(e.target.value);setReads(undefined)}}/>
+    <Button variant="ghost" disabled={busy} onClick={()=>void (async()=>{
+      setBusy(true);setReads(undefined)
+      try { const result=await readFeeReceipts(op,source.trim() || undefined)
+        if (!gatewayBurnFee(op,result)) throw Error()
+        setReads(result)
+      } catch {toast.info(t('Queima ainda sem comprovação. Confira o recibo na origem.','Burn not verified yet. Check the source receipt.'))}
+      finally {setBusy(false)}
+    })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{t('Verificar taxa Gateway','Verify Gateway fee')}</Button>
+    {proof && <><p>GatewayBurned · {proof.feeMinor} µUSDC · {proof.txHash}</p>
+      <FeeComponents key={op.id} op={op} proof={proof}/>
+      <p>{t('Débito 5130 · crédito 1020','Debit 5130 · credit 1020')}</p>
+      <Button disabled={busy} onClick={()=>void (async()=>{
+        if (!reads) return
+        setBusy(true)
+        try {
+          if (await checkBurnFee(op.id,reads)) toast.success(t('Taxa verificada e registrada','Fee verified and recorded'))
+          else toast.info(t('Confira a titularidade, o período e possíveis lançamentos anteriores','Check ownership, period and prior postings'))
+        } finally {setBusy(false)}
+      })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{t('Registrar taxa comprovada','Record verified fee')}</Button></>}
+  </div>
+}
+
+function GasEvidence({source,hash}:{source:GasSource;hash:string}) {
+  const {data,bookVerifiedGas} = useStore()
+  const [read,setRead] = useState<DepositReceipt>()
+  const [document,setDocument] = useState('')
+  const [busy,setBusy] = useState(false)
+  const plan = read && arcGasPlan(data,source,read)
+  return <div className="my-2 space-y-1">
+    <Button variant="ghost" disabled={busy} onClick={()=>void (async()=>{
+      setBusy(true)
+      setRead(undefined)
+      try {
+        const receipt = await readDepositReceipt(5042,hash)
+        if (!arcGasPlan(data,source,receipt)) throw Error()
+        setRead(receipt)
+      } catch { toast.error(t('Gas sem comprovação','Gas could not be verified')) }
+      finally {setBusy(false)}
+    })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{t('Verificar gas na Arc','Verify Arc gas')}</Button>
+    {plan && <><p>{plan.native} USDC · {t('Pagador','Payer')} {plan.payer}</p>
+      <p>{plan.booked ? t('Taxa já registrada','Fee already registered') : !plan.owned ? t('Pagador fora do depositante institucional','Payer differs from institutional depositor')
+        : plan.minor === undefined ? t('Valor inferior à precisão do razão requer revisão','Sub-micro precision requires review') : t('Comprove quem suportou o custo empresarial','Document who bore the business cost')}</p>
+      {plan.eligible && <><Field label={t('Documento do custo empresarial','Business cost document')}><input className={inputCls} value={document} onChange={e=>setDocument(e.target.value)}/></Field>
+        <Button disabled={busy || document.trim().length < 3} onClick={()=>void (async()=>{
+          if (!read) return
+          setBusy(true)
+          try { const ok=await bookVerifiedGas(source,read,document)
+            if (ok) toast.success(t('Gas lançado no razão','Gas posted to ledger'))
+            else toast.info(t('Confira o período e o lançamento existente','Check period and existing entry'))
+          } finally {setBusy(false)}
+        })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{t('Autorizar despesa de gas','Authorize gas expense')}</Button></>}
+    </>}
+  </div>
+}
+
 /** Posted rows retain access to the verification that supported their allocation. */
 export function ReceiptEvidence({ item }: { item: ReconItem }) {
   const {data} = useStore()
-  const op = data.treasuryOps.find(o=>o.id===item.refs.opId)
+  const op = data.treasuryOps.find(o=>o.id===item.refs.opId || (!!item.refs.txHash && (o.burnFee?.txHash===item.refs.txHash || o.txHash===item.refs.txHash)))
   const request = data.requests.find(r=>r.id===item.refs.requestId)
   const receipts = request ? [request] : data.requests.filter(r=>!!item.refs.accountId && r.accountId===item.refs.accountId && r.depositEvidence)
   const spend = op?.receiptEvidence, gateway = spend?.gatewayProof
@@ -105,12 +196,15 @@ export function ReceiptEvidence({ item }: { item: ReconItem }) {
       <p>{t('Depositante','Depositor')} · {gateway.depositor}</p>
       <p>{t('Destino','Destination')} · {spend.to} · {spend.amountMinor} µUSDC</p>
       <p>{t('Rede / bloco / log','Network / block / log')} · {spend.chainId} / {spend.blockNumber} / {gateway.logIndex}</p>
-      <p>{spend.txHash}</p></div>}
+      <p>{spend.txHash}</p>
+      {op?.kind==='spend' && <BurnFeeEvidence op={op}/>}
+      {op?.reportedFees?.map((f,i)=><p key={i}>{t('Informado pelo SDK, sujeito a comprovação','SDK-reported, subject to verification')} · {f.type} {f.amount} {f.token}</p>)}
+      {spend.chainId===5042 && op && <GasEvidence source={{kind:'operation',id:op.id}} hash={spend.txHash}/>}</div>}
     {receipts.map(r=>r.depositEvidence && <div key={r.id} className="mt-2 space-y-1">
       <p>GatewayWallet · Deposited · {r.depositEvidence.contract}</p>
       <p>{t('Depositante','Depositor')} · {r.depositEvidence.depositor}</p>
       <p>{t('Crédito / comercial','Credit / commercial')} · {(/^\d+$/.test(r.depositEvidence.receivedMinor) ? formatDecimal(BigInt(r.depositEvidence.receivedMinor),'USDC') : '—')} USDC / {r.fiatAmount} {data.accounts.find(a=>a.id===r.accountId)?.currency}</p>
       <p>{t('Rede / bloco / log','Network / block / log')} · {r.depositEvidence.chainId} / {r.depositEvidence.blockNumber} / {r.depositEvidence.logIndex}</p>
-      <p>{r.depositEvidence.txHash}</p></div>)}
+      <p>{r.depositEvidence.txHash}</p>{r.chainId===5042 && <GasEvidence source={{kind:'request',id:r.id}} hash={r.depositEvidence.txHash}/>}</div>)}
   </details>
 }

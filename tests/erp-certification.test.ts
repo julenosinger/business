@@ -439,3 +439,48 @@ test('A.2 · a classificação exige documento, vínculo ativo e data contábil 
   expect(outcome.entries).toBe(d.entries)
   unmount()
 })
+test('A.3 · Store separates own-wallet principal from independent supplier settlement',async()=>{
+  const {store,unmount}=renderStore()
+  const {institution,operator}=await import('./gateway-proof-fixture')
+  const accountId=commit(store,s=>s.addAccount({kind:'payable',description:'Supplier',contactName:'Vendor',amount:.2,dueDate:'2026-12-01',category:'Compras'}))
+  commit(store,s=>s.updateSettings({treasuryDepositors:{mainnet:institution}}))
+  const hash='0x'+'42'.repeat(32)
+  const op={id:'historical',kind:'spend' as const,status:'confirmed' as const,chain:'Arc',destChain:'Arc',wallet:institution,recipient:institution,
+    note:'Purchase',date:new Date().toISOString(),amount:'0.2',accountId,txHash:hash,
+    receiptEvidence:{chainId:5042,txHash:hash,blockNumber:'100',to:institution,amountMinor:'200000',accountId}}
+  commit(store,s=>s.importData({...s.data,treasuryOps:[op]}))
+  commit(store,s=>s.reconcileAccounting(op.id))
+  expect(store().data.accounts.find(a=>a.id===accountId)?.status).toBe('open')
+  expect(store().data.treasuryOps[0].reviewReason).toBe('owned_recipient')
+  expect(store().data.entries).toHaveLength(0)
+  const independent={...op,id:'vendor',recipient:operator,txHash:'0x'+'43'.repeat(32),
+    receiptEvidence:{...op.receiptEvidence,to:operator,txHash:'0x'+'43'.repeat(32)}}
+  commit(store,s=>s.importData({...s.data,treasuryOps:[independent,...s.data.treasuryOps]}))
+  commit(store,s=>s.reconcileAccounting(independent.id))
+  expect(store().data.accounts.find(a=>a.id===accountId)?.status).toBe('paid')
+  expect(store().data.entries).toHaveLength(1)
+  unmount()
+})
+
+test('A.3 · prospective documented refund policy posts only the tagged excess and survives replay',async()=>{
+  const {store,unmount}=renderStore()
+  const {institution,operator,depositFixture}=await import('./gateway-proof-fixture')
+  const {newPaymentTag}=await import('../src/lib/payment-tag')
+  const {gatewayConfigFor}=await import('../src/lib/gateway-config')
+  const {recoverOperation}=await import('../src/lib/accounting/operational-recovery')
+  const accountId=commit(store,s=>s.addAccount({kind:'receivable',description:'Sale',contactName:'Customer',amount:.6,dueDate:'2026-12-01',category:'Vendas'}))
+  commit(store,s=>s.updateSettings({treasuryDepositors:{mainnet:institution}}))
+  commit(store,s=>s.importData(recoverOperation(s.data,{kind:'tag_policy',enable:true,document:'Board-approved refund terms'},
+    {now:'2025-01-01T12:00:00Z',actor:{id:'owner',kind:'user',role:'owner'}})))
+  const id=commit(store,s=>s.addRequest({accountId,description:'sale',fiatAmount:.6,amount:'0.600421',paymentTag:newPaymentTag(600000n,600421n),
+    quotedUsdcMinor:'600000',paymentRail:'gateway_direct',chainKey:'Arc',chainId:5042,depositor:institution,recipient:gatewayConfigFor('mainnet').gatewayWallet,fromBlock:'0'}))
+  const hash='0x'+'84'.repeat(32),proof=depositFixture(hash,institution,operator,'0.600421')
+  for(let i=0;i<2;i++) expect(commit(store,s=>s.receiveGatewayDirect(id,hash,operator,hash,proof)).ok).toBe(true)
+  const balances=trialBalance(store().data.ledger,{currency:'USDC'})[0].rows
+  expect(balances.find(r=>r.code==='2310')?.balance).toBe(421n)
+  expect(balances.find(r=>r.code==='2300')?.balance).toBe(0n)
+  expect(balances.find(r=>r.code==='1020')?.balance).toBe(600421n)
+  expect(store().data.ledger.events.filter(e=>e.payload.policyAt)).toHaveLength(1)
+  expect(store().data.entries).toHaveLength(1)
+  unmount()
+})

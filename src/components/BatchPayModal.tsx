@@ -127,6 +127,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
             status: 'pending',
             wallet: address,
             ...(res.transferId ? { transferId: res.transferId } : {}),
+          ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
             note: row.title,
           })
           if (saveWallets && account) {

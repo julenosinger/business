@@ -25,6 +25,7 @@ export function defaultChart(): LedgerAccount[] {
     a('2', 'liability', 'group', 'Passivo', 'Liabilities'),
     a('2000', 'liability', 'payable', 'Contas a pagar', 'Accounts payable', '2'),
     a('2100', 'liability', 'payroll_payable', 'Folha a pagar', 'Payroll payable', '2'),
+    a('2310', 'liability', 'customer_refund', 'Valores a devolver a clientes', 'Customer refunds payable', '2'),
     a('2300', 'liability', 'unallocated_receipt', 'Recebimentos a classificar', 'Unallocated receipts', '2'),
     a('2200', 'liability', 'tax_payable', 'Impostos a recolher', 'Taxes payable', '2'),
     a('3', 'equity', 'group', 'Patrimônio líquido', 'Equity'),

@@ -151,6 +151,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           status: 'pending',
           wallet: address,
           ...(res.transferId ? { transferId: res.transferId } : {}),
+          ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
           note: account ? account.description : t('Envio de USDC', 'USDC transfer'),
         })
         // Prepara (persiste o ambiente escolhido) a obrigação, mesmo que a baixa só ocorra após verificação.

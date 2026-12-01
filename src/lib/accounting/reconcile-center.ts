@@ -1,3 +1,4 @@
+import { ownDestination } from '../treasury-selectors'
 import { differencePlan } from './operational-recovery'
 import { businessDate } from '../business-date'
 import { depositDifference, receiptJournalMatches, referencesHash } from './direct-receipt'
@@ -256,7 +257,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       else if (settle.status === 'posted') {
         const entry = activeJournal(ledger, settle)
         const value = fromNumber(a.amount, currency)
-        const proved = linkedOps.some(o => o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(a.treasuryTx,o.txHash!)) || data.requests.some(r => r.accountId === a.id && r.depositEvidence && receiptJournalMatches(data,r))
+        const proved = linkedOps.some(o => !ownDestination(o,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet) && o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(a.treasuryTx,o.txHash!)) || data.requests.some(r => r.accountId === a.id && r.depositEvidence && receiptJournalMatches(data,r))
         const valid = entry && entry.currency === currency && entry.links.accountId === a.id && value !== null &&
           journalNet(ledger, entry, a.treasuryTx ? 'usdc_gateway' : 'cash') === (a.kind === 'receivable' ? value : -value) &&
           (!a.treasuryTx || proved)
@@ -280,7 +281,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
         const amount = fromNumber(s.amount, currency)
         const rail = s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')
         const expected = amount === null ? null : a.kind === 'receivable' ? amount : -amount
-        const proved = linkedOps.some(o => o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(s.treasuryTx,o.txHash!))
+        const proved = linkedOps.some(o => !ownDestination(o,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet) && o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(s.treasuryTx,o.txHash!))
         if (!entry || entry.currency !== currency || entry.links.accountId !== a.id || ev.amountMinor !== amount?.toString() ||
             journalNet(ledger, entry, rail) !== expected ||
             (s.treasuryTx && !proved && !data.requests.some((r) => r.accountId === a.id && r.depositEvidence && referencesHash(s.treasuryTx, r.depositEvidence.txHash) && receiptJournalMatches(data, r)))) invalid = true
@@ -297,11 +298,18 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   for (const op of data.treasuryOps) {
     const refs = { opId: op.id, ...(op.txHash ? { txHash: op.txHash } : {}), ...(op.explorerUrl ? { explorerUrl: op.explorerUrl } : {}) }
     const base = { key: `treasury:${op.id}`, group: 'treasury' as const, label: op.note || op.kind, date: op.date, amount: Number(op.amount) || 0, currency: 'USDC' as const, refs }
+    if (op.kind==='spend' && op.status==='confirmed' && op.receiptEvidence?.gatewayProof && !op.burnFee)
+      add({...base,key:'burn-fee:'+op.id, group:'fees',state:'pending',reason:'no_evidence',label:'GatewayBurned · '+(op.note || op.id)})
+    if (op.accountId && ownDestination(op,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet)) {
+      add({ ...base, state:'review', reason:'economic_mismatch' })
+      continue
+    }
     if (op.accountId && op.txHash && (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused')) {
       add({ ...base, state: 'review', reason: 'no_evidence' })
     }
     if (op.accountId) continue // acompanhado pela baixa da conta (item de obrigações)
-    if (op.kind !== 'deposit') {
+    const withdrawal = ownDestination(op,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet)
+    if (op.kind !== 'deposit' && !withdrawal) {
       add({ ...base, state: 'review', reason: 'needs_classification' })
       continue
     }
@@ -320,7 +328,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       const entry = activeJournal(ledger, ev)
       const amount = fromNumber(Number(op.amount), 'USDC')
       const valid = entry && amount !== null && amount > 0n && entry.currency === 'USDC' && ev.payload.txHash === op.txHash &&
-        journalNet(ledger, entry, 'usdc_gateway') === amount && journalNet(ledger, entry, 'usdc_wallet') === -amount &&
+        journalNet(ledger, entry, 'usdc_gateway') === (withdrawal ? -amount : amount) && journalNet(ledger, entry, 'usdc_wallet') === (withdrawal ? amount : -amount) &&
         (op.status === 'confirmed' && !!op.receiptEvidence?.gatewayProof && op.reviewReason !== 'evidence_reused')
       add({ ...base, refs: { ...refs, journalId: ev.journalEntryId }, state: valid ? 'matched' : 'review', reason: valid ? 'ok' : 'economic_mismatch' })
     }

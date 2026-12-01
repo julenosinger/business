@@ -1,3 +1,4 @@
+import { ownDestination } from '../treasury-selectors'
 import type { AppData, TreasuryOp } from '../types'
 import { referencesHash } from './direct-receipt'
 import { isDateClosed, postEvent, type Ctx } from './engine'
@@ -7,6 +8,7 @@ import { settlementEvent } from './adapters'
 // A recorded supplier settlement and its cash line already exist. Restore only the missing ledger effect.
 export function finishSpendLedger(d: AppData, op: TreasuryOp, ctx: Ctx): AppData {
   const proof = op.receiptEvidence
+  if (ownDestination(op,d.settings.treasuryDepositors?.mainnet ?? d.settings.treasuryRecipients?.mainnet)) return d
   if (op.kind !== 'spend' || !op.txHash || proof?.gatewayProof?.kind !== 'spend' || !op.settlementId ||
       proof.txHash.toLowerCase() !== op.txHash.toLowerCase() || proof.accountId !== op.accountId ||
       !op.recipient || proof.to.toLowerCase() !== op.recipient.toLowerCase() || !d.ledger.flags.adapters.payables) return d

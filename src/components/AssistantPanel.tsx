@@ -1,9 +1,10 @@
+import {treasuryReportKpis} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
 import { BarChart3, Boxes, Landmark, Send, Sparkles, Truck } from 'lucide-react'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { useStore } from '@/lib/store'
 import { useNav } from '@/lib/nav'
-import { accountTotalsForEnvironment, cashBalanceForEnvironment, dueSoonForEnvironment, kpisForEnvironment, lowStockForEnvironment, monthPeriod } from '@/lib/selectors'
+import { accountTotalsForEnvironment, cashBalanceForEnvironment, dueSoonForEnvironment, lowStockForEnvironment, monthPeriod } from '@/lib/selectors'
 import { money, num } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
@@ -28,7 +29,7 @@ export function AssistantPanel() {
 
   const ask = (id: QuestionId, label: string) => {
     if (id === 'profit') {
-      const k = kpisForEnvironment(data, network, monthPeriod(0))
+      const k = treasuryReportKpis(data, network, monthPeriod(0))
       setAnswer({
         q: label,
         lines: [

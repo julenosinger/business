@@ -54,5 +54,5 @@ export function gatewayOperationProof(op: TreasuryOp, chainId: number, read: Dep
   })
   if (events.length !== 1) return pending('gateway_event_unproven')
   return { state: 'confirmed', chainId, txHash, blockNumber: receipt.blockNumber, transfers: hits,
-    gatewayProof: { kind: op.kind, contract, depositor: op.wallet, logIndex: events[0].logIndex!, blockHash: receipt.blockHash } }
+    gatewayProof: { ...(op.kind === 'spend' ? {transferSpecHash:events[0].topics[3]} : {}), kind: op.kind, contract, depositor: op.wallet, logIndex: events[0].logIndex!, blockHash: receipt.blockHash } }
 }

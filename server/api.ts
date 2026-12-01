@@ -88,7 +88,7 @@ export function createApi(db: LedgerDb, cfg: ApiConfig, verify?: typeof verifyUs
       // The administrative outgoing rail must prove a mint from this institution.
       const ledger = db.loadLedger(cfg.orgId)
       const origins = ledger && activeObligations(ledger, input.accountId)
-      if (!origins?.length || origins.some(o => o.subtype === 'receivable' || o.event.environment !== 'mainnet'))
+      if ((input.recipient && input.recipient.toLowerCase() === cfg.depositors?.mainnet?.toLowerCase()) || !origins?.length || origins.some(o => o.subtype === 'receivable' || o.event.environment !== 'mainnet'))
         return Promise.resolve({ ok: false, error: 'unverified' })
       return settleOperation(db, cfg.orgId, input, async () => (await reconcileTreasuryOp({id:input.opId, accountId:input.accountId,
         amount:input.amount, wallet:cfg.depositors?.mainnet, kind:'spend', recipient:input.recipient, chain:input.chainKey,

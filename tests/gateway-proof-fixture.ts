@@ -30,9 +30,10 @@ export function settleVerified(s: Store, account: Account, hash: string, tagged 
       amount: tagged, recipient: gatewayConfigFor('mainnet').gatewayWallet, depositor: institution, fromBlock: '1', paymentRail: 'gateway_direct' })
     return s.receiveGatewayDirect(id, hash, operator, ref, depositFixture(hash, institution, operator, tagged))
   }
+  const supplier = '0x' + '5'.repeat(40)
   const op = { id: 'spend-' + hash, kind: 'spend' as const, amount: String(account.amount), accountId: account.id,
-    recipient: institution, txHash: hash, explorerUrl: ref, chain: 'Arc', destChain: 'Arc', date: new Date().toISOString(), status: 'confirmed' as const, note: '',
-    receiptEvidence: { chainId: 5042, txHash: hash, to: institution, amountMinor: parseMinor(String(account.amount), 'USDC')!.toString(), blockNumber: '900', accountId: account.id } }
+    wallet: institution, recipient: supplier, txHash: hash, explorerUrl: ref, chain: 'Arc', destChain: 'Arc', date: new Date().toISOString(), status: 'confirmed' as const, note: '',
+    receiptEvidence: { chainId: 5042, txHash: hash, to: supplier, amountMinor: parseMinor(String(account.amount), 'USDC')!.toString(), blockNumber: '900', accountId: account.id } }
   s.importData({ ...s.data, treasuryOps: [op, ...s.data.treasuryOps] })
   return s.reconcileAccounting(op.id)
 }

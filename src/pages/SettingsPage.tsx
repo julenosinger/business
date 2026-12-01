@@ -17,7 +17,8 @@ import { exportBackup, lastBackupAt, parseBackup } from '@/lib/backup'
 import type { CurrencyCode } from '@/lib/types'
 
 export function SettingsPage() {
-  const { data, updateSettings, resetAll, importData, clearSandboxData, loadSandboxDemo } = useStore()
+  const [policyDocument,setPolicyDocument] = useState('')
+  const { data, recoverOperationalItem, updateSettings, resetAll, importData, clearSandboxData, loadSandboxDemo } = useStore()
   const network = useNetwork()
   const fileRef = useRef<HTMLInputElement>(null)
   const [lastBackup, setLastBackup] = useState<number | null>(lastBackupAt())
@@ -294,6 +295,14 @@ export function SettingsPage() {
 
           <TCard className="p-4 sm:p-5">
             <PanelTitle icon={<ShieldCheck size={18} />} title={t('Circle Gateway — Configuração institucional', 'Circle Gateway — Institutional configuration')} subtitle={t('Contratos oficiais do ambiente ativo (somente leitura)', 'Official contracts of the active environment (read-only)')} />
+            <Field label={t('Política de identificadores de cobrança','Payment tag policy')} hint={t('O padrão mantém o adicional em 2300. Uma política documentada pode destinar as marcas de novas cobranças a valores a devolver (2310).','By default the excess stays in 2300. A documented policy can assign tags on new charges to customer refunds payable (2310).')}>
+              <input className={inputCls} value={policyDocument} placeholder={t('Referência documental','Document reference')} onChange={e=>setPolicyDocument(e.target.value)} />
+            </Field>
+            <Button disabled={policyDocument.trim().length < 3} onClick={()=>void (async()=>{
+              const ok = await recoverOperationalItem({kind:'tag_policy',enable:!data.ledger.paymentTagPolicy,document:policyDocument})
+              if (ok) { setPolicyDocument(''); toast.success(t('Política registrada','Policy recorded')) }
+              else toast.error(t('Confira a autorização e o documento','Check authorization and document'))
+            })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{data.ledger.paymentTagPolicy ? t('Desativar política de devolução','Disable refund policy') : t('Autorizar política de devolução','Authorize refund policy')}</Button>
             {gw ? (
               <dl className="mt-4 space-y-2 text-sm">
                 {[

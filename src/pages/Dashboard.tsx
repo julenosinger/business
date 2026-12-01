@@ -1,3 +1,5 @@
+import {treasuryReportKpis, treasuryReportSeries} from '@/lib/accounting/treasury-reports'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { useAccount } from 'wagmi'
 import { useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, AlertTriangle, Banknote, Boxes, CalendarClock, Database, DownloadCloud, Landmark, LineChart, Package, PieChart, Receipt, Trash2, TrendingUp, Wallet } from 'lucide-react'
@@ -11,7 +13,7 @@ import { useStore } from '@/lib/store'
 import { useNav } from '@/lib/nav'
 import { useGatewayBalances } from '@/lib/gateway'
 import { useNetwork } from '@/lib/network'
-import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, kpisForEnvironment, monthPeriod, monthlySeriesForEnvironment, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
+import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, monthPeriod, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
 import { fmtDate, daysUntil, money, moneyCompact, num, pct, usdcFmt } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { daysSinceBackup, exportBackup } from '@/lib/backup'
@@ -32,13 +34,14 @@ export function Dashboard() {
   const network = useNetwork()
   const [sinceBackup, setSinceBackup] = useState<number | null>(daysSinceBackup())
   const { address } = useAccount()
-  const gw = useGatewayBalances(address)
+  const balanceOwner = gatewayDirectDepositor(data.settings,network) ?? address
+  const gw = useGatewayBalances(balanceOwner)
 
   const now = monthPeriod(0)
   const prev = monthPeriod(-1)
-  const cur = kpisForEnvironment(data, network, now)
-  const old = kpisForEnvironment(data, network, prev)
-  const series = monthlySeriesForEnvironment(data, network, 6)
+  const cur = treasuryReportKpis(data, network, now)
+  const old = treasuryReportKpis(data, network, prev)
+  const series = treasuryReportSeries(data, network, 6)
   const totals = accountTotalsForEnvironment(data, network)
   const next = upcomingForEnvironment(data, network, 5)
   const hasData = salesForEnvironment(data, network).length + entriesForEnvironment(data, network).length + productsForEnvironment(data, network).length + accountsForEnvironment(data.accounts, network).length > 0
@@ -102,6 +105,7 @@ export function Dashboard() {
         </TCard>
       ) : null}
 
+      {cur.unconvertedUsdc && <p className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {cur.unconvertedUsdc} USDC</p>}
       {hasData && cur.cogsIncomplete ? (
         <div className="tcard flex flex-wrap items-center gap-3 !border-warn/40 !bg-warn/10 p-4 text-sm" role="status">
           <AlertTriangle size={18} className="text-warn" />
@@ -233,18 +237,19 @@ export function Dashboard() {
             action={<Badge tone="accent">Circle Gateway</Badge>}
           />
           <div>
-            {!address ? (
+            {!balanceOwner ? (
               <div className="display text-2xl font-semibold text-muted">{t('Carteira desconectada', 'Wallet disconnected')}</div>
             ) : gw.isLoading ? (
               <Skeleton className="h-9 w-40" />
-            ) : gw.isError ? (
+            ) : !gw.data ? (
               <div className="text-sm text-bad">{t('Não foi possível consultar o saldo agora.', 'Could not fetch the balance right now.')}</div>
             ) : (
               <div className="display num text-3xl font-semibold">
-                {usdcFmt(gwConfirmed + gwPending)} <span className="text-base font-medium text-muted">USDC</span>
+                {gw.data.unified === null ? '—' : usdcFmt(gw.data.unified)} <span className="text-base font-medium text-muted">USDC</span>
               </div>
             )}
-            {address && gw.data && !gw.isError ? (
+            {gw.isError && gw.data && <p className="text-xs text-muted">{t('Último saldo conhecido','Last known balance')} · {new Date(gw.data.asOf).toLocaleString()}</p>}
+            {balanceOwner && gw.data ? (
               <dl className="mt-3 grid grid-cols-3 gap-3 text-xs">
                 <div>
                   <dt className="text-subtle">{t('Disponível', 'Available')}</dt>

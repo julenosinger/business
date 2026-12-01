@@ -1,3 +1,4 @@
+import { newPaymentTag } from '@/lib/payment-tag'
 import { useEffect, useRef, useState } from 'react'
 import { getPublicClient } from 'wagmi/actions'
 import { CheckCircle2, Copy, Loader2, MessageCircle, Share2 } from 'lucide-react'
@@ -267,6 +268,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           fromBlock,
           paymentRail: 'gateway_direct',
           quotedUsdcMinor: baseAmount.raw.toString(),
+          paymentTag: newPaymentTag(baseAmount.raw,exact.raw),
         })
         if (session !== sessionRef.current) return
         setCreatedId(id)

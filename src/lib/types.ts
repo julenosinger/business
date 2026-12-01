@@ -275,6 +275,9 @@ export interface TreasuryOp {
   wallet?: string
   /** Identificador da transferência no Gateway (para consulta de status via provider). */
   transferId?: string
+  monitorBurnFee?: boolean
+  burnFee?: NonNullable<ReturnType<typeof import('./accounting/gateway-burn-fee').gatewayBurnFee>>
+  reportedFees?: { type:string; token:string; amount:string }[]
   /** Estado de liquidação. Ausente (registros antigos) = legado/desconhecido (tratar como pendente). */
   status?: TreasuryOpStatus
   receiptEvidence?: { gatewayProof?: import('./accounting/verify').Verification['gatewayProof']; chainId: number; txHash: string; to: string; amountMinor: string; blockNumber: string; accountId?: string }
@@ -298,6 +301,7 @@ export type CurrencyCode = 'USDC' | 'BRL' | 'USD' | 'EUR'
 export interface PaymentRequest {
   depositAccountingDate?: string
   quotedUsdcMinor?: string
+  paymentTag?: ReturnType<typeof import('./payment-tag').newPaymentTag>
   depositEvidence?: import('./gateway-deposit-proof').DepositEvidence
   id: string
   accountId: string
