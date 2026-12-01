@@ -88,10 +88,14 @@ export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, or
   if (!raw || typeof raw !== 'object') return base
   const flags = raw.flags?.adapters ? { adapters: { ...base.flags.adapters, ...raw.flags.adapters } } : base.flags
   const chart = Array.isArray(raw.chart) && raw.chart.length > 0 && validateChart(raw.chart).length === 0 ? raw.chart : base.chart
-  const advance = accountBySubtype(base, 'supplier_advance')!
-  const migratedChart = !chart.some((account) => account.subtype === advance.subtype || account.code === advance.code)
-    ? [...chart, { ...advance, parent: chart.some((account) => account.code === advance.parent && account.class === 'asset') ? advance.parent : undefined }]
-    : chart
+  let migratedChart = chart
+  for (const subtype of ['supplier_advance', 'unallocated_receipt'] as const) {
+    const required = accountBySubtype(base, subtype)!
+    if (!migratedChart.some((a) => a.subtype === subtype || a.code === required.code)) {
+      const parent = migratedChart.some((a) => a.code === required.parent && a.class === required.class) ? required.parent : undefined
+      migratedChart = [...migratedChart, { ...required, parent }]
+    }
+  }
   return {
     ...base,
     ...raw,

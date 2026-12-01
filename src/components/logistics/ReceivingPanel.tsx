@@ -21,6 +21,8 @@ interface Row {
 export function ReceivingPanel({ s }: { s: Shipment }) {
   const { data, receiveShipmentGoods } = useStore()
   const [open, setOpen] = useState(false)
+  const [operationId, setOperationId] = useState('')
+  const [previousReceiptId, setPreviousReceiptId] = useState<string | null>(null)
   const [rows, setRows] = useState<Record<string, Row>>({})
   const [notes, setNotes] = useState('')
   const [choice, setChoice] = useState<'post' | 'already_counted' | ''>('')
@@ -39,7 +41,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
   const purchase = s.orderRef?.kind === 'purchase' && s.orderRef.id ? data.purchases.find((p) => p.id === s.orderRef?.id) : undefined
   const receipts = data.receipts.filter((r) => r.shipmentId === s.id)
   const totalQty = purchase ? purchase.items.reduce((sum, i) => sum + i.qty, 0) : 0
-  const receivedQty = purchase?.receivedQty ?? 0
+  const receivedQty = purchase?.receivedQty ?? (purchase ? data.receipts.filter((r) => r.purchaseId === purchase.id).reduce((sum, r) => sum + r.lines.reduce((n, l) => n + l.acceptedQty, 0), 0) : 0)
   const receivedByItem = new Map<string, number>()
   for (const r of receipts) {
     for (const l of r.lines) receivedByItem.set(l.itemId, (receivedByItem.get(l.itemId) ?? 0) + l.acceptedQty)
@@ -54,8 +56,9 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
   // Remessa ligada a compra pode ser recebida direto de `ready` (compra "aguardar recebimento").
   const linkedPurchase = s.orderRef?.kind === 'purchase' && !!s.orderRef.id
   const canReceive = s.status === 'delivered' || (s.status === 'ready' && linkedPurchase)
-  const fullyReceived = purchase ? receivedQty >= totalQty : receipts.length > 0
+  const fullyReceived = purchase ? receipts.length > 0 && s.items.every((i) => (receivedByItem.get(i.id) ?? 0) >= i.qty) : receipts.length > 0
 
+  const discrepancies = receipts.some((r) => r.lines.some((l) => l.damagedQty > 0 || l.discrepancy === 'over'))
   if (fullyReceived) {
     return (
       <section aria-label={t('Recebimento', 'Goods receipt')} className="space-y-2 rounded-xl border border-line p-3">
@@ -63,7 +66,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <PackageOpen size={16} className="text-violet" /> {t('Recebimento', 'Goods receipt')} · <span className="mono">{receipts.map((r) => r.id).join(', ')}</span>
           </h3>
-          <Badge tone="ok">{t('Recebida', 'Received')}</Badge>
+          <Badge tone={discrepancies ? 'warn' : 'ok'}>{discrepancies ? t('Requer revisão', 'Requires review') : t('Recebida', 'Received')}</Badge>
         </div>
         <ul className="divide-y divide-line rounded-lg border border-line">
           {s.items.map((i) => (
@@ -95,7 +98,8 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     ) : null
   }
 
-  const mode = purchase ? (purchase.stockPosted ? 'already_counted' : 'post') : choice
+  const previouslyCounted = purchase?.stockPosted && !purchase.awaitsReceipt && !receipts.some((r) => r.stockMode === 'posted')
+  const mode = purchase ? (previouslyCounted ? 'already_counted' : 'post') : choice
   const accepted = s.items.map((i) => {
     const r = row(i.id, i.qty)
     const rec = num0(r.received)
@@ -108,6 +112,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
 
   const confirm = () => {
     const res = receiveShipmentGoods(s.id, {
+      operationId, previousReceiptId,
       lines: s.items.map((i) => {
         const r = row(i.id, i.qty)
         return { itemId: i.id, receivedQty: num0(r.received), damagedQty: num0(r.damaged) }
@@ -145,7 +150,13 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
         <>
           <p className="text-sm text-muted">{t('A remessa chegou. Confira as quantidades e a condição antes de confirmar. O estoque ainda não foi alterado.', 'The shipment arrived. Check quantities and condition before confirming. Stock has not changed yet.')}</p>
           <div className="flex justify-end">
-            <Button small onClick={() => setOpen(true)}>
+            <Button small onClick={() => {
+              setPreviousReceiptId(s.receiptId ?? null)
+              setOperationId(crypto.randomUUID())
+              setRows({})
+              setNotes('')
+              setOpen(true)
+            }}>
               {t('Conferir e receber', 'Check and receive')}
             </Button>
           </div>
@@ -180,7 +191,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
 
           {purchase ? (
             <p className="rounded-lg border border-line bg-fill/5 p-2.5 text-sm text-muted">
-              {purchase.stockPosted
+              {previouslyCounted
                 ? t(`A compra ${purchase.id} já somou o estoque ao ser registrada. O recebimento só soma o excedente, quando houver.`, `Purchase ${purchase.id} already added stock when it was recorded. Receiving only adds the excess, if any.`)
                 : t(`A compra ${purchase.id} aguardava recebimento: o estoque aceito (${num(toStock)} un) será somado agora. Itens danificados não entram.`, `Purchase ${purchase.id} was awaiting receipt: the accepted stock (${num(toStock)} units) will be added now. Damaged items are not added.`)}
             </p>

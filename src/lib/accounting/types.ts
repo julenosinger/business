@@ -13,6 +13,7 @@ export type AccountSubtype =
   | 'receivable'
   | 'inventory'
   | 'supplier_advance'
+  | 'unallocated_receipt'
   | 'payable'
   | 'payroll_payable'
   | 'tax_payable'

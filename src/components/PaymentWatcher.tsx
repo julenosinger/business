@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { getPublicClient } from 'wagmi/actions'
-import { parseAbiItem } from 'viem'
+import type { Hex } from 'viem'
+import { transfer as transferEvent } from '@/lib/gateway-deposit-proof'
+import { needsReceiptVerification } from '@/lib/accounting/direct-receipt'
 import { toast } from 'sonner'
 import { config } from '@/config'
 import { useStore } from '@/lib/store'
@@ -10,7 +12,6 @@ import type { GatewayChainId } from '@/lib/gateway'
 import { Amount } from '@/onchain-money'
 import { USDC_DECIMALS, buildTxExplorerUrl, getUsdc } from '@/onchain-facts'
 
-const transferEvent = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)')
 const CHUNK = 2000n
 const MAX_CHUNKS_PER_TICK = 5
 
@@ -20,6 +21,8 @@ const MAX_CHUNKS_PER_TICK = 5
  */
 export function PaymentWatcher() {
   const { data, updateRequest, receiveRequest, receiveGatewayDirect } = useStore()
+  const actions = useRef({ updateRequest, receiveRequest, receiveGatewayDirect })
+  useEffect(() => { actions.current = { updateRequest, receiveRequest, receiveGatewayDirect } }, [updateRequest, receiveRequest, receiveGatewayDirect])
   const latest = useRef(data)
   const running = useRef(false)
 
@@ -28,7 +31,7 @@ export function PaymentWatcher() {
   }, [data])
 
   const openKey = data.requests
-    .filter((r) => r.status === 'open')
+    .filter((r) => r.status === 'open' || needsReceiptVerification(data, r))
     .map((r) => r.id)
     .join(',')
 
@@ -38,12 +41,28 @@ export function PaymentWatcher() {
 
     const scanRequest = async (id: string) => {
       const r = latest.current.requests.find((x) => x.id === id)
-      if (!r || r.status !== 'open') return
+      if (!r || r.status === 'canceled') return
       const usdc = getUsdc(r.chainId)
       const client = getPublicClient(config, { chainId: r.chainId as GatewayChainId })
       if (!usdc || !client) return
 
-      const head = await client.getBlockNumber()
+      const direct = r.paymentRail === 'gateway_direct'
+      const head = direct ? (await client.getBlock({ blockTag: 'finalized' })).number : await client.getBlockNumber()
+      if (head === null) return
+      const confirmDirect = async (hash: Hex) => {
+        const [chainId, receipt] = await Promise.all([client.getChainId(), client.getTransactionReceipt({ hash })])
+        const block = await client.getBlock({ blockNumber: receipt.blockNumber })
+        if (ctl.signal.aborted) return false
+        const result = actions.current.receiveGatewayDirect(r.id, hash, receipt.from, buildTxExplorerUrl(r.chainId, hash),
+          { chainId, finalizedThrough: head, receipt, block })
+        if (!result.ok && ['invalid_depositor', 'ambiguous_charge'].includes(result.reason)) throw new Error(result.reason)
+        if (!result.ok) console.warn(`[gateway-direct] ${r.id}: ${gatewayDirectRejectionMessage(result.reason)}`)
+        return result.ok
+      }
+      if (r.status === 'paid') {
+        if (direct && r.txHash) await confirmDirect(r.txHash as Hex)
+        return
+      }
       const from = r.scannedTo ? BigInt(r.scannedTo) + 1n : BigInt(r.fromBlock)
       if (from > head) return
 
@@ -69,31 +88,25 @@ export function PaymentWatcher() {
 
       const raw = Amount.parse(r.amount, USDC_DECIMALS).raw
       const taken = new Set(latest.current.requests.filter((x) => x.txHash).map((x) => x.txHash))
-      const hit = logs.find((l) => l.args.value === raw && l.transactionHash && !taken.has(l.transactionHash))
-      if (hit?.transactionHash) {
-        if (r.paymentRail === 'gateway_direct') {
-          // O depósito direto passa por verificação de integridade (chain, GatewayWallet oficial e
-          // depositor). Só dá baixa quando a validação do store aceitar; rejeição é apenas observada.
-          const res = receiveGatewayDirect(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
-          if (res.ok) {
-            toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
-          } else {
-            console.warn(`[gateway-direct] ${r.id}: ${gatewayDirectRejectionMessage(res.reason)}`)
-          }
+      const hits = logs.filter((l) => l.args.value === raw && l.transactionHash && !taken.has(l.transactionHash))
+      for (const hit of hits) {
+        if (ctl.signal.aborted || !hit.transactionHash) return
+        if (direct) {
+          if (!await confirmDirect(hit.transactionHash)) continue
         } else {
-          receiveRequest(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
-          toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
+          actions.current.receiveRequest(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
         }
-      } else {
-        updateRequest(r.id, { scannedTo: scannedTo.toString() })
+        toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
+        return
       }
+      if (!ctl.signal.aborted) actions.current.updateRequest(r.id, { scannedTo: scannedTo.toString() })
     }
 
     const tick = async () => {
       if (running.current || ctl.signal.aborted) return
       running.current = true
       try {
-        for (const r of latest.current.requests.filter((x) => x.status === 'open')) {
+        for (const r of latest.current.requests.filter((x) => x.status === 'open' || needsReceiptVerification(latest.current, x))) {
           if (ctl.signal.aborted) break
           try {
             await scanRequest(r.id)
@@ -112,7 +125,7 @@ export function PaymentWatcher() {
       ctl.abort()
       clearInterval(timer)
     }
-  }, [openKey, updateRequest, receiveRequest, receiveGatewayDirect])
+  }, [openKey])
 
   return null
 }

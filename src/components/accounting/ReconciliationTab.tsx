@@ -18,7 +18,7 @@ import { trialBalance } from '@/lib/accounting/engine'
 import { formatDecimal, parseMinor } from '@/lib/accounting/money'
 import type { LedgerFlags, FeeKind, FeePaidFrom } from '@/lib/accounting/types'
 import { useGatewayBalances } from '@/lib/gateway'
-import { formatCurrency, fmtDate, iso, today } from '@/lib/format'
+import { formatCurrency, fmtDate, today } from '@/lib/format'
 import { t, getLang } from '@/lib/i18n'
 
 type AdapterKey = keyof LedgerFlags['adapters']
@@ -135,7 +135,7 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
           <p className="mt-1 text-sm"><span className="font-medium">{item.label}</span> {item.amount !== undefined ? <span className="num text-muted">· {formatCurrency(item.amount, item.currency ?? 'USDC')}</span> : null}</p>
           {pending ? (
             <p className="mt-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs text-pretty">
-              {t('O app não verifica a rede por você. Confirme apenas depois de conferir a transação no explorer. A confirmação lança a liquidação e fica registrada com o seu nome e a evidência.', 'The app does not verify the network for you. Confirm only after checking the transaction on the explorer. Confirming posts the settlement and records your name and the evidence.')}
+              {t('Operações blockchain exigem evidência verificada. A cobrança Gateway direta é conciliada automaticamente após a confirmação da rede.', 'Blockchain operations require verified evidence. Direct Gateway charges reconcile automatically after network confirmation.')}
             </p>
           ) : null}
           <div className="mt-3 grid gap-3">
@@ -273,7 +273,7 @@ export function ReconciliationTab() {
     setPage(0)
   }
   const confirmEstimated = (dedupeKey: string) => {
-    const r = confirmLedgerFee(dedupeKey, { accountingDate: iso(new Date()) })
+    const r = confirmLedgerFee(dedupeKey, { accountingDate: today() })
     if (r.ok) toast.success(t('Taxa confirmada e lançada.', 'Fee confirmed and posted.'))
     else toast.error(explainLedger(r.errors))
   }
@@ -320,14 +320,14 @@ export function ReconciliationTab() {
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={STATE_TONE[i.state]}>{stateLabel(i.state)}</Badge>
                     <span className="text-xs text-subtle">{groupLabel(i.group)}</span>
-                    {i.resolved ? <Badge tone="neutral">{t('Revisado', 'Reviewed')}</Badge> : null}
+                    {i.resolved || i.reviewed ? <Badge tone="neutral">{t('Revisado', 'Reviewed')}</Badge> : null}
                   </div>
                   <div className="mt-1 truncate text-sm font-medium">{i.label}</div>
                   <p className="text-xs text-muted text-pretty">{reasonText(i.reason)}</p>
                   <div className="num mt-0.5 text-xs text-subtle">
                     {i.date ? fmtDate(i.date) : ''} {i.amount !== undefined ? `· ${formatCurrency(i.amount, i.currency ?? data.settings.currency)}` : ''} {i.refs.txHash ? `· ${i.refs.txHash.slice(0, 10)}…` : ''}
                   </div>
-                  {i.resolved ? <p className="mt-0.5 text-xs text-subtle">{i.resolved.actor.id}: {i.resolved.note}</p> : null}
+                  {i.resolved || i.reviewed ? <p className="mt-0.5 text-xs text-subtle">{(i.reviewed ?? i.resolved)?.actor.id}: {(i.reviewed ?? i.resolved)?.note}</p> : null}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {i.refs.explorerUrl ? (

@@ -1,3 +1,6 @@
+import { OpeningRecovery } from './OpeningRecovery'
+import { receiptCompletesShipment } from '@/lib/logistics'
+import { openingCandidates } from '@/lib/accounting/opening-stock'
 import { saleRepairPlans } from '@/lib/accounting/sale-repair'
 import { useMemo } from 'react'
 import { FileSearch, PackageCheck } from 'lucide-react'
@@ -35,13 +38,15 @@ const reasonText = (reason?: string): string => {
  * (que lançam automaticamente) não aparecem aqui.
  */
 export function RecoveryPanel() {
-  const { data, reconcileMissing, correctSaleRecognition } = useStore()
+  const { data, reconcileMissing, correctSaleRecognition, syncReceivedShipment } = useStore()
   const plan = useMemo(() => planReconciliation(data), [data])
   const ready = plan.filter((i) => i.status === 'ready')
   const review = plan.filter((i) => i.status === 'requires_review')
 
   const repairs = useMemo(() => saleRepairPlans(data), [data])
-  if (plan.length === 0 && !repairs.length) return null
+  const openings = openingCandidates(data)
+  const deliveries = data.shipments.filter((s) => s.status === 'ready' && receiptCompletesShipment(data, s))
+  if (!openings.length && !deliveries.length && plan.length === 0 && !repairs.length) return null
 
   const apply = () => {
     if (ready.length === 0) return
@@ -60,6 +65,11 @@ export function RecoveryPanel() {
 
   return (
     <TCard className="overflow-hidden">
+      {openings.map((m) => <OpeningRecovery key={m.id} move={m} />)}
+      {deliveries.map((s) => <div key={s.id} className="space-y-2 border-b border-line p-4 text-sm">
+        <p>{s.id} · {s.receiptId} · {t('Conferência integral registrada', 'Full receipt recorded')}</p>
+        <Button small onClick={() => syncReceivedShipment(s.id)}>{t('Sincronizar entrega', 'Synchronize delivery')}</Button>
+      </div>)}
       {repairs.map(({ entry, account, sale, closed }) => (
         <div className="space-y-2 border-b border-line p-4 text-sm" key={entry.id}>
           <strong>{t('Corrigir venda USDC contabilizada na carteira', 'Correct USDC sale recorded in wallet')}</strong>

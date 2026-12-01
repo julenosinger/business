@@ -1,5 +1,6 @@
 """Smoke test the production bundle using Python Playwright and local Chromium."""
 import os
+import json
 import re
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +51,38 @@ def check_viewport(browser, origin, width):
     print(f"{width}px: six modules, reconciliation, refresh, theme and PT/EN passed")
 
 
+def check_historical_copy(browser, origin, backup_path):
+    # A fresh, disposable origin in this context holds the regression copy. External calls are blocked.
+    data = json.loads(Path(backup_path).read_text())["data"]
+    page = browser.new_page(locale="en-US", timezone_id="America/Sao_Paulo")
+    page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
+    page.goto(origin)
+    page.evaluate("(d) => localStorage.setItem('gbos:v1', JSON.stringify(d))", data)
+    page.reload()
+    page.locator("[data-nav-item]:visible").filter(has_text=re.compile("^Accounting")).first.click()
+    page.get_by_text("Reconciliation", exact=True).first.click()
+    page.get_by_text("Opening stock without a posting", exact=True).wait_for()
+    block = page.get_by_text("Opening stock without a posting", exact=True).locator("..")
+    assert block.locator("input").first.input_value() == ""
+    block.locator("input").first.fill("0.10")
+    block.locator("select").select_option("USDC")
+    block.locator("input").last.fill("Regression-only documented opening balance")
+    page.on("dialog", lambda dialog: dialog.accept())
+    block.get_by_role("button", name="Authorize documented opening").click()
+    page.get_by_role("button", name="Synchronize delivery").click()
+    page.reload()
+    page.get_by_text("General Ledger", exact=True).first.wait_for()
+    after = page.evaluate("JSON.parse(localStorage.getItem('gbos:v1'))")
+    assert after["shipments"][0]["status"] == "delivered"
+    assert len(after["ledger"]["journal"]) == len(data["ledger"]["journal"]) + 1
+    assert after["ledger"]["journal"][:-1] == data["ledger"]["journal"]
+    assert after["ledger"]["journal"][-1]["lines"][0]["amountMinor"] == "10000000"
+    for key in ["moves", "products", "accounts", "entries", "requests", "treasuryOps", "receipts"]:
+        assert after[key] == data[key], key
+    page.close()
+    print("Backup copy: reviewed opening document, authorized journal, synchronized delivery, reloaded; financial and physical history preserved")
+
+
 if __name__ == "__main__":
     dist = Path(__file__).resolve().parents[1] / "dist"
     if not (dist / "index.html").is_file():
@@ -60,5 +93,8 @@ if __name__ == "__main__":
             browser = runner.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
             for viewport_width in (1366, 390):
                 check_viewport(browser, f"http://127.0.0.1:{server.server_port}", viewport_width)
+            path = os.getenv("ERP_A1_BACKUP")
+            if path:
+                check_historical_copy(browser, f"http://127.0.0.1:{server.server_port}", path)
             browser.close()
         server.shutdown()

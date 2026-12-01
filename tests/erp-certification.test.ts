@@ -1,3 +1,4 @@
+import { settleVerified } from './gateway-proof-fixture'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { Store } from '../src/lib/store'
@@ -166,11 +167,16 @@ describe('ERP 2.0.1A — reconhecimento financeiro no Store', () => {
       for (const [i, account] of s().accounts.entries()) {
         const hash = '0x' + String(i + 1).padStart(64, '0')
         const ref = 'https://explorer.example/tx/' + hash
+        const beforeProof = s()
         commit(store, (api) => api.settleAccount(account.id, ref))
         const key = `account:${account.id}:settle:1`
         expect(s().ledger.events.find((e) => e.idempotencyKey === key)?.status).toBe('pending')
         const review = { itemKey: 'event:' + key, decision: 'confirmed' as const, note: 'Conciliado com comprovante institucional simulado', evidence: { txHash: hash } }
-        expect(commit(store, (api) => api.reviewLedgerItem(review)).ok).toBe(true)
+        expect(commit(store, (api) => api.reviewLedgerItem(review)).ok).toBe(false)
+        expect(s().ledger.events.find((e) => e.idempotencyKey === key)?.status).toBe('pending')
+        commit(store, (api) => api.importData(beforeProof))
+        expect(commit(store, (api) => settleVerified(api, account, hash)).ok).toBe(true)
+        expect(s().ledger.events.find((e) => e.idempotencyKey === key)?.status).toBe('posted')
         expect(commit(store, (api) => api.reviewLedgerItem(review)).ok).toBe(false)
       }
       expect(balance('1100')).toBe(0n)
@@ -286,5 +292,129 @@ test('reconciliação de pagamento Gateway exige comprovante e preserva parcela 
   const tb = trialBalance(store().data.ledger, { currency: 'USDC' })[0]!
   expect(tb.rows.find((row) => row.code === '1020')!.balance).toBe(-1n)
   expect(tb.rows.find((row) => row.code === '2000')!.balance).toBe(999999n)
+  unmount()
+})
+
+for (const deliveries of [[10], [4, 6]]) {
+  test('ERP 2.0.1A.1 · backup operacional, recebimentos ' + deliveries.join('+'), async () => {
+    const { store, unmount } = renderStore()
+    const data = () => store().data
+    const balance = (code: string) => trialBalance(data().ledger, { currency: 'USDC' })[0]?.rows.find((r) => r.code === code)?.balance ?? 0n
+    const product = commit(store, (s) => s.addProduct({ sku: 'REF', name: 'Item', unit: 'un', category: 'Geral', stock: 100, cost: 0.10, price: 0.20, minStock: 0 }))
+    expect(balance('1200')).toBe(10_000_000n)
+    expect(balance('3900')).toBe(10_000_000n)
+    expect(commit(store, (s) => s.recordSale({ method: 'usdc', items: [{ productId: product, qty: 2, price: 0.20 }] })).ok).toBe(true)
+    expect(balance('1100')).toBe(400000n)
+    expect(balance('1020')).toBe(0n)
+    const hash = '0x' + '11'.repeat(32)
+    expect(commit(store, (s) => settleVerified(s, data().accounts[0]!, hash, '0.400274')).ok).toBe(true)
+    expect(balance('1020')).toBe(400274n)
+    expect(balance('2300')).toBe(274n)
+    commit(store, (s) => s.recordPurchase({ paidNow: false, awaitReceipt: true, dueDate: '2026-12-31', items: [{ productId: product, qty: 10, cost: 0.1 }] }))
+    expect(commit(store, (s) => settleVerified(s, data().accounts.find((a) => a.kind === 'payable')!, '0x' + '22'.repeat(32))).ok).toBe(true)
+    expect(balance('1300')).toBe(1000000n)
+    expect(data().products[0]!.stock).toBe(98)
+    const ship = data().shipments[0]!
+    for (const qty of deliveries) {
+      const input = { lines: [{ itemId: ship.items[0]!.id, receivedQty: qty, damagedQty: 0 }], notes: 'Conferido', operationId: 'gr-' + qty, previousReceiptId: data().shipments[0]!.receiptId ?? null }
+      commit(store, (s) => {
+        expect(s.receiveShipmentGoods(ship.id, input).ok).toBe(true)
+        expect(s.receiveShipmentGoods(ship.id, input).ok).toBe(false)
+      })
+      if (qty === 4) {
+        expect(balance('1200')).toBe(10200000n)
+        expect(balance('1300')).toBe(600000n)
+        expect(data().products[0]?.stock).toBe(102)
+        expect(data().shipments[0]?.status).toBe('ready')
+      }
+    }
+    expect(data().products[0]?.stock).toBe(108)
+    expect(data().products[0]!.cost * 108).toBeCloseTo(10.80, 8)
+    expect(balance('1200')).toBe(10800000n)
+    expect(balance('1020')).toBe(-599726n)
+    for (const code of ['1010','1100','1300','2000']) expect(balance(code)).toBe(0n)
+    expect(balance('4000')).toBe(400000n)
+    expect(balance('5000')).toBe(200000n)
+    expect(data().shipments[0]?.status).toBe('delivered')
+    expect(data().shipments[0]?.events.filter((e) => e.toStatus === 'delivered')).toHaveLength(1)
+    expect(kpisForEnvironment(data(), 'mainnet', monthPeriod())).toMatchObject({ revenue: .4, cogs: .2, grossProfit: .2, profit: .2, inflow: .4, outflow: 1 })
+    expect(trialBalance(data().ledger)[0]?.balanced).toBe(true)
+    const saved = data()
+    const { parseBackup } = await import('../src/lib/backup')
+    const backup = parseBackup(JSON.stringify(saved))
+    expect(backup.ok).toBe(true)
+    if (backup.ok) commit(store, (s) => s.importData(backup.data))
+    unmount()
+    const restored = renderStore()
+    expect(restored.store().data.ledger.journal).toEqual(saved.ledger.journal)
+    expect(restored.store().data.receipts).toEqual(saved.receipts)
+    restored.unmount()
+  })
+}
+
+test('restauração histórica exige documento original, bloqueia período encerrado e não repete abertura', async () => {
+  const { store, unmount } = renderStore()
+  const { closePeriod } = await import('../src/lib/accounting/engine')
+  const { openingCandidates } = await import('../src/lib/accounting/opening-stock')
+  const id = commit(store, (s) => s.addProduct({ name: 'A', sku: 'a', cost: 300, price: 10, minStock: 0, stock: 100, category: 'Geral', unit: 'un' }, false))
+  const snapshot = store().data
+  const move = snapshot.moves[0]!
+  expect(openingCandidates(snapshot).map((m) => m.productId)).toEqual([id])
+  expect(commit(store, (s) => s.recoverOpeningStock(move.id, '', 'USDC', 'invoice'))).toBe(false)
+  const ctx = { now: new Date().toISOString(), actor: { id: 'owner', kind: 'user' as const } }
+  commit(store, (s) => s.importData({ ...snapshot, ledger: closePeriod(snapshot.ledger, move.date.slice(0, 7), move.environment!, ctx).ledger }))
+  expect(commit(store, (s) => s.recoverOpeningStock(move.id, '0.10', 'USDC', 'Opening register'))).toBe(false)
+  commit(store, (s) => s.importData(snapshot))
+  expect(commit(store, (s) => s.recoverOpeningStock(move.id, '0.10', 'USDC', 'Opening register'))).toBe(true)
+  expect(commit(store, (s) => s.recoverOpeningStock(move.id, '0.10', 'USDC', 'Opening register'))).toBe(false)
+  expect(store().data.ledger.journal[0]?.lines[0]?.amountMinor).toBe('10000000')
+  expect(store().data.products).toEqual(snapshot.products)
+  expect(store().data.moves).toEqual(snapshot.moves)
+  unmount()
+})
+
+test('reprocessamento do recibo após falha contábil não repete caixa nem baixa', async () => {
+  const { store, unmount } = renderStore()
+  const { depositFixture, institution, operator } = await import('./gateway-proof-fixture')
+  const { needsReceiptVerification } = await import('../src/lib/accounting/direct-receipt')
+  const { buildReconciliation } = await import('../src/lib/accounting/reconcile-center')
+  const accountId = commit(store, (s) => s.addAccount({ kind: 'receivable', description: 'Charge', contactName: 'Customer', amount: .4, dueDate: '2026-12-31', category: 'Vendas' }))
+  const orig = store().data
+  commit(store, (s) => s.importData({ ...orig, ledger: { ...orig.ledger, chart: orig.ledger.chart.map((c) => c.code === '1020' ? { ...c, active: false } : c) } }))
+  const hash = '0x' + 'ee'.repeat(32)
+  commit(store, (s) => settleVerified(s, s.data.accounts.find((a) => a.id === accountId)!, hash, '0.400274'))
+  const broken = store().data
+  const req = broken.requests[0]!
+  expect(req.status).toBe('paid')
+  expect(needsReceiptVerification(broken, req)).toBe(true)
+  expect(buildReconciliation(broken).find((i) => i.key === 'credit:' + req.id)?.state).toBe('review')
+  const repaired = { ...broken, ledger: { ...broken.ledger, chart: orig.ledger.chart } }
+  commit(store, (s) => s.importData(repaired))
+  const proof = depositFixture(hash, institution, operator, req.amount)
+  for (let i = 0; i < 2; i++) expect(commit(store, (s) => s.receiveGatewayDirect(req.id, hash, operator, req.explorerUrl!, proof)).ok).toBe(true)
+  expect(store().data.entries).toEqual(broken.entries)
+  expect(store().data.accounts).toEqual(broken.accounts)
+  expect(store().data.ledger.journal.filter((j) => j.lines.some((l) => l.accountCode === '1020'))).toHaveLength(2)
+  expect(needsReceiptVerification(store().data, store().data.requests[0]!)).toBe(false)
+  unmount()
+})
+
+test('itens distintos, avaria e excedente exigem revisão da remessa e só reconhecem mercadoria aceita', () => {
+  const { store, unmount } = renderStore()
+  const product = (sku: string) => commit(store, (s) => s.addProduct({ sku, name: sku, unit: 'un', category: 'Geral', cost: .1, price: .2, stock: 0, minStock: 0 }))
+  const a = product('A'), b = product('B')
+  commit(store, (s) => s.recordPurchase({ items: [{ productId: a, qty: 4, cost: .1 }, { productId: b, qty: 6, cost: .1 }], awaitReceipt: true, paidNow: false, dueDate: '2026-12-31' }))
+  const ship = store().data.shipments[0]!
+  const input = (qa: number, qb: number, damage: number) => ({ notes: 'Physical inspection', lines: [
+    { itemId: ship.items[0]!.id, receivedQty: qa, damagedQty: damage }, { itemId: ship.items[1]!.id, receivedQty: qb, damagedQty: 0 },
+  ] })
+  expect(commit(store, (s) => s.receiveShipmentGoods(ship.id, input(5, 5, 0))).ok).toBe(false)
+  expect(commit(store, (s) => s.receiveShipmentGoods(ship.id, input(4, 6, 1))).ok).toBe(true)
+  expect(store().data.receipts[0]?.acquisitionValue).toBeCloseTo(.9)
+  expect(store().data.purchases[0]?.receivedQty).toBe(9)
+  expect(commit(store, (s) => s.receiveShipmentGoods(ship.id, input(1, 0, 0))).ok).toBe(true)
+  expect(store().data.purchases[0]?.receivedQty).toBe(10)
+  expect(store().data.shipments[0]?.status).toBe('ready')
+  expect(commit(store, (s) => s.syncReceivedShipment(ship.id))).toBe(false)
   unmount()
 })

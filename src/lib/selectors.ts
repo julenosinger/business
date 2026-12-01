@@ -1,7 +1,8 @@
+import { sumAmounts, inventoryValue } from './costing'
 import { accountOutstanding, accountPaidAmount } from './account-balances'
 export { accountOutstanding, accountPaidAmount }
 import { CAT_SALES, type Account, type AppData, type Environment } from './types'
-import { addDays, daysUntil, iso, monthKey, monthLabel, round2, today } from './format'
+import { addDays, daysUntil, iso, monthKey, monthLabel, today } from './format'
 import { locale } from './i18n'
 import { categoryRequiresCogs, natureOfCategory } from './financial-categories'
 import type { NetworkId } from './network'
@@ -13,7 +14,7 @@ export interface Period {
 }
 
 export function monthPeriod(offset = 0): Period {
-  const now = new Date()
+  const now = new Date(today() + 'T12:00:00')
   const start = new Date(now.getFullYear(), now.getMonth() + offset, 1)
   const end = new Date(now.getFullYear(), now.getMonth() + offset + 1, 0)
   return { from: iso(start), to: iso(end), label: start.toLocaleDateString(locale(), { month: 'long', year: 'numeric' }) }
@@ -47,26 +48,24 @@ export function kpis(data: AppData, p: Period): Kpis {
   const sales = data.sales.filter((s) => !s.canceledAt && inPeriod(s.date, p))
   const inRange = data.entries.filter((e) => inPeriod(e.date, p))
   const otherIncome = inRange.filter((e) => e.type === 'in' && e.category !== CAT_SALES && (natureOfCategory(e.category) ?? 'revenue') === 'revenue')
-  const revenue = round2(sales.reduce((s, x) => s + x.total, 0) + otherIncome.reduce((s, x) => s + x.amount, 0))
-  const cogs = round2(sales.reduce((s, x) => s + x.cogs, 0))
-  const opex = round2(inRange.filter((e) => e.type === 'out' && e.category !== CAT_SALES && (natureOfCategory(e.category) ?? 'expense') === 'expense').reduce((s, x) => s + x.amount, 0))
+  const currency = data.settings.currency
+  const sum = (amounts: number[]) => sumAmounts(amounts, currency)
+  const revenue = sum([...sales.map((s) => s.total), ...otherIncome.map((e) => e.amount)])
+  const cogs = sum(sales.map((s) => s.cogs))
+  const opex = sum(inRange.filter((e) => e.type === 'out' && e.category !== CAT_SALES && (natureOfCategory(e.category) ?? 'expense') === 'expense').map((e) => e.amount))
   const cogsIncomplete = inRange.some((e) => e.type === 'in' && categoryRequiresCogs(e.category) && e.sourceKind !== 'sale')
   return {
-    revenue,
-    cogs,
-    opex,
-    cogsIncomplete,
-    grossProfit: round2(revenue - cogs),
-    profit: round2(revenue - cogs - opex),
-    inflow: round2(inRange.filter((e) => e.type === 'in').reduce((s, x) => s + x.amount, 0)),
-    outflow: round2(inRange.filter((e) => e.type === 'out').reduce((s, x) => s + x.amount, 0)),
+    revenue, cogs, opex, cogsIncomplete,
+    grossProfit: sum([revenue, -cogs]), profit: sum([revenue, -cogs, -opex]),
+    inflow: sum(inRange.filter((e) => e.type === 'in').map((e) => e.amount)),
+    outflow: sum(inRange.filter((e) => e.type === 'out').map((e) => e.amount)),
   }
 }
 
 export const cashBalance = (data: AppData): number =>
-  round2(data.entries.reduce((s, e) => s + (e.type === 'in' ? e.amount : -e.amount), 0))
+  sumAmounts(data.entries.map((e) => e.type === 'in' ? e.amount : -e.amount), data.settings.currency)
 
-export const stockValue = (data: AppData): number => round2(data.products.reduce((s, p) => s + p.stock * p.cost, 0))
+export const stockValue = (data: AppData): number => inventoryValue(data.products, data.settings.currency)
 
 export const lowStock = (data: AppData) => data.products.filter((p) => p.stock <= p.minStock)
 
@@ -123,7 +122,7 @@ export function accountsForEnvironment(accounts: Account[], network: NetworkId):
 
 export function accountTotals(data: AppData): Totals {
   const open = data.accounts.filter((a) => a.status === 'open' && !a.canceledAt)
-  const sum = (list: Account[]) => round2(list.reduce((s, a) => s + accountOutstanding(a), 0))
+  const sum = (list: Account[]) => sumAmounts(list.map(accountOutstanding), data.settings.currency)
   const rec = open.filter((a) => a.kind === 'receivable')
   const pay = open.filter((a) => a.kind === 'payable')
   return {
@@ -241,5 +240,5 @@ export function expensesByCategory(data: AppData, p: Period): CategoryTotal[] {
   for (const e of data.entries.filter((x) => x.type === 'out' && x.category !== CAT_SALES && (natureOfCategory(x.category) ?? 'expense') === 'expense' && inPeriod(x.date, p))) {
     map.set(e.category, (map.get(e.category) ?? 0) + e.amount)
   }
-  return [...map.entries()].map(([category, total]) => ({ category, total: round2(total) })).sort((a, b) => b.total - a.total)
+  return [...map.entries()].map(([category, total]) => ({ category, total: sumAmounts([total], data.settings.currency) })).sort((a, b) => b.total - a.total)
 }

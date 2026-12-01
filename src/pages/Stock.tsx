@@ -91,14 +91,14 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
   const editing = product && product !== 'new' ? product : null
   const suppliers = contactsForEnvironment(data, network).filter((c) => c.kind === 'supplier')
   const [tab, setTab] = useState<Tab>('general')
-  const [classifyOpening, setClassifyOpening] = useState(false)
+  const [classifyOpening, setClassifyOpening] = useState(true)
   const [form, setForm] = useState<Form>(blank)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const key = product === null ? null : editing ? editing.id : 'new'
   if (key !== loadedFor) {
     setLoadedFor(key)
     setTab('general')
-    setClassifyOpening(false)
+    setClassifyOpening(true)
     setForm(editing ? fromProduct(editing) : blank)
   }
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
