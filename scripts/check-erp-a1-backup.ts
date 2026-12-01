@@ -53,4 +53,40 @@ assert.deepEqual(fixed.treasuryOps, data.treasuryOps)
 assert.deepEqual(readFileSync(path), bytes)
 console.log(JSON.stringify({ sha256: digest, historicalEntries: data.ledger.journal.length, simulationEntries: fixed.ledger.journal.length,
   inventoryBeforeMinor: String(balance(data)), inventoryAfterDocumentedOpeningMinor: String(balance(fixed)), operationalInventory: stockValue(data),
-  historicalCredit: 'awaiting independent evidence', receiptDateDiscrepancy: true, shipmentBefore: shipment.status, shipmentAfter: delivery.value.status }))
+  backupContainsDepositProof: false, receiptDateDiscrepancy: true, shipmentBefore: shipment.status, shipmentAfter: delivery.value.status }))
+
+// Optional public RPC check on Arc. The resulting accounting simulation operates on a disposable copy.
+if (process.argv[3] === '--arc-rpc') {
+  const { createPublicClient, http } = await import('viem')
+  const { getChain } = await import('../src/onchain-facts')
+  const { verifyGatewayDirectRequest } = await import('../src/lib/gateway-direct')
+  const { verifyDeposit } = await import('../src/lib/gateway-deposit-proof')
+  const { finishReceiptLedger } = await import('../src/lib/accounting/direct-receipt')
+  async function readArc() {
+    await GlobalRegistrator.unregister()
+    const client = createPublicClient({ transport: http(getChain(5042)!.rpcUrls[0]) })
+    const [chainId, finalized, receipt] = await Promise.all([
+      client.getChainId(), client.getBlock({ blockTag: 'finalized' }), client.getTransactionReceipt({ hash: req.txHash as `0x${string}` }),
+    ])
+    const block = await client.getBlock({ blockNumber: receipt.blockNumber })
+    assert(finalized.number !== null)
+    return { chainId, finalizedThrough: finalized.number, receipt, block }
+  }
+  assert(verifyGatewayDirectRequest(req, data.settings, 'mainnet').ok)
+  const read = await readArc()
+  const proof = verifyDeposit(req, req.txHash!, read)
+  assert(proof)
+  assert.equal(proof.receivedMinor, '400274')
+  const verified = { ...req, depositEvidence: proof, depositAccountingDate: businessDate(proof.creditedAt, 'America/Sao_Paulo') }
+  const credited = finishReceiptLedger({ ...fixed, requests: fixed.requests.map((r) => r.id === req.id ? verified : r) }, verified, ctx)
+  const balances = trialBalance(credited.ledger, { currency: 'USDC' })[0]
+  assert.equal(balances.rows.find((r) => r.code === '1020')?.balance, -599726n)
+  assert.equal(balances.rows.find((r) => r.code === '2300')?.balance, 274n)
+  assert.deepEqual(credited.accounts, data.accounts)
+  assert.deepEqual(credited.entries, data.entries)
+  assert.deepEqual(credited.ledger.journal.slice(0, data.ledger.journal.length), data.ledger.journal)
+  assert.equal(finishReceiptLedger(credited, verified, ctx), credited)
+  console.log(JSON.stringify({ source: process.argv[3], chainId: proof.chainId, txHash: proof.txHash, block: proof.blockNumber,
+    blockHash: proof.blockHash, logIndex: proof.logIndex, creditedAt: proof.creditedAt, receivedMinor: proof.receivedMinor,
+    commercialMinor: '400000', unallocatedMinor: '274', gatewayChangeMinor: '-599726', historicalJournalPreserved: true }))
+}

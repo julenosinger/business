@@ -1,12 +1,12 @@
 # ERP 2.0.1A.1 — relatório de validação
 
-**Aprovação parcial.** O saldo físico, a competência, os lançamentos e a retomada do recebimento foram verificados localmente. A comprovação independente do depósito histórico de 0,400274 USDC continua pendente.
+**Aprovação parcial.** O RPC oficial confirmou o depósito histórico de 0,400274 USDC. A leitura do recibo e o reprocessamento em cópia descartável preservaram o caixa comercial e os quatro lançamentos originais. A cobertura de ponta a ponta dos serviços Bun no Preview e a avaliação no dispositivo do proprietário permanecem pendentes.
 
 ## Versão e reprodução
 
 - Branch de trabalho `work/erp-2.0.1a.1-integrity`, criada da árvore limpa de `work/erp-2.0.1a-ledger-integrity`.
-- HEAD inicial `62315e3cc98f03556d8c9cfa056a7d399f6d9e01`. HEAD final do código e dos testes `572c7b879931c18324d870e6c1ae639499eeb88f`. Árvore Git verificada `5a7e2023e1f974fe380200d7d44cd7ebbeb69e95`. O commit seguinte contém este relatório. Para obter o HEAD publicado da entrega, execute `git ls-remote origin refs/heads/work/erp-2.0.1a.1-integrity`.
-- A PR de validação usa a branch anterior como base. O comentário da Vercel fornece o Preview da branch. [PR #2](https://github.com/julenosinger/business/pull/2)
+- HEAD inicial `62315e3cc98f03556d8c9cfa056a7d399f6d9e01`. HEAD final do código e dos testes `572c7b879931c18324d870e6c1ae639499eeb88f`. Árvore Git verificada `5a7e2023e1f974fe380200d7d44cd7ebbeb69e95`. Os commits seguintes documentam os resultados e acrescentam a reprodução opcional da leitura pública do recibo. Para obter o HEAD publicado da entrega, execute `git ls-remote origin refs/heads/work/erp-2.0.1a.1-integrity`.
+- A PR de validação usa a branch anterior como base. O Preview público da Cloudflare acompanha a branch. [Abrir o ERP para validação](https://work-erp-2-0-1a-1-integrity.global-business-os-746.pages.dev). Os comentários dos provedores identificam o build e o commit. [PR #2](https://github.com/julenosinger/business/pull/2)
 - Backup de referência identificado pelo SHA-256 `43990700eec5987d739d3844f9d6f29536253ca7bd0aecde8b3988cecaf11ad8`. Os ensaios usam cópias descartáveis. O JSON empresarial não integra este repositório.
 
 | Verificação | Baseline | Entrega |
@@ -30,10 +30,12 @@ bun run typecheck
 bun run typecheck:server
 bun run build
 bun scripts/check-erp-a1-backup.ts "$ERP_A1_BACKUP"
+# Consulta pública opcional, somente leitura, sem carteira
+bun scripts/check-erp-a1-backup.ts "$ERP_A1_BACKUP" --arc-rpc
 CHROMIUM_PATH="$CHROMIUM_PATH" ERP_A1_BACKUP="$ERP_A1_BACKUP" python scripts/erp-ledger-browser.py
 ```
 
-O último comando requer Playwright para Python, Chromium e o caminho local do backup. O navegador de teste intercepta todas as chamadas externas. A suíte do watcher usa recibos sintéticos em um cliente de leitura.
+O último comando requer Playwright para Python, Chromium e o caminho local do backup. No modo offline, o navegador de teste intercepta todas as chamadas externas. O modo opcional de RPC consulta a rede, verifica o recibo e simula o lançamento da diferença em memória. A suíte do watcher usa recibos sintéticos em um cliente de leitura.
 
 ## Auditoria e evidência por gate
 
@@ -47,7 +49,7 @@ O último comando requer Playwright para Python, Chromium e o caminho local do b
 | F · Recebimento parcial | O primeiro GR de quatro unidades deixa 0,60 em 1300. O segundo GR de seis unidades zera o adiantamento. O formulário identifica a tentativa e a versão da remessa em que foi aberto. O Store rejeita reaplicação e aplica quantidades aceitas por item. Testes cobrem conferência com dois produtos, avaria e excedente. |
 | G · Logística | O GR anterior atualizava somente a referência de recebimento. A transição da remessa de entrada usa a conferência acumulada por item e registra um evento de entrega. Quantidade insuficiente ou avaria impede a conclusão automática. A SHP-0001 histórica pode ser sincronizada pela conciliação sem repetir o GR. O teste no navegador compara os movimentos e lançamentos anteriores ao refresh. |
 | H · Datas | O adaptador extraía o dia dos dez primeiros caracteres do timestamp UTC. O Store passa a data civil da empresa ao GR, à entrada física e ao razão. A configuração aceita fuso IANA e inicia com o fuso do navegador. O UTC permanece disponível para auditoria. O diagnóstico compara os movimentos antigos ao lançamento de competência. Há testes de virada de mês, ano, horário de verão e fusos distintos. A competência histórica registrada segue sujeita a correção autorizada. |
-| I · Valores | O código da cobrança adiciona entre 100 e 999 unidades atômicas como identificador. A diferença solicitada é 274 unidades neste backup. A solicitação e a revisão humana não comprovam o valor creditado. Se o recibo comprovar 400274 unidades, o razão lança 400000 para liquidar a obrigação e 274 em partida vinculada, débito 1020 e crédito 2300, Recebimentos a classificar. O resultado comercial e o CMV não incorporam essa diferença. A conta transitória é acrescentada aos planos legados compatíveis. Conflito com código personalizado exige revisão. |
+| I · Valores | O código da cobrança adiciona entre 100 e 999 unidades atômicas como identificador. A diferença solicitada é 274 unidades neste backup. O recibo finalizado do bloco 34015278 confirmou 400274 unidades para o depositante vinculado. Ao reproduzir o crédito, o razão atribui 400000 para liquidar a obrigação e 274 em partida vinculada, débito 1020 e crédito 2300, Recebimentos a classificar. O resultado comercial e o CMV não incorporam essa diferença. A conta transitória é acrescentada aos planos legados compatíveis. Conflito com código personalizado exige revisão. |
 | J · Conciliação | São visíveis a falta de abertura, o crédito aguardando evidência, a liquidação ausente, a diferença a classificar, a competência divergente, o adiantamento residual e o recebimento logístico inconsistente. Divergências materiais dispensadas continuam visíveis. Os testes simulam falha no razão, retomada, reprocessamento e restauração. |
 | K · Mainnet | Os testes conferem Arc 5042, token e GatewayWallet `0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE`, em conjunto com o depositante institucional. A configuração de redes, os contratos, o SDK de assinatura e os fluxos de envio mantêm as versões da fase anterior. |
 | L · Cenário integrado | O Store reproduziu a venda, a prova do crédito, o pagamento ao fornecedor e os GRs com entrega integral e com 4 + 6 unidades. Os saldos constam abaixo. O componente PaymentWatcher retomou a leitura após falha simulada de conexão e remount. |
@@ -66,19 +68,21 @@ O último comando requer Playwright para Python, Chromium e o caminho local do b
 | Fluxo comercial | −0,60 USDC | −0,60 USDC |
 | Contas a receber / pagar / adiantamentos | 0 / 0 / 0 após a revisão histórica | 0 / 0 / 0 |
 | Variação 1020 | −0,60 USDC no razão | −0,599726 USDC no ensaio com crédito comprovado de 0,400274 |
-| Diferença identificadora | 0,000274 USDC solicitados, crédito por comprovar | 0,000274 USDC em 2300 até classificação |
+| Diferença identificadora | 0,000274 USDC solicitados, crédito comprovado posteriormente pelo RPC | 0,000274 USDC em 2300 até classificação |
 | Remessa | pronta, com GR integral | entregue, com um único evento de entrega |
 
 A variação da conta 1020 corresponde exclusivamente às operações do cenário. O saldo absoluto depende dos fundos anteriores e de outras movimentações da Treasury. No ensaio com o backup original, quatro lançamentos históricos foram preservados e um único lançamento de abertura foi acrescentado em memória, usando 0,10 como premissa documental do teste. O arquivo histórico não registra esse custo no movimento inicial.
 
 ## Limites e avaliação operacional
 
-1. Abra o Preview indicado na PR com a conta autorizada do projeto Vercel. Use uma cópia do backup na origem do Preview. Os dados do ERP ficam no navegador, por origem. Exporte primeiro qualquer conjunto de dados que já esteja usando nessa origem.
+1. Abra o Preview da Cloudflare indicado acima. O Preview alternativo da Vercel requer autenticação no projeto. Use uma cópia do backup na origem do Preview. Os dados do ERP ficam no navegador, por origem. Exporte primeiro qualquer conjunto de dados que já esteja usando nessa origem.
 2. Em Configurações, confirme o fuso contábil e a identidade depositante da empresa. Para reproduzir o dia 30/11 às 22:27 UTC−3 do cenário, use o fuso da empresa correspondente. Em Conciliação, confira GR-0001, SHP-0001, a divergência de competência e o movimento de 100 unidades.
 3. Confira o documento original antes de autorizar a abertura histórica. No ensaio documentado de 0,10 por unidade, a prévia deve indicar débito 1200 e crédito 3900 por 10,00 USDC. Use a sincronização da entrega uma vez e confira o histórico do GR após refresh.
-4. Com o aplicativo aberto e o RPC acessível, a cobrança histórica paga é reconsultada pelo hash salvo. Compare os eventos do token e do contrato, o depositante institucional, o valor e o bloco finalizado. Registre Bloqueio/Pendente se o RPC, o recibo ou a prova de crédito estiverem indisponíveis. O ambiente de execução desta entrega recebeu HTTP 403 ao consultar o RPC e o explorador. Não foi possível atestar o crédito histórico nem a natureza econômica definitiva do excedente.
+4. Com o aplicativo aberto e o RPC acessível, a cobrança histórica paga é reconsultada pelo hash salvo. Compare os eventos do token e do contrato, o depositante institucional, o valor e o bloco finalizado. Registre Bloqueio/Pendente se o RPC, o recibo ou a prova de crédito estiverem indisponíveis. A primeira consulta retornou HTTP 403. A repetição no RPC oficial confirmou o crédito, com `eth_chainId`, `eth_getTransactionReceipt` e leitura dos blocos canônico e finalizado. O evento Deposited tem índice 2, timestamp 01:19:47 UTC de 01/12 e bloco de hash `0xe0787aafecc5757dafd1fb2638e49d1ae121c56c33ce8571a7dce2b6814e8d8e`. A empresa ainda precisa definir a classificação definitiva dos 274 micros. [Transação na Arc](https://explorer.arc.io/tx/0x4fc10a334cc1ea51072c4d0e023c033a095ea06083c3cf8e52024c2604ccc8ba)
 5. No roteiro de uma nova operação manual, confira a venda e o CMV antes da liquidação, a obrigação em 1100, o lançamento automático após o crédito e a diferença em 2300. Para a compra, confira 1300 antes da entrega e repita a conferência de 4 + 6. A automação de leitura requer o ERP aberto ou reaberto. Assinatura real, disponibilidade dos serviços externos e acesso pelo dispositivo do proprietário aguardam sua validação.
 6. A consistência foi exercitada em uma instância do Store, inclusive com chamadas repetidas na mesma atualização. Edição simultânea do mesmo localStorage em abas independentes não foi certificada. A baixa contábil automática de valores em moeda diferente de USDC continua sujeita à evidência de câmbio, sem presumir equivalência monetária.
+
+No Preview público, o HTML e o JavaScript principal responderam HTTP 200. O arquivo principal teve o mesmo SHA-256 do build local. Chromium renderizou o controle de conexão da carteira, Contabilidade, Logística e Treasury sem erro de página. A consulta GET a `/api/chat/status` devolveu a página HTML do frontend. O servidor Bun iniciado localmente com banco em memória devolveu HTTP 200 e JSON no mesmo caminho. Funcionalidades que exigem a API Bun precisam de um backend de Preview configurado para validação integral. O recebimento Gateway direto usa o RPC no navegador.
 
 ## Rollback
 
