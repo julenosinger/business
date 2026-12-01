@@ -18,7 +18,7 @@ import { businessDate } from '../business-date'
  * - Nunca lança exceção: em caso de erro devolve o estado novo sem alteração no razão.
  */
 import type { Account, AppData, CurrencyCode, Environment, PurchaseRef, Sale, TreasuryOp } from '../types'
-import { fromNumber } from './money'
+import { fromNumber, parseMinor } from './money'
 import { activeEntryForCashEntry, postEvent, reverseEntry, type Ctx } from './engine'
 import { purchaseEvent, saleEvent, treasuryEvent } from './adapters'
 import type { EventDraft, EventType, LedgerState, PayloadValue } from './types'
@@ -174,14 +174,14 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const m = fromNumber(value, cur)
     return m !== null && m > 0n ? m.toString() : null
   }
-  const enabledFor = (a: Account): boolean => (a.source === 'payroll' ? flags.payroll : flags.payables)
+  const enabledFor = (a: Account): boolean => (a.source === 'payroll' ? (flags.payroll || !!a.competence && flags.payables) : flags.payables)
 
   const postObligation = (a: Account, rev: number): void => {
     // A obrigação é registrada na MOEDA DA CONTA (nunca adivinhada como a moeda do app): o razão
     // registra a moeda real da obrigação, permitindo que a migração infira corretamente.
     const acctCurrency = a.currency ?? currency
-    const amountMinor = minor(a.amount, acctCurrency)
-    if (!amountMinor || !/^\d{4}-\d{2}-\d{2}$/.test(opts.today)) return
+    const amountMinor = a.source === 'payroll' ? parseMinor(String(a.amount), acctCurrency)?.toString() : minor(a.amount, acctCurrency)
+    if (!amountMinor || BigInt(amountMinor)<=0n || !/^\d{4}-\d{2}-\d{2}$/.test(opts.today)) return
     if (a.source === 'manual' && flags.payables) {
       post(
         baseDraft(ledger, {
@@ -196,13 +196,13 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           environment: a.environment,
         }, opts.now),
       )
-    } else if (a.source === 'payroll' && flags.payroll && /\d{4}-\d{2}$/.test(a.description) && rev === 0) {
+    } else if (a.source === 'payroll' && enabledFor(a) && /\d{4}-\d{2}$/.test(a.description) && rev === 0) {
       post(
         baseDraft(ledger, {
           idempotencyKey: `payroll:${a.id}:accrued`,
           type: 'payroll.accrued',
           source: { module: 'payroll', recordId: a.id },
-          accountingDate: opts.today,
+          accountingDate: a.competence ? (opts.today.startsWith(a.competence+'-') ? opts.today : a.competence+'-01') : opts.today,
           currency: acctCurrency,
           amountMinor,
           payload: { accountId: a.id, month: a.description.slice(-7) },

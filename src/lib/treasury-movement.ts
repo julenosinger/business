@@ -37,7 +37,7 @@ export function treasuryMovements(
   const rows: Movement[] = []
   for (const r of requests) {
     if (r.paymentRail !== 'gateway_direct' || r.status !== 'paid') continue
-    if (depositor && r.depositor && !same(depositor, r.depositor)) continue
+    if (depositor && !same(depositor, r.depositor)) continue
     const e = r.depositEvidence
     const minor = parseMinor(r.amount, 'USDC')
     const verified =
@@ -68,7 +68,7 @@ export function treasuryMovements(
     })
   }
   for (const op of ops) {
-    if (depositor && op.wallet && !same(depositor, op.wallet)) continue
+    if (depositor && !same(depositor, op.wallet)) continue
     const e = op.receiptEvidence
     const proof = e?.gatewayProof
     const minor = parseMinor(op.amount, 'USDC')
@@ -85,7 +85,7 @@ export function treasuryMovements(
         'fx_required',
         'obligation_missing',
         'unknown_currency',
-        'excess_unallocated',
+        'excess_unallocated', 'funding_identity', 'payroll_accrual_missing',
       ].includes(op.reviewReason) &&
       !!e &&
       !!proof &&
@@ -128,7 +128,7 @@ export function treasuryMovements(
       id: 'op:' + op.id,
       operation: op,
       kind: movementKind(op, depositor),
-      date: op.settledAt ?? op.date,
+      date: proof?.confirmedAt ?? op.settledAt ?? op.date,
       direction: deposit ? 'in' : 'out',
       minor,
       confirmed: verified,
@@ -169,7 +169,7 @@ export function movementPeriod(rows: Movement[], days: 7 | 30 | 90, now: Date, z
   let inflow = 0n,
     outflow = 0n,
     fees = 0n,
-    operations = 0
+    operations = 0, recorded = 0, pendingOperations = 0, pendingPrincipal = 0n
   for (const row of rows) {
     if (row.confirmed && row.bookedFee) {
       const feeDay = Date.parse(businessDate(row.bookedFee.date, zone))
@@ -177,9 +177,17 @@ export function movementPeriod(rows: Movement[], days: 7 | 30 | 90, now: Date, z
         fees += row.bookedFee.minor
     }
     const stamp = Date.parse(row.date)
-    if (!row.confirmed || row.minor === null || !Number.isFinite(stamp) || stamp > now.getTime()) continue
+    if (!Number.isFinite(stamp) || stamp > now.getTime()) continue
     const date = Date.parse(businessDate(row.date, zone))
     if (date < start || date > end) continue
+    recorded++
+    if (!row.confirmed || row.minor === null) {
+      if (row.operation?.status === 'pending' || row.operation?.status === 'requires_review') {
+        pendingOperations++
+        if (row.operation.txHash && row.minor !== null) pendingPrincipal += row.minor
+      }
+      continue
+    }
     const bucket = buckets[Math.floor((((date - start) / day) * count) / days)]
     if (row.direction === 'in') {
       inflow += row.minor
@@ -193,7 +201,7 @@ export function movementPeriod(rows: Movement[], days: 7 | 30 | 90, now: Date, z
   return {
     start,
     end,
-    buckets,
+    buckets, recorded, pendingOperations, pendingPrincipal,
     inflow,
     outflow,
     net: inflow - outflow,

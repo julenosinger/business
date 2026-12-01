@@ -1,3 +1,5 @@
+import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
+import { sameAddress, salaryAuthorization, salaryInFlight, payrollMonth, attributable } from './payroll-payment'
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
 import { bookArcGas, type GasSource } from './accounting/arc-fee'
 import { ownDestination } from './treasury-selectors'
@@ -331,6 +333,8 @@ function contactSaveMessage(code: SaveCode): string {
 /** Mapeia o código de rejeição de gravação para uma mensagem localizada (funcionários). */
 function employeeSaveMessage(code: SaveCode): string {
   switch (code) {
+    case 'invalid_salary':
+      return t('Revise o salário e as casas decimais da moeda.', 'Check the salary and currency precision.')
     case 'invalid_document':
       return t('Documento inválido: revise o CPF/CNPJ.', 'Invalid document: review the CPF/CNPJ.')
     case 'duplicate':
@@ -454,7 +458,7 @@ export type EntryResult = { ok: true } | { ok: false; reason: string }
 export type SandboxResult = { ok: true } | { ok: false; reason: 'wrong_environment' }
 
 /** Resultado explícito de gravação de cadastro (fase UI 2.1.1). */
-export type SaveResult = { ok: true; id: string } | { ok: false; code: 'invalid_document' | 'duplicate' | 'not_found' | 'wrong_environment'; message: string }
+export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode; message: string }
 
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
@@ -560,6 +564,7 @@ export interface Store {
   recoverOpeningStock: (id: string, cost: string, currency: CurrencyCode, document: string) => boolean
   checkBurnFee: (id:string, reads?:FeeReceipts) => Promise<boolean>
   bookVerifiedGas: (source:GasSource, read:DepositReceipt, document:string) => Promise<boolean>
+  recoverSalary: (action:PayrollAction) => Promise<boolean>
   recoverOperationalItem: (action: RecoveryAction) => Promise<boolean>
   syncReceivedShipment: (id: string) => boolean
   reconcileMissing: (keys: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
@@ -594,6 +599,8 @@ export interface Store {
   /** Baixa uma cobrança de depósito direto Circle Gateway (`gateway_direct`) ao encontrar a Transfer on-chain. */
   recoverGatewayCredit: (id: string, hash: string, url: string, read: DepositReceipt) => Promise<GatewayDirectSettleResult>
   receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string, read?: DepositReceipt) => GatewayDirectSettleResult
+  reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
+  submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
   addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
   verifyAndSettle: (opId: string, recheck?: boolean) => Promise<VerifyOutcome>
@@ -781,6 +788,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         toast.info(t('Aguardando o comprovante da cobrança Gateway.', 'Awaiting proof of the Gateway charge.'))
         return d
       }
+      if (acc.source === 'payroll' && !verified && (acc.paymentNetwork === 'mainnet' || salaryInFlight(d,id) || treasuryTx)) {
+        toast.info(t('Pagamento salarial aguardando verificação da Tesouraria.', 'Payroll payment awaits Treasury verification.'))
+        return d
+      }
       const currency = acc.currency ?? d.settings.currency
       const minor = fromNumber(amount, currency)
       const outstanding = fromNumber(accountOutstanding(acc), currency)
@@ -825,12 +836,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!cur.accountId) return patch({}) // depósito: sem obrigação.
       const acc = d.accounts.find((a) => a.id === cur.accountId)
       if (!acc) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'obligation_missing' })
+      if (acc.source === 'payroll' && !attributable(d,cur))
+        return patch({accountingStatus:'requires_review',reviewReason:'funding_identity'})
       const evidence = cur.receiptEvidence
+      if (acc.source==='payroll') {
+        const proof=evidence?.gatewayProof, auth=cur.payrollAuthorization
+        if (!proof || proof.kind!=='spend' || !sameAddress(proof.depositor,cur.wallet) || !sameAddress(proof.contract,gatewayConfigFor('mainnet').gatewayMinter) ||
+          acc.environment!=='mainnet' || !acc.employeeId || !payrollMonth(acc) ||
+          (auth && (auth.orgId!==d.ledger.orgId || auth.employeeId!==acc.employeeId || auth.month!==payrollMonth(acc) ||
+            auth.amountMinor!==evidence.amountMinor || !sameAddress(auth.beneficiary,cur.recipient)))) return patch({accountingStatus:'requires_review',reviewReason:'no_evidence'})
+        if (d.treasuryOps.some(o=>o.id!==cur.id && (sameAddress(o.txHash,cur.txHash) || sameAddress(o.receiptEvidence?.gatewayProof?.transferSpecHash,proof.transferSpecHash))) ||
+            d.requests.some(r=>sameAddress(r.txHash,cur.txHash))) return patch({accountingStatus:'requires_review',reviewReason:'evidence_reused'})
+      }
       const beneficiary = acc.contactId ? d.contacts.find(c => c.id === acc.contactId && c.environment === acc.environment)?.wallet :
         acc.employeeId ? d.employees.find(e => e.id === acc.employeeId && e.environment === acc.environment)?.wallet : undefined
       if (ownDestination(cur, gatewayDirectDepositor(d.settings,'mainnet')))
         return patch({accountingStatus:'requires_review', reviewReason:'owned_recipient'})
-      if (beneficiary && beneficiary.toLowerCase() !== cur.recipient?.toLowerCase())
+      const expectedBeneficiary = acc.source === 'payroll' ? acc.payrollBeneficiary ?? beneficiary : beneficiary
+      if ((acc.source === 'payroll' && !expectedBeneficiary) || (expectedBeneficiary && expectedBeneficiary.toLowerCase() !== cur.recipient?.toLowerCase()))
         return patch({accountingStatus:'requires_review', reviewReason:'beneficiary_mismatch'})
       if (cur.settlementId || !evidence || !cur.txHash || cur.kind !== 'spend' || acc.kind !== 'payable' ||
           evidence.accountId !== cur.accountId || evidence.txHash.toLowerCase() !== cur.txHash.toLowerCase() ||
@@ -849,12 +872,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (outstandingMinor === null) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'unknown_currency' })
       const plan = planAllocationMinor(alloc.amountMinor, outstandingMinor)
       let next = d
-      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl ?? cur.txHash, true)
+      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl ?? cur.txHash, true, 'usdc_gateway', businessDate(evidence.gatewayProof?.confirmedAt ?? cur.date, d.settings.accountingTimeZone))
       if (next === d) return patch({ accountingStatus: 'requires_review', reviewReason: 'allocation_unposted' })
       next = autoPost(d, next, { today: today(), actorId: d.settings.owner || 'local-user', now: new Date().toISOString() })
       const settlements = next.accounts.find((a) => a.id === acc.id)?.settlements ?? []
       const settlement = settlements[settlements.length - 1]
       const journalPosted = !!settlement && next.ledger.events.some((e) => e.payload.settlementId === settlement.id && e.status === 'posted')
+      if (acc.source === 'payroll' && !journalPosted) return patch({accountingStatus:'requires_review',reviewReason:'payroll_accrual_missing'})
       const hasExcess = plan.excessMinor > 0n
       return {
         ...next,
@@ -1095,6 +1119,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       bookVerifiedGas: async (source, read, document) => (await persistRecovery(data.ledger.orgId, current => {
         const next = bookArcGas(current,source,read,document,ledgerCtx(current))
+        return {next,value:next!==current}
+      })) ?? false,
+      recoverSalary: async action => (await persistRecovery(data.ledger.orgId, current => {
+        const next=recoverPayroll(current,action,ledgerCtx(current))
         return {next,value:next!==current}
       })) ?? false,
       recoverOperationalItem: async (action) => (await persistRecovery(data.ledger.orgId, current => {
@@ -1622,10 +1650,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       removeEmployee: (id) => undoable((d) => ({ ...d, employees: d.employees.filter((e) => e.id !== id) }), t('Funcionário removido.', 'Employee removed.')),
       runPayroll: (month, dueDate) => {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0
         const pending = (d: AppData) =>
           d.employees
             .filter((e) => e.active && e.environment === getNetwork())
-            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.description.endsWith(month)))
+            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.environment === getNetwork() && payrollMonth(a) === month))
         const created = pending(data).length
         apply((d) => {
           const accs: Account[] = pending(d).map((e) => ({
@@ -1638,6 +1667,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             category: CAT_PAYROLL,
             status: 'open',
             source: 'payroll',
+            competence: month,
+            payrollBeneficiary: e.wallet,
             currency: d.settings.currency,
             environment: getNetwork(),
             employeeId: e.id,
@@ -1731,6 +1762,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }, t('Rascunho de remessa removido.', 'Draft shipment removed.'))
         return { ok: true, value: out.value }
       },
+      reserveSalary: async op => persistRecovery(data.ledger.orgId, current => {
+        const at = new Date().toISOString()
+        const auth = op.kind === 'spend' && op.accountId && salaryAuthorization(current, op.accountId, op, at)
+        if (!auth) return { next:current, value:undefined }
+        const id = uid()
+        const reserved: TreasuryOp = { ...op, id, date:at, status:'pending', reviewReason:'awaiting_submission', payrollAuthorization:auth }
+        return {next:{...current, treasuryOps:[reserved,...current.treasuryOps]},value:id}
+      }),
+      submitSalary: async (id,result) => !!(await persistRecovery(data.ledger.orgId, current => {
+        const op=current.treasuryOps.find(o=>o.id===id)
+        if (!op?.payrollAuthorization || op.payrollAuthorization.orgId!==current.ledger.orgId || op.status==='failed' || op.txHash || !result.txHash || !/^0x[0-9a-f]{64}$/i.test(result.txHash) ||
+            current.treasuryOps.some(o=>o.txHash?.toLowerCase() === result.txHash!.toLowerCase())) return {next:current,value:false}
+        return {next:{...current,treasuryOps:current.treasuryOps.map(o=>o.id===id ? {...o,...result,monitorBurnFee:true,reviewReason:undefined} : o)},value:true}
+      })),
       addTreasuryOp: (op) => set((d) => ({ ...d, treasuryOps: [{ ...op, ...(op.kind==='spend' ? {monitorBurnFee:true} : {}), id: uid(), date: new Date().toISOString(), status: op.status ?? 'pending' }, ...d.treasuryOps] })),
       createPaymentIntent: (input) => {
         const env = getNetwork()
@@ -2235,6 +2280,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 verified = { ...verified, ledger: posted.ledger }
               }
             }
+            if (cur.payrollRecovery) return {value:outcome,next:{...verified,treasuryOps:verified.treasuryOps.map(o=>o.id===opId?{...o,reviewReason:cur.reviewReason}:o)}}
             if (cur.settlementId || cur.accountingStatus === 'settled' || cur.accountingStatus === 'partially_settled')
               return { value:outcome, next:finishSpendLedger(verified, { ...cur, receiptEvidence }, ledgerCtx(d)) }
             return { value:outcome, next:applyConfirmedAccounting(verified, opId) }

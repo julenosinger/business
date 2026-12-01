@@ -1,5 +1,6 @@
+import { CAT_PAYROLL } from '../types'
 import { journalNet } from './obligations'
-import { fxConvert, toDisplayNumber } from './money'
+import { fromNumber, fxConvert, toDisplayNumber } from './money'
 import { findFxRate } from './reviews'
 import { sumAmounts } from '../costing'
 import type { AppData } from '../types'
@@ -30,7 +31,7 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
     if (
       !event ||
       entry.orgId !== data.ledger.orgId ||
-      entry.currency !== 'USDC' ||
+      (entry.currency !== 'USDC' && !(event.type==='payroll.accrued' && entry.currency===currency)) ||
       entry.environment !== network ||
       !inPeriod(entry.accountingDate, p)
     )
@@ -41,14 +42,15 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
       event.payload.debit === 'unallocated_receipt' &&
       event.payload.credit === 'revenue_other' &&
       event.idempotencyKey === `request:${event.payload.requestId}:classify:${event.payload.correctsEntryId}`
-    if (!fee && !income) continue
+    const salary = event.type === 'payroll.accrued'
+    if (!fee && !income && !salary) continue
     let amount = journalNet(
       data.ledger,
       entry,
-      fee ? (fee.kind === 'gateway' ? 'expense_fees' : 'expense_network') : 'revenue_other',
+      salary ? 'expense_payroll' : fee ? (fee.kind === 'gateway' ? 'expense_fees' : 'expense_network') : 'revenue_other',
     )
     if (!amount) continue
-    if (currency !== 'USDC') {
+    if (currency !== entry.currency) {
       const rate = findFxRate(data.ledger, 'USDC', currency, entry.accountingDate),
         converted = rate && fxConvert(amount, 'USDC', rate)
       if (!converted || 'error' in converted) {
@@ -57,10 +59,22 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
       }
       amount = converted.amountMinor
     }
-    if (fee) {
-      const category = fee.kind === 'gateway' ? 'Tarifas financeiras' : 'Taxas de transação'
+    if (fee || salary) {
+      const category = salary ? CAT_PAYROLL : fee && fee.kind === 'gateway' ? 'Tarifas financeiras' : 'Taxas de transação'
       totals.set(category, (totals.get(category) ?? 0n) + amount)
     } else otherIncome -= amount
+  }
+  // The cash book remains the source for cash flow. Replace the payroll payment's
+  // expense contribution with the salary accrual in its accounting period.
+  const accrued = new Set(data.ledger.events.filter(e=>e.orgId===data.ledger.orgId && e.environment===network &&
+    (e.currency==='USDC' || e.currency===currency) && e.type==='payroll.accrued' && e.journalEntryId).map(e=>e.payload.accountId))
+  const salaries = new Set(data.accounts.filter(a=>a.source==='payroll' && a.environment===network && (a.currency==='USDC' || a.currency===currency) &&
+    (accrued.has(a.id) || data.treasuryOps.some(o=>o.accountId===a.id))).map(a=>a.id))
+  for (const e of data.entries) {
+    if(e.sourceKind!=='account' || !e.sourceId || !salaries.has(e.sourceId) || e.environment!==network ||
+      e.type!=='out' || e.category!==CAT_PAYROLL || !inPeriod(e.date,p)) continue
+    const used=fromNumber(e.amount,currency)
+    if(used!==null) totals.set(CAT_PAYROLL,(totals.get(CAT_PAYROLL) ?? 0n)-used)
   }
   const expense = toDisplayNumber(
     [...totals.values()].reduce((a, b) => a + b, 0n),

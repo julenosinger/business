@@ -1,3 +1,4 @@
+import { attributable,payrollNeedsProof } from '../payroll-payment'
 import { ownDestination } from '../treasury-selectors'
 import { differencePlan } from './operational-recovery'
 import { businessDate } from '../business-date'
@@ -213,7 +214,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
 
   // ----- Contas a pagar/receber ----------------------------------------------------------------------------------------
   for (const a of data.accounts) {
-    const enabled = a.source === 'payroll' ? flags.payroll : flags.payables
+    const enabled = a.source === 'payroll' ? (flags.payroll || flags.payables || data.treasuryOps.some(o=>o.accountId===a.id)) : flags.payables
     if (!enabled) continue
     const outstanding = accountOutstanding(a)
     const linkedOps = data.treasuryOps.filter(o => o.accountId === a.id && o.txHash)
@@ -242,6 +243,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     if (constituted !== fromNumber(a.amount, currency)) {
       add({ ...base, currency, state: 'mismatch', reason: 'amount_mismatch' })
       continue
+    }
+    if ((a.source==='payroll' && linkedOps.some(o=>o.unallocatedAmount)) || payrollNeedsProof(data,a)) {
+      add({...base,state:'review',reason:'economic_mismatch'}); continue
     }
     const settlements = a.settlements ?? []
     const evidence = a.treasuryTx ? { explorerUrl: a.treasuryTx } : {}
@@ -279,7 +283,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       else {
         const entry = activeJournal(ledger, ev)
         const amount = fromNumber(s.amount, currency)
-        const rail = s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')
+        const recovered = linkedOps.find(o=>o.payrollRecovery?.originalSettlementId===s.id && o.settlementId===s.id && o.status==='confirmed' &&
+          o.receiptEvidence?.gatewayProof && o.txHash && ev.payload.txRef===o.txHash)
+        const rail = recovered ? 'usdc_gateway' : s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')
         const expected = amount === null ? null : a.kind === 'receivable' ? amount : -amount
         const proved = linkedOps.some(o => !ownDestination(o,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet) && o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(s.treasuryTx,o.txHash!))
         if (!entry || entry.currency !== currency || entry.links.accountId !== a.id || ev.amountMinor !== amount?.toString() ||
@@ -300,12 +306,17 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     const base = { key: `treasury:${op.id}`, group: 'treasury' as const, label: op.note || op.kind, date: op.date, amount: Number(op.amount) || 0, currency: 'USDC' as const, refs }
     if (op.kind==='spend' && op.status==='confirmed' && op.receiptEvidence?.gatewayProof && !op.burnFee)
       add({...base,key:'burn-fee:'+op.id, group:'fees',state:'pending',reason:'no_evidence',label:'GatewayBurned · '+(op.note || op.id)})
+    if(op.kind==='spend' && op.status==='confirmed' && op.receiptEvidence?.gatewayProof && !attributable(data,op))
+      add({...base,key:'funding:'+op.id,state:'review',reason:'economic_mismatch'})
     if (op.accountId && ownDestination(op,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet)) {
       add({ ...base, state:'review', reason:'economic_mismatch' })
       continue
     }
     if (op.accountId && op.txHash && (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused')) {
       add({ ...base, state: 'review', reason: 'no_evidence' })
+    }
+    if (op.accountId && (op.unallocatedAmount || op.reviewReason==='funding_identity' || op.payrollAuthorization && !op.txHash)) {
+      add({...base,key:'allocation:'+op.id,state:'review',reason:op.txHash ? 'economic_mismatch':'no_evidence'})
     }
     if (op.accountId) continue // acompanhado pela baixa da conta (item de obrigações)
     const withdrawal = ownDestination(op,data.settings.treasuryDepositors?.mainnet ?? data.settings.treasuryRecipients?.mainnet)

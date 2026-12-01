@@ -8,10 +8,11 @@
  */
 import type { AppData, Contact, Employee } from './types'
 import type { NetworkId } from './network'
+import { parseMinor } from './accounting/money'
 import { docAllowedForSubmit } from './environment-policy'
 import { findContactDuplicates, findEmployeeDuplicates } from './duplicates'
 
-export type SaveCode = 'invalid_document' | 'duplicate' | 'not_found' | 'wrong_environment'
+export type SaveCode = 'invalid_salary' | 'invalid_document' | 'duplicate' | 'not_found' | 'wrong_environment'
 
 export type TransitionResult = { ok: true; id: string } | { ok: false; code: SaveCode }
 
@@ -51,6 +52,8 @@ export function updateContactTransition(d: AppData, id: string, patch: Partial<C
 }
 
 export function addEmployeeTransition(d: AppData, e: Omit<Employee, 'id'>, env: NetworkId, id: string): Transition {
+  const salary=parseMinor(String(e.salary),d.settings.currency)
+  if (!salary || salary<0n || salary>BigInt(Number.MAX_SAFE_INTEGER)) return {nextState:d,result:{ok:false,code:'invalid_salary'}}
   const dupInput = { registration: e.registration ?? '', email: e.email ?? '', name: e.name }
   if (findEmployeeDuplicates(d.employees.filter((x) => x.environment === env), dupInput).exact.length > 0) {
     return { nextState: d, result: { ok: false, code: 'duplicate' } }
@@ -59,6 +62,10 @@ export function addEmployeeTransition(d: AppData, e: Omit<Employee, 'id'>, env: 
 }
 
 export function updateEmployeeTransition(d: AppData, id: string, patch: Partial<Employee>, env: NetworkId): Transition {
+  if (patch.salary!==undefined) {
+    const salary=parseMinor(String(patch.salary),d.settings.currency)
+    if (!salary || salary<0n || salary>BigInt(Number.MAX_SAFE_INTEGER)) return {nextState:d,result:{ok:false,code:'invalid_salary'}}
+  }
   const cur = d.employees.find((x) => x.id === id)
   if (!cur) return { nextState: d, result: { ok: false, code: 'not_found' } }
   if (cur.environment !== env) return { nextState: d, result: { ok: false, code: 'wrong_environment' } }

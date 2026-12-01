@@ -32,7 +32,9 @@ export function Treasury() {
   const shareBase = useShareBase()
   const network = useNetwork()
   const institution = gatewayDirectDepositor(data.settings, network)
-  const gw = useGatewayBalances(institution ?? address)
+  const [scope,setScope] = useState('')
+  const balanceIdentity = scope || institution || address
+  const gw = useGatewayBalances(balanceIdentity as typeof address)
   const operator = useGatewayBalances(address)
   // Histórico isolado por ambiente (rede persistida de cada operação/cobrança, não o estado visual atual).
   const visibleOps = treasuryOpsForNetwork(data.treasuryOps, network)
@@ -84,7 +86,7 @@ export function Treasury() {
 
   const account = payId ? (data.accounts.find((a) => a.id === payId) ?? null) : null
   const contactWallet = account
-    ? (data.contacts.find((c) => c.id === account.contactId)?.wallet ?? data.employees.find((e) => e.id === account.employeeId)?.wallet ?? '')
+    ? (account.payrollBeneficiary ?? data.contacts.find((c) => c.id === account.contactId)?.wallet ?? data.employees.find((e) => e.id === account.employeeId)?.wallet ?? '')
     : ''
 
   const openPayables = data.accounts.filter((a) => a.kind === 'payable' && a.status === 'open' && !a.canceledAt && a.environment === network)
@@ -97,7 +99,8 @@ export function Treasury() {
   )
   const rate = usdcRateOf(data.settings)
   const appIsUsdc = data.settings.currency === 'USDC'
-  const history = treasuryMovements(visibleOps, visibleRequests, institution,data.ledger)
+  const history = treasuryMovements(visibleOps, visibleRequests, scope || undefined,data.ledger)
+  const identities = [...new Set([...visibleOps.map(o=>o.wallet),...visibleRequests.map(r=>r.depositor),institution].filter((a):a is string=>!!a).map(a=>a.toLowerCase()))]
   const movement = movementPeriod(history,period,asOf,data.settings.accountingTimeZone)
 
   const open = (m: TreasuryMode, id: string | null = null) => {
@@ -126,16 +129,22 @@ export function Treasury() {
       <div className="space-y-4 sm:space-y-5">
         <TreasuryHeader isConnected={isConnected} address={address} fetching={gw.isFetching} onRefresh={refresh} />
 
-        {(institution || address) && <p className="break-all text-xs text-muted">{institution ? t('Depositante institucional','Institutional depositor') : t('Saldo da carteira conectada','Connected wallet balance')} · {institution ?? address}{gw.isFetching ? ' · '+t('Atualizando','Refreshing') : gw.data ? ' · '+t('Última consulta','Last query')+' '+new Date(gw.data.asOf).toLocaleTimeString() : ''}</p>}
+        {balanceIdentity && <p className="break-all text-xs text-muted">{scope ? t('Saldo do depositante selecionado','Selected depositor balance') : institution ? t('Depositante institucional','Institutional depositor') : t('Saldo da carteira conectada','Connected wallet balance')} · {balanceIdentity}{gw.isFetching ? ' · '+t('Atualizando','Refreshing') : gw.data ? ' · '+t('Última consulta','Last query')+' '+new Date(gw.data.asOf).toLocaleTimeString() : ''}</p>}
+        <label className="block text-xs text-muted">{t('Identidade no histórico','History identity')}
+          <select className="ml-2 max-w-full rounded border bg-surface p-1" value={scope} onChange={e=>setScope(e.target.value)}>
+            <option value="">{t('Todas as identidades registradas (atividade analítica)','All recorded identities (analytical activity)')}</option>
+            {identities.map(id=><option key={id} value={id}>{id}</option>)}
+          </select>
+        </label>
         <KpiCards
-          connected={!!institution || isConnected}
+          connected={!!balanceIdentity}
           loading={gw.isLoading}
           failed={gw.isError}
           onRetry={refresh}
           balances={gw.data}
           rate={rate}
           appIsUsdc={appIsUsdc}
-          activityCount={movement.operations}
+          activityCount={movement.recorded}
           period={period}
         />
 
@@ -155,7 +164,7 @@ export function Treasury() {
         </div>
 
         <div className="grid items-stretch gap-4 lg:grid-cols-[1fr_1.45fr] sm:gap-5">
-          <NetworkBalances connected={!!institution || isConnected} loading={gw.isLoading} failed={gw.isError} onRetry={refresh} balances={gw.data} />
+          <NetworkBalances connected={!!balanceIdentity} loading={gw.isLoading} failed={gw.isError} onRetry={refresh} balances={gw.data} />
           <ActivityTable rows={history} zone={data.settings.accountingTimeZone} />
         </div>
 

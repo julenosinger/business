@@ -61,6 +61,7 @@ export function Analytics({ movement, period, onPeriod }: Props) {
         </div>
       </div>
 
+      {movement.pendingOperations > 0 && <p className="text-xs text-muted">{t('Operações pendentes','Pending operations')} · {movement.pendingOperations} · {t('Principal submetido','Submitted principal')} {money(movement.pendingPrincipal)} USDC</p>}
       {!hasData ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-8 text-center">
           <Wallet size={34} className="mb-1 text-subtle" strokeWidth={1.4} />

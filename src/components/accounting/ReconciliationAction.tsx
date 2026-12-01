@@ -1,5 +1,7 @@
 import {getCircleFeeComponents} from '@/lib/gateway-fee-details'
 import { gatewayBurnFee, readFeeReceipts, type FeeReceipts } from '@/lib/accounting/gateway-burn-fee'
+import { PayrollReview } from './PayrollReview'
+import { attributable } from '@/lib/payroll-payment'
 import type { TreasuryOp } from '@/lib/types'
 import { arcGasPlan, type GasSource } from '@/lib/accounting/arc-fee'
 import type { DepositReceipt } from '@/lib/gateway-deposit-proof'
@@ -38,6 +40,8 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
   const plan = difference && req ? differencePlan(data, req.id) : undefined
   const split = req && chargeBreakdown(req)
   const op = data.treasuryOps.find(o => o.id === refs.opId)
+  const salary=data.accounts.find(a=>a.id===(refs.accountId ?? op?.accountId) && a.source==='payroll')
+  if (salary || op?.kind==='spend' && op.status==='confirmed' && !attributable(data,op)) return <PayrollReview account={salary} op={op}/>
   const onchain = item.reason !== 'economic_mismatch' && !difference && !ship && ((req?.txHash && req.paymentRail === 'gateway_direct') || op?.txHash)
   const missing = (item.reason === 'purchase_missing' || item.reason === 'sale_missing' || item.reason === 'settlement_missing') &&
     planReconciliation(data).find(p => (p.key === item.key || (!!refs.accountId && p.key.startsWith('settlement:' + refs.accountId + ':'))) && p.status === 'ready' && p.drafts.every(e=>e.confirmation === 'confirmed'))

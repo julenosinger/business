@@ -1,3 +1,4 @@
+import { payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { Briefcase, CalendarCheck, ClipboardList, Coins, Copy, Eye, Pencil, Plus, Receipt, Trash2, UserRound, Users, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
@@ -185,7 +186,7 @@ export function Employees() {
   const payrollAccounts = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.description.endsWith(month))
   const openPayroll = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.status === 'open')
   const openTotal = openPayroll.reduce((s, a) => s + a.amount, 0)
-  const paidThisMonth = payrollAccounts.filter((a) => a.status === 'paid').length
+  const paidThisMonth = payrollAccounts.filter((a) => a.status === 'paid' && !payrollNeedsProof(data,a)).length
   const complete = active.length > 0 && payrollAccounts.length >= active.length
 
   const generate = () => {
@@ -228,6 +229,7 @@ export function Employees() {
     if (!e.active) return <span className="text-xs text-subtle">—</span>
     const acc = payrollAccounts.find((a) => a.employeeId === e.id)
     if (!acc) return <Badge>{t('Não gerada', 'Not created')}</Badge>
+    if (payrollNeedsProof(data,acc)) return <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge>
     return acc.status === 'paid' ? <Badge tone="ok">{t('Paga', 'Paid')}</Badge> : <Badge tone="warn">{t('Pendente', 'Pending')}</Badge>
   }
 
