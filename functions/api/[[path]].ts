@@ -1,7 +1,7 @@
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
   request: Request
-  env: { GBOS_BACKEND_ORIGIN?: string; CF_PAGES_COMMIT_SHA?: string }
+  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
 }
 
 export async function forwardApi({ request, env }: ApiContext, send: typeof fetch = fetch): Promise<Response> {
@@ -13,7 +13,8 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && origin && origin !== incoming.origin) return fail(403, 'origin_mismatch')
   let upstream: URL
   try {
-    upstream = new URL(env.GBOS_BACKEND_ORIGIN ?? '')
+    const isolated = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.1-persistent-backend'
+    upstream = new URL((isolated ? env.GBOS_A31_PREVIEW_ORIGIN : env.GBOS_BACKEND_ORIGIN) ?? '')
     if (upstream.protocol !== 'https:' || upstream.origin === incoming.origin || upstream.username || upstream.password ||
         upstream.search || upstream.hash || upstream.pathname !== '/') return fail(503, 'backend_not_configured')
   } catch { return fail(503, 'backend_not_configured') }
@@ -32,13 +33,21 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     const empty = request.method === 'HEAD' || res.status === 204
     if (!empty && !res.headers.get('content-type')?.toLowerCase().includes('application/json')) return fail(502, 'invalid_backend_response')
     const output = new Headers({ 'content-type': 'application/json', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+    if (env.CF_PAGES_COMMIT_SHA) output.set('x-gbos-pages-release', env.CF_PAGES_COMMIT_SHA)
+    for (const name of ['allow', 'retry-after']) {
+      const value = res.headers.get(name)
+      if (value) output.set(name, value)
+    }
     const cookie = res.headers.get('set-cookie')
     if (cookie) output.set('set-cookie', cookie)
     if (empty) return new Response(null, { status: res.status, headers: output })
     const body = await res.text()
     JSON.parse(body)
     return new Response(body, { status: res.status, headers: output })
-  } catch { return fail(502, 'backend_unavailable') }
+  } catch (e) {
+    if (e instanceof Error && e.name === 'TimeoutError') return fail(504, 'backend_timeout')
+    return fail(502, 'backend_unavailable')
+  }
 }
 
 export const onRequest = (context: ApiContext) => forwardApi(context)

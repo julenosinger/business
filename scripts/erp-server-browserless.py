@@ -17,6 +17,7 @@ source = Path(sys.argv[1]).read_bytes()
 assert hashlib.sha256(source).hexdigest() == "43990700eec5987d739d3844f9d6f29536253ca7bd0aecde8b3988cecaf11ad8"
 req = json.loads(source)["data"]["requests"][0]
 token = secrets.token_hex(32)
+login_secret = secrets.token_hex(32)
 processes = []
 
 def http(port, path, body=None, headers=None):
@@ -28,12 +29,22 @@ def http(port, path, body=None, headers=None):
         response = error
     return response.status, json.loads(response.read())
 
+def login(port):
+    request = Request(f"http://127.0.0.1:{port}/api/auth/login", headers={"Content-Type":"application/json"},
+                      data=json.dumps({"secret":login_secret}).encode())
+    with urlopen(request, timeout=5) as response:
+        assert response.status == 200
+        cookie = response.headers["Set-Cookie"]
+        assert "HttpOnly" in cookie and "Secure" in cookie
+        return cookie.split(";")[0]
+
+
 def start(path):
     with socket.socket() as s:
         s.bind(("127.0.0.1",0))
         port=s.getsockname()[1]
     p=subprocess.Popen(["bun","server/index.ts"], env={**os.environ,"GBOS_API_TOKEN":token,"GBOS_DB_PATH":str(path),
-        "GBOS_ORG_ID":"validation","GBOS_DEPOSITOR_MAINNET":req["depositor"],"GBOS_ACCOUNTING_TIME_ZONE":"America/Sao_Paulo",
+        "GBOS_LOGIN_SECRET":login_secret,"GBOS_DEPLOYMENT":"preview","GBOS_ORG_ID":"validation","GBOS_DEPOSITOR_MAINNET":req["depositor"],"GBOS_ACCOUNTING_TIME_ZONE":"America/Sao_Paulo",
         "PORT":str(port)},stdout=subprocess.DEVNULL)
     processes.append(p)
     for _ in range(120):
@@ -51,6 +62,7 @@ with tempfile.TemporaryDirectory() as temp:
         original,port=start(path)
         assert http(port,"/api/chat/status")[0]==200
         assert http(port,"/api/ledger")[0]==401
+        cookie = login(port)
         status,charge=http(port,"/api/payment-intents",{"description":"Historical receipt validation","currency":"USDC","environment":"mainnet",
             "amountDecimal":req["amount"],"idempotencyKey":"monitor-validation"},{"Authorization":"Bearer "+token})
         assert status==200,charge
@@ -80,9 +92,15 @@ with tempfile.TemporaryDirectory() as temp:
             assert db.execute("select state from payment_reservations").fetchone()[0]=="CONSUMED"
         for p in [p1,p2]:p.terminate();p.wait(timeout=5)
         _,port=start(path)
+        assert http(port,"/api/chat/status",headers={"Cookie":cookie})[1]["authenticated"] is True
+        status,ops=http(port,"/api/operations/status",headers={"Authorization":"Bearer "+token})
+        assert status==200 and ops["monitor"]["outcome"]=="ok"
+        assert sum(j["count"] for j in ops["jobs"] if j["status"]=="completed")==2
+        assert http(port,"/api/auth/logout",{},headers={"Cookie":cookie,"x-gbos-csrf":"1"})[0]==200
+        assert http(port,"/api/chat/status",headers={"Cookie":cookie})[1]["authenticated"] is False
         status,ledger=http(port,"/api/ledger",headers={"Authorization":"Bearer "+token})
         assert status==200 and len(ledger["journal"])==2
-        print("Real HTTP JSON, auth, on-disk SQLite, independent finalized deposit, two workers and restart passed.")
+        print("Real HTTP JSON, auth, on-disk SQLite, independent finalized deposit, two workers, session across restart, logout and job diagnostics passed.")
     finally:
         for proc in processes:
             if proc.poll() is None:proc.terminate();proc.wait(timeout=5)

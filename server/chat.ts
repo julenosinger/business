@@ -8,7 +8,7 @@
  * - O `context` (dados empresariais minimizados enviados pelo navegador) é tratado como DADOS OPACOS e NÃO CONFIÁVEIS:
  *   o servidor valida apenas a estrutura e o tamanho, nunca interpreta os valores como autoritativos.
  */
-import { UnauthorizedError } from './api'
+import { ForbiddenError, UnauthorizedError } from './api'
 import type { ChatProvider } from './ai'
 import type { SessionStore } from './session'
 
@@ -106,7 +106,9 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
       return { provider: cfg.provider?.id ?? null, authenticated: cfg.sessions.validate(sessionId) !== null }
     },
     async chat(sessionId, payload) {
-      if (!cfg.sessions.validate(sessionId)) throw new UnauthorizedError()
+      const session = cfg.sessions.validate(sessionId)
+      if (!session) throw new UnauthorizedError()
+      if (!session.permissions.includes('chat:write')) throw new ForbiddenError()
       const key = sessionId ?? 'anonymous'
       if (!limiter.allow(key)) return { ok: false, error: 'rate_limited' }
       const message = typeof payload?.message === 'string' ? payload.message.trim() : ''

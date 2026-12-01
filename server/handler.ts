@@ -4,10 +4,11 @@
  * Contém o roteamento, autenticação (sessão cookie para o chat; Bearer mestre para o ledger),
  * CORS e defesa CSRF. O bootstrap (`index.ts`) apenas configura e liga o `Bun.serve`.
  */
-import { UnauthorizedError, type LedgerApi } from './api'
+import { authenticate, loginUsers, type LoginUser } from './login'
+import { ForbiddenError, UnauthorizedError, type LedgerApi } from './api'
 import type { ChatApi, ChatRequest } from './chat'
 import { CSRF_HEADER, SessionStore, SESSION_COOKIE, clearSessionCookieHeader, parseCookies, sessionCookieHeader } from './session'
-import { getPublicCheckout, createCheckoutAttempt, beginDepositSubmission, registerDepositSubmission, getCheckoutStatus } from './payments'
+import { getPaymentIntent, getPublicCheckout, createCheckoutAttempt, beginDepositSubmission, registerDepositSubmission, getCheckoutStatus } from './payments'
 import { serveStatic } from './static'
 import type { LedgerDb } from './db'
 
@@ -16,6 +17,7 @@ export interface HandlerConfig {
   chat: ChatApi
   sessions: SessionStore
   db: LedgerDb
+  users?: LoginUser[]
   loginSecret?: string
   allowedOrigin?: string
   cookieSecure: boolean
@@ -25,9 +27,10 @@ export interface HandlerConfig {
 }
 
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}): Response =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...extra } })
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } })
 
 export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Response> | Response {
+  const users = cfg.users ?? loginUsers(cfg.loginSecret)
   const cors = (): Record<string, string> =>
     cfg.allowedOrigin ? { 'access-control-allow-origin': cfg.allowedOrigin, 'access-control-allow-credentials': 'true', vary: 'Origin' } : {}
 
@@ -36,6 +39,14 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
   return async (req) => {
     const url = new URL(req.url)
     const method = req.method
+
+    const origin = req.headers.get('origin')
+    if (!['GET', 'HEAD'].includes(method) && origin && origin !== url.origin && origin !== cfg.allowedOrigin)
+      return json({ error: 'origin_mismatch' }, 403)
+    if (method === 'POST' && (url.pathname === '/api/auth/login' ||
+        (sessionId(req) && (url.pathname === '/api/obligations/sync' || url.pathname.startsWith('/api/payment-intents')))) &&
+        req.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
+      return json({ error: 'json_required' }, 415)
 
     if (method === 'OPTIONS') {
       return new Response(null, {
@@ -49,7 +60,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         if (method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
         const release = process.env.GBOS_RELEASE || process.env.RENDER_GIT_COMMIT || null
         try {
-          cfg.db.db.query('SELECT 1').get()
+          cfg.db.db.query('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()
           return json({ service: 'gbos-bun', release, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
         } catch {
           return json({ service: 'gbos-bun', release, error: 'database_unavailable' }, 503)
@@ -57,9 +68,10 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       }
       if (method === 'POST' && url.pathname === '/api/auth/login') {
         const body = (await req.json()) as { secret?: string }
-        if (!cfg.loginSecret) return json({ error: 'login_disabled' }, 403, cors())
-        if (typeof body?.secret !== 'string' || body.secret !== cfg.loginSecret) return json({ error: 'unauthorized' }, 401, cors())
-        const session = cfg.sessions.create(cfg.api.cfg.orgId, ['chat:write', 'payments:write'])
+        if (!users.length) return json({ error: 'login_disabled' }, 403, cors())
+        const user = authenticate(users, body?.secret)
+        if (!user) return json({ error: 'unauthorized' }, 401, cors())
+        const session = cfg.sessions.create(cfg.api.cfg.orgId, user.permissions, user.id)
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': sessionCookieHeader(session.id, cfg.cookieSecure, cfg.sessionMaxAge) })
       }
       if (method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -78,6 +90,15 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       }
 
       const auth = req.headers.get('authorization') ?? undefined
+      if (method === 'GET' && url.pathname === '/api/operations/status') {
+        if (auth !== `Bearer ${cfg.api.cfg.token}`) throw new UnauthorizedError()
+        const org = cfg.api.cfg.orgId
+        const monitor = cfg.db.db.query('SELECT checked_at,outcome FROM checkout_monitor_status WHERE org_id=?').get(org)
+        const jobs = cfg.db.db.query(`SELECT operation,status,last_error_code AS reason,COUNT(*) AS count,MIN(next_retry_at) AS next_retry
+          FROM automation_jobs WHERE organization_id=? AND environment='mainnet'
+          GROUP BY operation,status,last_error_code ORDER BY operation,status,last_error_code`).all(org)
+        return json({ monitor, jobs }, 200, { 'cache-control': 'no-store' })
+      }
       if (method === 'GET' && url.pathname === '/api/ledger') return json(cfg.api.getLedger(auth))
       if (method === 'POST' && url.pathname === '/api/ledger/events') return json(cfg.api.postEvent(auth, (await req.json()) as never))
       if (method === 'POST' && url.pathname === '/api/ledger/settle') return json(await cfg.api.settle(auth, (await req.json()) as never))
@@ -86,8 +107,9 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       const resolvePaymentOrg = (req: Request): string => {
         if (auth === `Bearer ${cfg.api.cfg.token}`) return cfg.api.cfg.orgId
         const session = cfg.sessions.validate(sessionId(req))
-        if (session && session.permissions.includes('payments:write')) return session.organizationId
-        throw new UnauthorizedError()
+        if (!session) throw new UnauthorizedError()
+        if (session.organizationId !== cfg.api.cfg.orgId || !session.permissions.includes('payments:write')) throw new ForbiddenError()
+        return session.organizationId
       }
 
       // Mainnet-only: rejeita Testnet explicitamente (sem conversão silenciosa para Mainnet).
@@ -120,16 +142,14 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         if ('error' in resolved) return json({ error: resolved.error }, 400, cors())
         return json(cfg.api.listPaymentIntentsForOrg(resolvePaymentOrg(req), resolved.env), 200, cors())
       }
-      const intentMatch = url.pathname.match(/^\/api\/payment-intents\/([^/]+)$/)
-      if (intentMatch) {
-        if (method === 'GET') {
-          const intent = cfg.api.getPaymentIntent(auth, intentMatch[1]!)
-          return intent ? json(intent, 200, cors()) : json({ error: 'not_found' }, 404, cors())
-        }
-        if (method === 'POST' && url.pathname.endsWith('/share')) {
-          const result = cfg.api.sharePaymentIntentForOrg(resolvePaymentOrg(req), intentMatch[1]!)
-          return json(result, result.ok ? 200 : 404, cors())
-        }
+      const intentMatch = url.pathname.match(/^\/api\/payment-intents\/([^/]+)(\/share)?$/)
+      if (intentMatch && method === 'GET' && !intentMatch[2]) {
+        const intent = getPaymentIntent(cfg.db, resolvePaymentOrg(req), intentMatch[1]!)
+        return intent ? json(intent, 200, cors()) : json({ error: 'not_found' }, 404, cors())
+      }
+      if (intentMatch && method === 'POST' && intentMatch[2]) {
+        const result = cfg.api.sharePaymentIntentForOrg(resolvePaymentOrg(req), intentMatch[1]!)
+        return json(result, result.ok ? 200 : 404, cors())
       }
 
       // Checkout público (sem autenticação): dados comerciais mínimos, nunca dados privados.
@@ -171,6 +191,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
 
       return json({ error: 'not_found' }, 404)
     } catch (err) {
+      if (err instanceof ForbiddenError) return json({ error: 'forbidden' }, 403, cors())
       if (err instanceof UnauthorizedError) return json({ error: 'unauthorized' }, 401, cors())
       if (err instanceof Error && err.message === 'org_mismatch') return json({ error: 'org_mismatch' }, 403, cors())
       if (err instanceof SyntaxError) return json({ error: 'invalid_json' }, 400, cors())

@@ -199,6 +199,14 @@ const MIGRATIONS: string[] = [
         json_object('job',NEW.job_id,'source',NEW.source_id,'operation',NEW.operation,'environment',NEW.environment,
           'attempt',NEW.attempts,'lease',NEW.lease_version,'reason',NEW.last_error_code));
     END;`,
+  `CREATE TABLE web_sessions (
+    token_hash TEXT PRIMARY KEY, scope TEXT NOT NULL, org_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX web_sessions_expiry ON web_sessions(expires_at);
+  CREATE TABLE checkout_monitor_status (
+    org_id TEXT PRIMARY KEY, checked_at TEXT NOT NULL, outcome TEXT NOT NULL
+  );`,
 
 ]
 
@@ -242,17 +250,37 @@ export class LedgerDb {
     this.db = new Database(path)
     this.db.exec('PRAGMA foreign_keys = ON')
     this.db.exec('PRAGMA busy_timeout = 5000')
-    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL')
-    this.migrate()
+    try {
+      if (path !== ':memory:') this.enableWal()
+      this.migrate()
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
+  }
+
+  private enableWal(): void {
+    // Simultaneous first opens can return BUSY immediately on the journal-mode lock upgrade.
+    const deadline = performance.now() + 5000
+    for (;;) {
+      try {
+        const mode = this.db.query('PRAGMA journal_mode=WAL').get() as { journal_mode: string }
+        if (mode.journal_mode !== 'wal') throw Error('wal_unavailable')
+        return
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'SQLITE_BUSY' ||
+            performance.now() >= deadline) throw error
+        Bun.sleepSync(25)
+      }
+    }
   }
 
   private migrate(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
-    // Repara schema legado ANTES das migrações versionadas (para bancos da fase 2.9/3.0).
-    this.repairLegacySettlements()
-    const applied = new Set((this.db.query('SELECT version FROM schema_migrations').all() as { version: number }[]).map((r) => r.version))
-    const insert = this.db.query('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
     const tx = this.db.transaction(() => {
+      this.repairLegacySettlements()
+      const applied = new Set((this.db.query('SELECT version FROM schema_migrations').all() as { version: number }[]).map((r) => r.version))
+      const insert = this.db.query('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
       MIGRATIONS.forEach((sql, i) => {
         const version = i + 1
         if (applied.has(version)) return
@@ -260,7 +288,7 @@ export class LedgerDb {
         insert.run(version, new Date().toISOString())
       })
     })
-    tx()
+    tx.immediate()
   }
 
   /** Repara o schema legado de `settlements` (fase 2.9/3.0) preservando os dados, sem DROP destrutivo. */

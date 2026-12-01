@@ -118,7 +118,11 @@ function postVerifiedCheckouts(db: LedgerDb, organizationId: string, zone: strin
         if (consumed.changes !== 1) throw Error('reservation_changed')
       }).immediate()
     } catch (error) {
-      jobs.fail(scope,lease,{kind:'requires_review',code:error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'posting_failed'})
+      const retryable = error instanceof Error && 'code' in error && /^SQLITE_(BUSY|LOCKED|IOERR)/.test(String(error.code))
+      jobs.fail(scope, lease, {
+        kind: retryable ? 'retryable' : 'requires_review',
+        code: retryable ? 'storage_unavailable' : error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'posting_failed',
+      })
     }
   }
 }
@@ -128,9 +132,21 @@ export function startCheckoutMonitor(db: LedgerDb, organizationId: string) {
   const poll = async () => {
     if (running) return
     running = true
+    let outcome = 'ok'
     try { await monitorCheckouts(db, organizationId) }
-    catch { console.error('checkout_monitor_unavailable') }
-    finally { running = false }
+    catch {
+      outcome = 'unavailable'
+      console.error(JSON.stringify({ event: 'checkout_poll_failed', at: new Date().toISOString() }))
+    } finally {
+      try {
+        db.db.query(`INSERT INTO checkout_monitor_status(org_id,checked_at,outcome) VALUES (?,?,?)
+          ON CONFLICT(org_id) DO UPDATE SET checked_at=excluded.checked_at,outcome=excluded.outcome`)
+          .run(organizationId, new Date().toISOString(), outcome)
+      } catch {
+        console.error(JSON.stringify({ event: 'checkout_heartbeat_failed', at: new Date().toISOString() }))
+      }
+      running = false
+    }
   }
   void poll()
   return setInterval(() => void poll(), 30000)
