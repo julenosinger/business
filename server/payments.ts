@@ -115,10 +115,13 @@ export function createGatewayCharge(db: LedgerDb, orgId: string, environment: Ga
   const { token, tokenHash } = generateCheckoutToken()
 
   const run = db.db.transaction((): CreateGatewayChargeResult => {
-    const ledger = db.loadLedger(orgId) ?? emptyLedger(orgId)
+    let ledger = db.loadLedger(orgId) ?? emptyLedger(orgId)
 
+    const existing = db.db
+      .query('SELECT intent_id, fingerprint, account_id FROM payment_intents WHERE organization_id = ? AND environment = ? AND idempotency_key = ?')
+      .get(orgId, environment, input.idempotencyKey) as { intent_id: string; fingerprint: string; account_id: string } | undefined
     // 1. Resolver obrigação (moeda e conta) — da projeção autoritativa sincronizada, com fallback para o razão.
-    let accountId = input.accountId
+    let accountId = input.accountId ?? existing?.account_id
     let currency: string
     let syncedOutstanding: bigint | null = null
     if (accountId) {
@@ -141,6 +144,7 @@ export function createGatewayCharge(db: LedgerDb, orgId: string, environment: Ga
           orgId,
           idempotencyKey: `receivable:${accountId}`,
           type: 'receivable.created',
+          environment,
           source: { module: 'receivables', recordId: accountId },
           occurredAt: now,
           accountingDate: now.slice(0, 10),
@@ -152,7 +156,7 @@ export function createGatewayCharge(db: LedgerDb, orgId: string, environment: Ga
         { now, actor: OWNER_ACTOR },
       )
       if (!created.ok) return { ok: false, reason: 'invalid_input' }
-      db.saveLedger(orgId, created.ledger, now)
+      ledger = created.ledger
     }
 
     // 2. Resolver valores exatos (moeda contábil → USDC). Sem float.
@@ -178,6 +182,16 @@ export function createGatewayCharge(db: LedgerDb, orgId: string, environment: Ga
       return { ok: false, reason: 'invalid_amount' }
     }
 
+    // 4. Fingerprint autoritativo.
+    const fingerprint = computeChargeFingerprint({ organizationId: orgId, environment, accountId, currency, amountMinor: String(amountMinor), usdcMinor: String(usdcMinor), chainId: cfg.chainId, gatewayWallet: cfg.gatewayWallet, tokenAddress: cfg.usdcToken, depositor: resolvedDepositor })
+
+    // 5. Idempotência (org+env+chave).
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) return { ok: false, reason: 'duplicate_conflict' }
+      db.db.query('INSERT INTO checkout_tokens (token_hash, intent_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(tokenHash, existing.intent_id, now, expiresAt)
+      return { ok: true, intentId: existing.intent_id, checkoutToken: token, configurationPending: !resolvedDepositor }
+    }
+
     // 3. Validação de saldo disponível (obrigação − reservas ativas) dentro da transação.
     const outstanding = syncedOutstanding ?? obligationOutstandingMinor(ledger, accountId)
     const reservations = db.db
@@ -188,18 +202,7 @@ export function createGatewayCharge(db: LedgerDb, orgId: string, environment: Ga
       .reduce((sum, r) => sum + parseMinorUnits(r.amount_minor), 0n)
     if (amountMinor <= 0n || amountMinor > outstanding - reservedMinor) return { ok: false, reason: 'insufficient_balance' }
 
-    // 4. Fingerprint autoritativo.
-    const fingerprint = computeChargeFingerprint({ organizationId: orgId, environment, accountId, currency, amountMinor: String(amountMinor), usdcMinor: String(usdcMinor), chainId: cfg.chainId, gatewayWallet: cfg.gatewayWallet, tokenAddress: cfg.usdcToken, depositor: resolvedDepositor })
-
-    // 5. Idempotência (org+env+chave).
-    const existing = db.db
-      .query('SELECT intent_id, fingerprint FROM payment_intents WHERE organization_id = ? AND environment = ? AND idempotency_key = ?')
-      .get(orgId, environment, input.idempotencyKey) as { intent_id: string; fingerprint: string } | undefined
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) return { ok: false, reason: 'duplicate_conflict' }
-      db.db.query('INSERT INTO checkout_tokens (token_hash, intent_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(tokenHash, existing.intent_id, now, expiresAt)
-      return { ok: true, intentId: existing.intent_id, checkoutToken: token, configurationPending: !resolvedDepositor }
-    }
+    if (!input.accountId) db.saveLedger(orgId, ledger, now)
 
     // 6. Persistir intenção + reserva + token (atomicamente).
     db.db
@@ -360,11 +363,11 @@ export type HashResult = { ok: true; hash: string; replay: boolean } | { ok: fal
 
 const ACTIVE_ATTEMPT_STATES = ['CREATED', 'AWAITING_APPROVAL', 'APPROVAL_PENDING', 'READY_TO_DEPOSIT', 'AWAITING_SIGNATURE', 'SUBMITTED', 'AMBIGUOUS', 'REQUIRES_REVIEW']
 
-function findIntentByToken(db: LedgerDb, token: string): { intent_id: string; organization_id: string; environment: string; state: string; depositor: string | null; expires_at: string } | null {
+function findIntentByToken(db: LedgerDb, token: string): { intent_id: string; organization_id: string; environment: string; chain_id: number; state: string; depositor: string | null; expires_at: string } | null {
   if (!isCheckoutTokenValid(token)) return null
   const row = db.db
-    .query('SELECT pi.intent_id, pi.organization_id, pi.environment, pi.state, pi.depositor, pi.expires_at FROM checkout_tokens ct JOIN payment_intents pi ON pi.intent_id = ct.intent_id WHERE ct.token_hash = ? AND ct.revoked_at IS NULL')
-    .get(hashCheckoutToken(token)) as { intent_id: string; organization_id: string; environment: string; state: string; depositor: string | null; expires_at: string } | undefined
+    .query('SELECT pi.intent_id, pi.organization_id, pi.environment, pi.chain_id, pi.state, pi.depositor, pi.expires_at FROM checkout_tokens ct JOIN payment_intents pi ON pi.intent_id = ct.intent_id WHERE ct.token_hash = ? AND ct.revoked_at IS NULL')
+    .get(hashCheckoutToken(token)) as { intent_id: string; organization_id: string; environment: string; chain_id: number; state: string; depositor: string | null; expires_at: string } | undefined
   return row ?? null
 }
 
@@ -382,7 +385,7 @@ export function createCheckoutAttempt(db: LedgerDb, token: string, payer: string
   const now = new Date().toISOString()
   db.db
     .query('INSERT INTO payment_attempts (attempt_id, intent_id, organization_id, environment, chain_id, payer, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(attemptId, intent.intent_id, intent.organization_id, intent.environment, 0, payer, 'CREATED', now, now)
+    .run(attemptId, intent.intent_id, intent.organization_id, intent.environment, intent.chain_id, payer, 'CREATED', now, now)
   return { ok: true, attemptId }
 }
 
@@ -402,13 +405,20 @@ export function beginDepositSubmission(db: LedgerDb, token: string, attemptId: s
 export function registerDepositSubmission(db: LedgerDb, token: string, attemptId: string, txHash: string): HashResult {
   if (typeof txHash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) return { ok: false, reason: 'invalid_hash' }
   const hash = txHash.toLowerCase()
-  const attempt = db.db.query('SELECT * FROM payment_attempts WHERE attempt_id = ?').get(attemptId) as { deposit_hash: string | null; state: string; submission_started_at: string | null } | undefined
-  if (!attempt) return { ok: false, reason: 'attempt_not_found' }
-  if (attempt.deposit_hash) return attempt.deposit_hash.toLowerCase() === hash ? { ok: true, hash, replay: true } : { ok: false, reason: 'hash_conflict' }
-  if (attempt.state !== 'AWAITING_SIGNATURE' && attempt.state !== 'AMBIGUOUS') return { ok: false, reason: 'invalid_submission_state' }
-  if (!attempt.submission_started_at) return { ok: false, reason: 'submission_not_started' }
-  db.db.query('UPDATE payment_attempts SET deposit_hash = ?, state = ?, updated_at = ? WHERE attempt_id = ?').run(hash, 'SUBMITTED', new Date().toISOString(), attemptId)
-  return { ok: true, hash, replay: false }
+  const intent = findIntentByToken(db, token)
+  if (!intent) return { ok: false, reason: 'checkout_unavailable' }
+  return db.db.transaction((): HashResult => {
+    const attempt = db.db.query('SELECT * FROM payment_attempts WHERE attempt_id = ? AND intent_id = ? AND organization_id = ? AND environment = ?')
+      .get(attemptId, intent.intent_id, intent.organization_id, intent.environment) as { deposit_hash: string | null; state: string; submission_started_at: string | null } | undefined
+    if (!attempt) return { ok: false, reason: 'attempt_not_found' }
+    if (attempt.deposit_hash) return attempt.deposit_hash.toLowerCase() === hash ? { ok: true, hash, replay: true } : { ok: false, reason: 'hash_conflict' }
+    if (attempt.state !== 'AWAITING_SIGNATURE' && attempt.state !== 'AMBIGUOUS') return { ok: false, reason: 'invalid_submission_state' }
+    if (!attempt.submission_started_at) return { ok: false, reason: 'submission_not_started' }
+    const now = new Date().toISOString()
+    const result = db.db.query('UPDATE OR IGNORE payment_attempts SET deposit_hash = ?, state = ?, submitted_at = ?, updated_at = ? WHERE attempt_id = ? AND deposit_hash IS NULL')
+      .run(hash, 'SUBMITTED', now, now, attemptId)
+    return result.changes === 1 ? { ok: true, hash, replay: false } : { ok: false, reason: 'hash_conflict' }
+  }).immediate()
 }
 
 /** Consulta de progresso pública (estado da intenção + tentativas). */

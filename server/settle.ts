@@ -12,7 +12,6 @@
 import { emptyLedger, postEvent } from '../src/lib/accounting/engine'
 import { activeObligations, settlementCapacity } from '../src/lib/accounting/obligations'
 import { allocationMinor, planAllocationMinor } from '../src/lib/settlement-service'
-import { verifyUsdcReceipt } from '../src/lib/accounting/verify'
 import { parseMinor } from '../src/lib/accounting/money'
 import { gatewayChainIdOf } from '../src/lib/network'
 import type { EventDraft, EventType, LedgerState } from '../src/lib/accounting/types'
@@ -69,7 +68,7 @@ export function obligationCurrency(ledger: LedgerState, accountId: string): stri
 
 const OWNER_ACTOR = { id: 'owner', kind: 'user' as const, role: 'owner' as const }
 
-export async function settleOperation(db: LedgerDb, orgId: string, input: SettleInput, verify: VerifyFn = verifyUsdcReceipt): Promise<SettleResult> {
+export async function settleOperation(db: LedgerDb, orgId: string, input: SettleInput, verify?: VerifyFn): Promise<SettleResult> {
   const amountMinor = parseMinor(input.amount.trim(), 'USDC')
   if (amountMinor === null || amountMinor <= 0n) return { ok: false, error: 'invalid_amount' }
   if (!input.recipient) return { ok: false, error: 'unverified' } // pagamento exige destinatário (P0.2)
@@ -78,10 +77,20 @@ export async function settleOperation(db: LedgerDb, orgId: string, input: Settle
   if (chainId === undefined) return { ok: false, error: 'unknown_chain' }
 
   // 1. Verificação server-side da evidência (fora da transação: I/O de rede).
+  if (!verify) return { ok: false, error: 'unverified' }
   const verification = await verify({ chainId, txHash: input.txHash, expectedTo: input.recipient, expectedAmountMinor: amountMinor })
   if (verification.state !== 'confirmed') return { ok: false, error: 'unverified' }
   const transfer = verification.transfers?.[0]
   if (!transfer) return { ok: false, error: 'unverified' }
+  return postVerifiedSettlement(db, orgId, input, chainId, transfer)
+}
+
+// Internal accounting boundary used only after independent verification. No HTTP route accepts a transfer as proof.
+export function postVerifiedSettlement(db: LedgerDb, orgId: string, input: SettleInput, chainId: number,
+  transfer: { to: string; amountMinor: bigint }): SettleResult {
+  const chainKey = input.destChainKey ?? input.chainKey
+  if (gatewayChainIdOf(chainKey) !== chainId || !input.recipient || input.recipient.toLowerCase() !== transfer.to.toLowerCase() ||
+      parseMinor(input.amount, 'USDC') !== transfer.amountMinor || transfer.amountMinor <= 0n) return {ok:false, error:'unverified'}
   const transferTo = transfer.to
   const transferAmountMinor = transfer.amountMinor.toString()
 

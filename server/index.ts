@@ -10,6 +10,7 @@
  *
  * IA (opcional): GBOS_AI_PROVIDER, GBOS_AI_API_KEY, GBOS_AI_MODEL, GBOS_AI_BASE_URL.
  */
+import { startCheckoutMonitor } from './checkout-monitor'
 import { createApi } from './api'
 import { createChatApi } from './chat'
 import { resolveProvider } from './ai'
@@ -58,6 +59,8 @@ if (!provider) console.log('AI chat is unavailable: set GBOS_AI_PROVIDER and GBO
 if (!loginSecret) console.log('Browser login disabled: set GBOS_LOGIN_SECRET to allow authenticated chat from the browser.')
 if (existsSync(resolve(staticDir, 'index.html'))) console.log(`Serving frontend from ${staticDir} (same-origin).`)
 else console.log(`Frontend not found at ${staticDir} — only /api/* will be served.`)
+
+startCheckoutMonitor(db, orgId)
 
 Bun.serve({
   port,
