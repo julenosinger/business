@@ -172,6 +172,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       return json({ error: 'not_found' }, 404)
     } catch (err) {
       if (err instanceof UnauthorizedError) return json({ error: 'unauthorized' }, 401, cors())
+      if (err instanceof Error && err.message === 'org_mismatch') return json({ error: 'org_mismatch' }, 403, cors())
       if (err instanceof SyntaxError) return json({ error: 'invalid_json' }, 400, cors())
       return json({ error: 'internal_error' }, 500, cors())
     }

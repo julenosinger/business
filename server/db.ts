@@ -191,6 +191,15 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (organization_id, environment, obligation_id)
   );
   `,
+  // Audit each fenced checkout attempt in the same SQLite transaction as its state transition.
+  `CREATE TRIGGER IF NOT EXISTS audit_checkout_job_state AFTER UPDATE ON automation_jobs
+    WHEN NEW.source_kind='checkout_attempt' AND (OLD.status<>NEW.status OR OLD.lease_version<>NEW.lease_version)
+    BEGIN
+      INSERT INTO audit(org_id, at, action, detail) VALUES(NEW.organization_id, NEW.updated_at, 'checkout.' || NEW.status,
+        json_object('job',NEW.job_id,'source',NEW.source_id,'operation',NEW.operation,'environment',NEW.environment,
+          'attempt',NEW.attempts,'lease',NEW.lease_version,'reason',NEW.last_error_code));
+    END;`,
+
 ]
 
 export interface SettlementRecord {

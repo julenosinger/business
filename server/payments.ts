@@ -414,6 +414,9 @@ export function registerDepositSubmission(db: LedgerDb, token: string, attemptId
     if (attempt.deposit_hash) return attempt.deposit_hash.toLowerCase() === hash ? { ok: true, hash, replay: true } : { ok: false, reason: 'hash_conflict' }
     if (attempt.state !== 'AWAITING_SIGNATURE' && attempt.state !== 'AMBIGUOUS') return { ok: false, reason: 'invalid_submission_state' }
     if (!attempt.submission_started_at) return { ok: false, reason: 'submission_not_started' }
+    const used = db.db.query(`SELECT 1 FROM payment_attempts a JOIN payment_intents i ON a.intent_id=i.intent_id
+      WHERE a.environment=? AND i.chain_id=? AND lower(a.deposit_hash)=? AND a.attempt_id<>?`).get(intent.environment,intent.chain_id,hash,attemptId)
+    if (used) return {ok:false, reason:'hash_conflict'}
     const now = new Date().toISOString()
     const result = db.db.query('UPDATE OR IGNORE payment_attempts SET deposit_hash = ?, state = ?, submitted_at = ?, updated_at = ? WHERE attempt_id = ? AND deposit_hash IS NULL')
       .run(hash, 'SUBMITTED', now, now, attemptId)

@@ -63,7 +63,7 @@ export async function reconcileTreasuryOp(op: TreasuryOp): Promise<ReconcileOutc
     const verification = gatewayOperationProof(op, chainId, await readDepositReceipt(chainId, op.txHash))
     return { status: classifyVerification(verification.state), verification }
   } catch {
-    return inconclusive({ state: 'ambiguous', chainId, txHash: op.txHash, reason: 'rpc_unavailable' })
+    return { status:'pending', verification:{ state:'ambiguous', chainId, txHash:op.txHash, reason:'rpc_unavailable' } }
   }
 }
 

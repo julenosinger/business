@@ -106,14 +106,21 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
   const list = ops.slice(0, shown)
 
   const verify = async (op: TreasuryOp) => {
-    const r = await verifyAndSettle(op.id)
+    const r = await verifyAndSettle(op.id, true)
     if (!r.ok) toast.error(t('Operação não encontrada.', 'Operation not found.'))
-    else if (r.status === 'confirmed') toast.success(op.accountId ? t('Liquidação verificada e conta baixada.', 'Settlement verified and bill settled.') : t('Liquidação verificada.', 'Settlement verified.'))
+    else if (r.status === 'confirmed') toast.success(t('Transação verificada na rede.', 'Transaction verified on-chain.'))
     else if (r.status === 'failed') toast.error(t('Transação falhou na rede.', 'Transaction failed on-chain.'))
     else toast.warning(t('Ainda sem confirmação: mantida como pendente/revisão.', 'Not confirmed yet: kept pending/review.'))
   }
 
-  const reconcile = (op: TreasuryOp) => {
+  const reconcile = async (op: TreasuryOp) => {
+    if (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused') {
+      const proof = await verifyAndSettle(op.id, true)
+      if (!proof.ok || proof.status !== 'confirmed') {
+        toast.warning(t('Aguardando evidência da Gateway.', 'Awaiting Gateway evidence.'))
+        return
+      }
+    }
     const r = reconcileAccounting(op.id)
     if (!r.ok) toast.error(r.error === 'not_confirmed' ? t('A liquidação on-chain ainda não está confirmada.', 'On-chain settlement is not confirmed yet.') : t('Operação não encontrada.', 'Operation not found.'))
     else if (r.status === 'settled' || r.status === 'partially_settled') toast.success(t('Contabilidade reconciliada.', 'Accounting reconciled.'))

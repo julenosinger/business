@@ -54,10 +54,14 @@ def check_viewport(browser, origin, width):
 def check_historical_copy(browser, origin, backup_path):
     # A fresh, disposable origin in this context holds the regression copy. External calls are blocked.
     data = json.loads(Path(backup_path).read_text())["data"]
-    page = browser.new_page(locale="en-US", timezone_id="America/Sao_Paulo")
+    context = browser.new_context(locale="en-US", timezone_id="America/Sao_Paulo")
+    page = context.new_page()
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
     page.goto(origin)
-    page.evaluate("(d) => localStorage.setItem('gbos:v1', JSON.stringify(d))", data)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.locator("[data-nav-item]:visible").filter(has_text=re.compile("^Settings")).first.click()
+    page.locator("input[type=file]").set_input_files(str(Path(backup_path).resolve()))
+    page.wait_for_function("JSON.parse(localStorage.getItem('gbos:v1')).shipments.some(s => s.id === 'SHP-0001')")
     page.reload()
     page.locator("[data-nav-item]:visible").filter(has_text=re.compile("^Accounting")).first.click()
     page.get_by_text("Reconciliation", exact=True).first.click()
@@ -67,13 +71,29 @@ def check_historical_copy(browser, origin, backup_path):
     block.locator("input").first.fill("0.10")
     block.locator("select").select_option("USDC")
     block.locator("input").last.fill("Regression-only documented opening balance")
-    page.on("dialog", lambda dialog: dialog.accept())
     block.get_by_role("button", name="Authorize documented opening").click()
-    page.get_by_role("button", name="Synchronize delivery").click()
+    # Exercise the actual discrepancy row concurrently from two pages sharing this disposable origin.
+    peer = page.context.new_page()
+    peer.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
+    peer.goto(origin)
+    peer.locator("[data-nav-item]:visible").filter(has_text=re.compile("^Accounting")).first.click()
+    for tab in [page, peer]:
+        tab.get_by_text("Reconciliation", exact=True).first.click()
+        tab.get_by_role("button", name="Synchronize shipment", exact=True).click()
+        tab.get_by_role("dialog").get_by_text(re.compile("Expected / accepted")).wait_for()
+        assert not tab.get_by_role("dialog").locator("input").count()
+    page.evaluate("navigator.locks.request('gbos:v1', () => new Promise(ok => {window.releaseTestLock=ok})); void 0")
+    page.wait_for_function("typeof window.releaseTestLock === 'function'")
+    for tab in [page, peer]:
+        tab.get_by_role("dialog").get_by_role("button", name="Authorize recovery").click()
+    page.evaluate("window.releaseTestLock()")
+    page.wait_for_function("JSON.parse(localStorage.getItem('gbos:v1')).shipments[0].status === 'delivered'")
+    peer.close()
     page.reload()
     page.get_by_text("General Ledger", exact=True).first.wait_for()
     after = page.evaluate("JSON.parse(localStorage.getItem('gbos:v1'))")
     assert after["shipments"][0]["status"] == "delivered"
+    assert len(after["shipments"][0]["events"]) == len(data["shipments"][0]["events"]) + 1
     assert len(after["ledger"]["journal"]) == len(data["ledger"]["journal"]) + 1
     assert after["ledger"]["journal"][:-1] == data["ledger"]["journal"]
     assert after["ledger"]["journal"][-1]["lines"][0]["amountMinor"] == "10000000"

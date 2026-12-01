@@ -29,7 +29,7 @@ export function ReconciliationCoordinator() {
   useEffect(() => {
     const state = { cancelled: false, timer: undefined as ReturnType<typeof setTimeout> | undefined, attempt: 0, running: false }
 
-    const pendingIds = () => dataRef.current.treasuryOps.filter((o) => isAutoReconcilable(o.status) && o.txHash).map((o) => o.id)
+    const pendingIds = () => dataRef.current.treasuryOps.filter((o) => (isAutoReconcilable(o.status) || (o.status === 'confirmed' && !o.receiptEvidence?.gatewayProof)) && o.txHash).map((o) => o.id)
 
     const pass = async () => {
       if (state.running || state.cancelled) return

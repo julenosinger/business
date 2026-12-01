@@ -418,3 +418,24 @@ test('itens distintos, avaria e excedente exigem revisão da remessa e só recon
   expect(commit(store, (s) => s.syncReceivedShipment(ship.id))).toBe(false)
   unmount()
 })
+
+test('A.2 · a classificação exige documento, vínculo ativo e data contábil aberta', async () => {
+  const {store,unmount} = renderStore()
+  const {recoverOperation,differencePlan} = await import('../src/lib/accounting/operational-recovery')
+  const {closePeriod} = await import('../src/lib/accounting/engine')
+  const id = commit(store,s => s.addAccount({kind:'receivable',description:'Documented receipt',contactName:'Customer',amount:.4,dueDate:'2026-11-30',category:'Vendas'}))
+  expect(commit(store,s=>settleVerified(s,s.data.accounts.find(a=>a.id===id)!, '0x'+'11'.repeat(32),'0.400274')).ok).toBe(true)
+  const d = store().data, req = d.requests[0]!
+  const action = {kind:'difference' as const,id:req.id,document:'Document for isolated test',credit:'tax_payable' as const}
+  const ctx = {now:'2026-12-01T09:00:00Z',actor:{id:'accountant',kind:'user' as const}}
+  expect(recoverOperation(d,{...action,document:''},ctx)).toBe(d)
+  const closed = {...d,ledger:closePeriod(d.ledger,'2026-12','mainnet',ctx).ledger}
+  expect(recoverOperation(closed,action,ctx)).toBe(closed)
+  const outcome = recoverOperation(d,action,ctx)
+  expect(outcome.ledger.journal.length).toBe(d.ledger.journal.length+1)
+  expect(differencePlan(outcome,req.id)?.resolved).toBe(true)
+  expect(recoverOperation(outcome,action,ctx)).toBe(outcome)
+  expect(outcome.accounts).toBe(d.accounts)
+  expect(outcome.entries).toBe(d.entries)
+  unmount()
+})

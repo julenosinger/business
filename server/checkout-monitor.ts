@@ -30,6 +30,7 @@ export async function monitorCheckouts(db: LedgerDb, organizationId: string, rea
   jobs.sweepExhausted(scope)
   let claimed = 0
   for (const row of rows) {
+    if (claimed >= 8) break
     const job = jobs.enqueue({ scope, sourceId: row.attempt_id, sourceKind: 'checkout_attempt', operation })
     if (!job.ok) continue
     const claim = jobs.claim(scope, job.jobId, workerId)
@@ -70,7 +71,6 @@ export async function monitorCheckouts(db: LedgerDb, organizationId: string, rea
       const conflict = error instanceof Error && ['effect_conflict','attempt_changed'].includes(error.message)
       jobs.fail(scope, lease, {kind: conflict ? 'requires_review' : 'retryable', code: conflict ? 'checkout_conflict' : 'verification_unavailable'})
     } finally { claimed++ }
-    if (claimed >= 8) break
   }
   if (zone && validTimeZone(zone)) postVerifiedCheckouts(db, organizationId, zone)
 

@@ -26,3 +26,28 @@ test('Pages forwards ERP session only, keeps API status and rejects cross-origin
   expect((await forwardApi({ request, env }, send)).status).toBe(401)
   expect((await forwardApi({ request: new Request(request.url, { method: 'POST', headers: { origin: 'https://other.example' } }), env }, send)).status).toBe(403)
 })
+
+test('Pages carries a login cookie across real HTTP requests to the Bun handler', async () => {
+  const { LedgerDb } = await import('../server/db')
+  const { createHandler } = await import('../server/handler')
+  const { createApi } = await import('../server/api')
+  const { createChatApi } = await import('../server/chat')
+  const { SessionStore } = await import('../server/session')
+  const db = new LedgerDb()
+  const sessions = new SessionStore()
+  const server = Bun.serve({ hostname:'127.0.0.1', port:0, fetch:createHandler({db, sessions, api:createApi(db,{token:'local-test',orgId:'local'}),
+    chat:createChatApi({sessions,provider:null}), loginSecret:'fixture-login',cookieSecure:true,sessionMaxAge:3600}) })
+  const env = { GBOS_BACKEND_ORIGIN:'https://bun.example' }
+  const upstream = ((input,init) => fetch(new URL(new URL(String(input)).pathname,server.url),init)) as typeof fetch
+  try {
+    const login = await forwardApi({env,request:new Request('https://pages.example/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({secret:'fixture-login'})})},upstream)
+    expect(login.status).toBe(200)
+    const cookie=login.headers.get('set-cookie')!
+    expect(cookie).toContain('HttpOnly')
+    const chat=await forwardApi({env,request:new Request('https://pages.example/api/chat/status',{headers:{cookie:cookie.split(';')[0]}})},upstream)
+    expect((await chat.json()).authenticated).toBe(true)
+    const ledger=await forwardApi({env,request:new Request('https://pages.example/api/ledger')},upstream)
+    expect(ledger.status).toBe(401)
+  } finally {server.stop(true);db.db.close()}
+})

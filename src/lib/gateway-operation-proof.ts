@@ -22,6 +22,7 @@ export async function readDepositReceipt(chainId: number, hash: string): Promise
 export function gatewayOperationProof(op: TreasuryOp, chainId: number, read: DepositReceipt): Verification {
   const txHash = op.txHash ?? ''
   const pending = (reason: string): Verification => ({ state: 'pending', chainId, txHash, reason })
+  if (op.kind !== 'spend' && op.kind !== 'deposit') return pending('unsupported_operation')
   const {receipt, block} = read
   const source = getChain(gatewayChainIdOf(op.chain) ?? 0)
   const destination = getChain(gatewayChainIdOf(op.kind === 'spend' ? op.destChain ?? op.chain : op.chain) ?? 0)
