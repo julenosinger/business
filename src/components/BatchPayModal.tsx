@@ -1,3 +1,4 @@
+import { paymentPrefill } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { useAccount, useSwitchChain } from 'wagmi'
 import type { EIP1193Provider } from 'viem'
@@ -39,7 +40,7 @@ const wasRejected = (err: unknown) => /user rejected|rejected the request|denied
 export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null; balances: GatewayBalances | undefined; onClose: () => void }) {
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
-  const { data, addTreasuryOp, updateContact, updateEmployee } = useStore()
+  const { data, addTreasuryOp, reserveSalary, submitSalary, updateContact, updateEmployee } = useStore()
   const network = useNetwork()
   const [rows, setRows] = useState<Row[]>([])
   const [originKey, setOriginKey] = useState<string>(arcGatewayKeyOf(network))
@@ -61,7 +62,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
       (ids ?? []).flatMap((id) => {
         const a = data.accounts.find((x) => x.id === id && x.kind === 'payable' && x.status === 'open')
         if (!a) return []
-        const wallet = data.contacts.find((c) => c.id === a.contactId)?.wallet ?? data.employees.find((e) => e.id === a.employeeId)?.wallet ?? ''
+        const wallet = a.payrollBeneficiary ?? data.contacts.find((c) => c.id === a.contactId)?.wallet ?? data.employees.find((e) => e.id === a.employeeId)?.wallet ?? ''
         return [
           {
             id: a.id,
@@ -69,7 +70,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
             party: a.contactName,
             fiat: a.amount,
             wallet,
-            amountText: rate ? toUsdc(a.amount, rate).toFixed(2) : '',
+            amountText: paymentPrefill(data,a) ?? (rate ? toUsdc(a.amount, rate).toFixed(2) : ''),
             status: 'idle' as const,
           },
         ]
@@ -107,16 +108,19 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
         patch(row.id, { status: 'working', error: undefined })
         try {
           const amountStr = amount.toString()
+          const account = data.accounts.find((a) => a.id === row.id)
+          const reservation = account?.source === 'payroll' ? await reserveSalary({kind:'spend',accountId:row.id,chain:origin.key,
+            destChain:destChain.key,amount:amountStr,wallet:address,recipient:wallet,note:row.title}) : undefined
+          if (account?.source === 'payroll' && !reservation) throw Error(t('Confira a obrigação, beneficiário, câmbio e pendências.', 'Check obligation, beneficiary, FX and pending operations.'))
           const res = await appKit.unifiedBalance.spend({
             from: { adapter, allocations: { amount: amountStr, chain: origin.key } },
             to: { chain: destChain.key, recipientAddress: wallet, useForwarder: true },
             amount: amountStr,
           })
-          const account = data.accounts.find((a) => a.id === row.id)
           // A resposta do SDK prova a SUBMISSÃO, não a liquidação: registra como pendente.
           // A baixa da conta só ocorre após verificação independente (verifyAndSettle).
-          addTreasuryOp({
-            kind: 'spend',
+          const operation = {
+            kind: 'spend' as const,
             chain: origin.key,
             destChain: destChain.key,
             amount: amountStr,
@@ -124,11 +128,16 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
             explorerUrl: res.explorerUrl,
             recipient: wallet,
             accountId: row.id,
-            status: 'pending',
+            status: 'pending' as const,
             wallet: address,
             ...(res.transferId ? { transferId: res.transferId } : {}),
+          ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
             note: row.title,
-          })
+          }
+          if (reservation) {
+            if (!await submitSalary(reservation,{txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
+              throw Error(t('Recupere a submissão pelo comprovante.', 'Recover this submission using its receipt.'))
+          } else addTreasuryOp(operation)
           if (saveWallets && account) {
             if (account.employeeId) updateEmployee(account.employeeId, { wallet })
             else if (account.contactId) updateContact(account.contactId, { wallet })

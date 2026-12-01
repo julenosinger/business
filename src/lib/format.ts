@@ -1,3 +1,4 @@
+import { businessDate } from './business-date'
 import type { CurrencyCode } from './types'
 import { getLang, locale } from './i18n'
 
@@ -54,12 +55,22 @@ export function toUsdc(amount: number, rate: number): number {
 }
 
 export function usdcFmt(value: number | string): string {
+  if (typeof value === 'string' && /^-?\d+(?:\.\d{1,6})?$/.test(value)) {
+    const [integer, fraction = ''] = value.replace('-', '').split('.')
+    const nf = new Intl.NumberFormat(locale())
+    const decimal = nf.formatToParts(1.1).find(part => part.type === 'decimal')?.value ?? '.'
+    return (value.startsWith('-') ? '-' : '') + nf.format(BigInt(integer)) + decimal + fraction.replace(/0+$/, '').padEnd(2, '0')
+  }
   const n = typeof value === 'string' ? Number(value) : value
   return new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(Number.isFinite(n) ? n : 0)
 }
 
 export function num(value: number): string {
   return new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(value)
+}
+
+export function marginPercent(value: number): string {
+  return new Intl.NumberFormat(locale(), {style:'percent', maximumFractionDigits:4}).format(value / 100)
 }
 
 export function pct(value: number): string {
@@ -95,7 +106,7 @@ export function iso(d: Date): string {
   return `${d.getFullYear()}-${m}-${day}`
 }
 
-export const today = (): string => iso(new Date())
+export const today = (): string => businessDate()
 
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T12:00:00`)

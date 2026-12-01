@@ -1,0 +1,40 @@
+name: ERP validation
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'release/erp-2.0.1a.3.3']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install validation runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/gbos-runtime" bun@1.4.5
+          echo "$RUNNER_TEMP/gbos-runtime/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bun run typecheck && bun run typecheck:server
+      - run: bun run lint && git diff --exit-code
+      - run: bun run build
+  publish-demonstration:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/erp-2.0.1a.3.3'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the validated main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$main" = "$GITHUB_SHA"
+          gh release create erp-2.0.1a.3.3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Global Business OS ERP 2.0.1A.3.3" \
+            --notes "Demonstration release. See docs/DEMO-GUIDE.md and docs/SECURITY-AND-FINANCIAL-INTEGRITY.md at this commit. Hosted unattended financial operations require a separately validated persistent backend."

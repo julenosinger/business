@@ -21,6 +21,7 @@ interface Row {
   key: string
   label: string
   amount: number
+  reported: boolean
 }
 
 const INITIAL = 5
@@ -30,19 +31,19 @@ export function NetworkBalances({ connected, loading, failed, onRetry, balances 
   const network = useNetwork()
   const total = balances?.total ?? 0
 
-  // Somente redes do ambiente ativo (isolamento estrito Mainnet/Testnet); saldo zero quando o Gateway não retorna.
+  // Only explicit rows from the Gateway carry a per-chain balance.
   const chains = gatewayChainsFor(network)
   const known = new Map((balances?.byChain ?? []).map((b) => [b.key, b.amount]))
   const rows: Row[] = [
-    ...chains.map((c) => ({ key: c.key, label: c.label, amount: known.get(c.key) ?? 0 })),
-    ...(balances?.byChain ?? []).filter((b) => !chains.some((c) => c.key === b.key)).map((b) => ({ key: b.key, label: b.label, amount: b.amount })),
+    ...chains.map((c) => ({ key: c.key, label: c.label, reported:known.has(c.key),amount: known.get(c.key) ?? 0 })),
+    ...(balances?.byChain ?? []).filter((b) => !chains.some((c) => c.key === b.key)).map((b) => ({ key: b.key, label: b.label, reported:true,amount: b.amount })),
   ]
   const positive = rows.filter((r) => r.amount > 0).sort((a, b) => b.amount - a.amount)
   const zero = rows.filter((r) => r.amount <= 0)
   const ordered = [...positive, ...zero]
   const visible = expanded ? ordered : ordered.slice(0, Math.max(INITIAL, positive.length))
   const hidden = ordered.length - visible.length
-  const ready = connected && !loading && !failed
+  const ready = connected && !loading && !!balances
 
   return (
     <TCard className="flex h-full flex-col p-4 sm:p-5">
@@ -71,7 +72,7 @@ export function NetworkBalances({ connected, loading, failed, onRetry, balances 
               </li>
             ))}
           </ul>
-        ) : failed ? (
+        ) : !balances ? (
           <div className="flex flex-col items-center gap-2 py-8 text-center text-sm">
             <AlertCircle size={20} className="text-bad" />
             <p className="text-muted">{t('Não foi possível consultar os saldos agora.', 'Could not fetch balances right now.')}</p>
@@ -81,6 +82,7 @@ export function NetworkBalances({ connected, loading, failed, onRetry, balances 
           </div>
         ) : (
           <ul className={`space-y-3.5 ${expanded ? 'max-h-[340px] overflow-y-auto pr-1' : ''}`}>
+            {failed && <li className="text-xs text-muted">{t('Último saldo conhecido','Last known balance')} · {new Date(balances.asOf).toLocaleString()}</li>}
             {visible.map((r) => {
               const share = total > 0 ? (r.amount / total) * 100 : null
               return (
@@ -91,11 +93,11 @@ export function NetworkBalances({ connected, loading, failed, onRetry, balances 
                       <span className="truncate font-medium">{r.label}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-3">
-                      <span className={`num ${r.amount > 0 ? 'font-semibold' : 'text-muted'}`}>{usdcFmt(r.amount)} USDC</span>
-                      <span className="num w-9 text-right text-xs text-subtle">{share === null ? '0%' : `${share < 1 && r.amount > 0 ? '<1' : Math.round(share)}%`}</span>
+                      <span className={`num ${r.amount > 0 ? 'font-semibold' : 'text-muted'}`}>{r.reported ? usdcFmt(r.amount) + ' USDC' : t('Não informado','Not reported')}</span>
+                      <span className="num w-9 text-right text-xs text-subtle">{!r.reported ? '—' : share === null ? '0%' : `${share < 1 && r.amount > 0 ? '<1' : Math.round(share)}%`}</span>
                     </span>
                   </div>
-                  <Bar value={r.amount} max={total > 0 ? total : 1} />
+                  {r.reported && <Bar value={r.amount} max={total > 0 ? total : 1} />}
                 </li>
               )
             })}

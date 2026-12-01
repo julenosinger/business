@@ -1,3 +1,4 @@
+import { parseRate } from '@/lib/accounting/money'
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Boxes, History, Layers, Pencil, Plus, Search, Tag, Trash2, Wallet } from 'lucide-react'
 import { Badge, Button, Empty, Field, Modal, TableWrap, inputCls, td, th } from '@/components/ui'
@@ -91,12 +92,16 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
   const editing = product && product !== 'new' ? product : null
   const suppliers = contactsForEnvironment(data, network).filter((c) => c.kind === 'supplier')
   const [tab, setTab] = useState<Tab>('general')
+  const [classifyOpening, setClassifyOpening] = useState(false)
+  const [openingDoc,setOpeningDoc] = useState('')
   const [form, setForm] = useState<Form>(blank)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const key = product === null ? null : editing ? editing.id : 'new'
   if (key !== loadedFor) {
     setLoadedFor(key)
     setTab('general')
+    setClassifyOpening(false)
+    setOpeningDoc('')
     setForm(editing ? fromProduct(editing) : blank)
   }
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
@@ -106,7 +111,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
 
   const cost = Math.max(0, parseNum(form.cost) || 0)
   const price = Math.max(0, parseNum(form.price) || 0)
-  const valid = form.name.trim() !== ''
+  const valid = form.name.trim() !== '' && (!classifyOpening || parseNum(form.stock)<=0 || cost<=0 || openingDoc.trim().length>=3)
   const barcodeInvalid = form.barcode.trim() !== '' && !barcodeIsValid(form.barcode)
   const margin = price > 0 ? ((price - cost) / price) * 100 : 0
   const markup = cost > 0 ? ((price - cost) / cost) * 100 : 0
@@ -153,7 +158,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
       if (updateProduct(editing.id, base)) onClose()
     } else {
       const stock = Math.max(0, parseNum(form.stock) || 0)
-      if (addProduct({ ...base, cost, stock })) onClose()
+      if (addProduct({ ...base, cost, stock }, classifyOpening, openingDoc)) onClose()
     }
   }
 
@@ -255,6 +260,14 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
           <Field label={t('Quantidade disponível', 'Available quantity')} hint={editing ? t('Alterações de quantidade usam movimentação/ajuste de estoque.', 'Quantity changes use stock movement/adjustment.') : t('Estoque inicial.', 'Opening stock.')}>
             <input className={inputCls} inputMode="decimal" value={form.stock} onChange={set('stock')} readOnly={!!editing} disabled={!!editing} />
           </Field>
+          {!editing && parseNum(form.stock) > 0 && cost > 0 ? (
+            <label className="col-span-2 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={classifyOpening} onChange={(e) => setClassifyOpening(e.target.checked)} />
+              {t('Contabilizar como saldo de abertura comprovado', 'Post as a documented opening balance')}
+            </label>
+          ) : null}
+          {classifyOpening && !editing && parseNum(form.stock)>0 && cost>0 && <Field label={t('Documento do saldo de abertura','Opening balance source document')}>
+            <input className={inputCls} value={openingDoc} onChange={e=>setOpeningDoc(e.target.value)} /></Field>}
           <Field label={t('Estoque mínimo', 'Minimum stock')}>
             <input className={inputCls} inputMode="decimal" value={form.minStock} onChange={set('minStock')} />
           </Field>
@@ -369,18 +382,25 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
 }
 
 function MoveModal({ target, onClose }: { target: { product: Product; kind: 'in' | 'out' | 'adjust' } | null; onClose: () => void }) {
-  const { moveStock } = useStore()
+  const { data,moveStock } = useStore()
+  const [opening,setOpening]=useState(false)
+  const [document,setDocument]=useState('')
+  const [cost,setCost]=useState('')
+  const key=target ? target.product.id+':'+target.kind : ''
+  const [seen,setSeen]=useState(key)
+  if(seen!==key){setSeen(key);setOpening(false);setDocument('');setCost('')}
+  const eligible=target?.kind==='in' && target.product.stock===0 && !data.moves.some(m=>m.productId===target.product.id && m.environment===target.product.environment)
   const [qty, setQty] = useState('')
   const [note, setNote] = useState('')
   const q = parseNum(qty)
   const kind = target?.kind ?? 'in'
   const tooMuch = kind === 'out' && target ? q > target.product.stock : false
-  const valid = !Number.isNaN(q) && q >= 0 && (kind === 'adjust' || q > 0) && !tooMuch
+  const valid = !Number.isNaN(q) && q >= 0 && (kind === 'adjust' || q > 0) && !tooMuch && (!eligible || !opening || (document.trim().length>=3 && !!parseRate(cost.replace(',','.'))))
   const title = kind === 'in' ? t('Entrada de estoque', 'Stock in') : kind === 'out' ? t('Saída de estoque', 'Stock out') : t('Ajuste de inventário', 'Inventory adjustment')
 
   const done = () => {
     if (!target) return
-    moveStock(target.product.id, kind, q, note.trim() || title)
+    moveStock(target.product.id, kind, q, note.trim() || title, eligible && opening ? {unitCost:cost.replace(',','.'),document} : undefined)
     setQty('')
     setNote('')
     onClose()
@@ -396,6 +416,10 @@ function MoveModal({ target, onClose }: { target: { product: Product; kind: 'in'
           <Field label={kind === 'adjust' ? t('Nova quantidade', 'New quantity') : t('Quantidade', 'Quantity')} hint={tooMuch ? t('Quantidade maior que o estoque disponível.', 'Quantity exceeds available stock.') : undefined}>
             <input className={inputCls} inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />
           </Field>
+          {eligible && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={opening} onChange={e=>setOpening(e.target.checked)}/>
+            {t('Registrar como abertura documentada','Record as documented opening stock')}</label>}
+          {eligible && opening && <><Field label={t('Custo unitário original','Original unit cost')+' · '+data.settings.currency}><input className={inputCls} inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)}/></Field>
+            <Field label={t('Documento do saldo de abertura','Opening balance source document')}><input className={inputCls} value={document} onChange={e=>setDocument(e.target.value)}/></Field></>}
           <Field label={t('Observação', 'Note')}>
             <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('Ex.: perda, devolução, contagem', 'E.g. loss, return, count')} />
           </Field>

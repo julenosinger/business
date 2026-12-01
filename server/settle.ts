@@ -9,16 +9,13 @@
  * - Idempotência com detecção de conflito: retry idêntico devolve o resultado original; payload divergente é
  *   `duplicate_conflict`; mesma evidência com outro op é `evidence_reused`.
  */
-import { emptyLedger, isReversed, postEvent } from '../src/lib/accounting/engine'
+import { emptyLedger, postEvent } from '../src/lib/accounting/engine'
+import { activeObligations, settlementCapacity } from '../src/lib/accounting/obligations'
 import { allocationMinor, planAllocationMinor } from '../src/lib/settlement-service'
-import { verifyUsdcReceipt } from '../src/lib/accounting/verify'
 import { parseMinor } from '../src/lib/accounting/money'
 import { gatewayChainIdOf } from '../src/lib/network'
 import type { EventDraft, EventType, LedgerState } from '../src/lib/accounting/types'
 import type { LedgerDb } from './db'
-
-const OBLIGATION_TYPES: EventType[] = ['payable.created', 'receivable.created', 'sale.recorded', 'purchase.recorded', 'payroll.accrued']
-const SETTLEMENT_TYPES: EventType[] = ['payable.settled', 'receivable.settled', 'payroll.paid']
 
 export interface SettleInput {
   opId: string
@@ -51,39 +48,27 @@ export type SettleResult =
 
 type VerifyFn = (i: { chainId: number; txHash: string; expectedTo?: string; expectedAmountMinor?: bigint }) => Promise<{ state: 'confirmed' | 'failed' | 'pending' | 'ambiguous'; transfers?: { from: string; to: string; amountMinor: bigint }[] }>
 
-function isActivePosted(ledger: LedgerState, e: { status: string; journalEntryId?: string }): boolean {
-  return e.status === 'posted' && (!e.journalEntryId || !isReversed(ledger, e.journalEntryId))
+function obligationContext(ledger: LedgerState, id: string) {
+  const origins = activeObligations(ledger, id)
+  const origin = origins[0]
+  if (!origin || !origins.every((o) => o.event.currency === origin.event.currency && o.subtype === origin.subtype && o.event.environment === origin.event.environment)) return null
+  const type: EventType = origin.subtype === 'payroll_payable' ? 'payroll.paid' : origin.subtype === 'receivable' ? 'receivable.settled' : 'payable.settled'
+  const source = { module: type === 'payroll.paid' ? 'payroll' as const : type === 'receivable.settled' ? 'receivables' as const : 'payables' as const, recordId: id }
+  const outstanding = settlementCapacity(ledger, { ...origin.event, type, source, payload: { accountId: id } })
+  return outstanding === null ? null : { type, source, currency: origin.event.currency, environment: origin.event.environment, outstanding }
 }
 
-/** Saldo em aberto (unidades menores) de uma obrigação, derivado do razão — nunca do cliente. */
 export function obligationOutstandingMinor(ledger: LedgerState, accountId: string): bigint {
-  let created = 0n
-  let settled = 0n
-  for (const e of ledger.events) {
-    if (e.payload.accountId !== accountId || !isActivePosted(ledger, e)) continue
-    if (OBLIGATION_TYPES.includes(e.type)) created += BigInt(e.amountMinor)
-    if (SETTLEMENT_TYPES.includes(e.type)) settled += BigInt(e.amountMinor)
-  }
-  return created - settled
+  return obligationContext(ledger, accountId)?.outstanding ?? 0n
 }
 
-/** Moeda da obrigação (do evento de origem ativo). `null` se a obrigação não existe no razão. */
 export function obligationCurrency(ledger: LedgerState, accountId: string): string | null {
-  const obligation = ledger.events.find((e) => OBLIGATION_TYPES.includes(e.type) && e.payload.accountId === accountId && isActivePosted(ledger, e) && !!e.journalEntryId)
-  return obligation ? obligation.currency : null
-}
-
-function settlementTypeOf(ledger: LedgerState, accountId: string): EventType | null {
-  const obligation = ledger.events.find((e) => OBLIGATION_TYPES.includes(e.type) && e.payload.accountId === accountId && isActivePosted(ledger, e) && !!e.journalEntryId)
-  if (!obligation) return null
-  if (obligation.source.module === 'payroll') return 'payroll.paid'
-  if (obligation.type === 'sale.recorded' || obligation.type === 'receivable.created') return 'receivable.settled'
-  return 'payable.settled'
+  return obligationContext(ledger, accountId)?.currency ?? null
 }
 
 const OWNER_ACTOR = { id: 'owner', kind: 'user' as const, role: 'owner' as const }
 
-export async function settleOperation(db: LedgerDb, orgId: string, input: SettleInput, verify: VerifyFn = verifyUsdcReceipt): Promise<SettleResult> {
+export async function settleOperation(db: LedgerDb, orgId: string, input: SettleInput, verify?: VerifyFn): Promise<SettleResult> {
   const amountMinor = parseMinor(input.amount.trim(), 'USDC')
   if (amountMinor === null || amountMinor <= 0n) return { ok: false, error: 'invalid_amount' }
   if (!input.recipient) return { ok: false, error: 'unverified' } // pagamento exige destinatário (P0.2)
@@ -92,10 +77,20 @@ export async function settleOperation(db: LedgerDb, orgId: string, input: Settle
   if (chainId === undefined) return { ok: false, error: 'unknown_chain' }
 
   // 1. Verificação server-side da evidência (fora da transação: I/O de rede).
+  if (!verify) return { ok: false, error: 'unverified' }
   const verification = await verify({ chainId, txHash: input.txHash, expectedTo: input.recipient, expectedAmountMinor: amountMinor })
   if (verification.state !== 'confirmed') return { ok: false, error: 'unverified' }
   const transfer = verification.transfers?.[0]
   if (!transfer) return { ok: false, error: 'unverified' }
+  return postVerifiedSettlement(db, orgId, input, chainId, transfer)
+}
+
+// Internal accounting boundary used only after independent verification. No HTTP route accepts a transfer as proof.
+export function postVerifiedSettlement(db: LedgerDb, orgId: string, input: SettleInput, chainId: number,
+  transfer: { to: string; amountMinor: bigint }): SettleResult {
+  const chainKey = input.destChainKey ?? input.chainKey
+  if (gatewayChainIdOf(chainKey) !== chainId || !input.recipient || input.recipient.toLowerCase() !== transfer.to.toLowerCase() ||
+      parseMinor(input.amount, 'USDC') !== transfer.amountMinor || transfer.amountMinor <= 0n) return {ok:false, error:'unverified'}
   const transferTo = transfer.to
   const transferAmountMinor = transfer.amountMinor.toString()
 
@@ -106,7 +101,7 @@ export async function settleOperation(db: LedgerDb, orgId: string, input: Settle
     const existing = db.getSettlementByOp(orgId, input.opId)
     if (existing) {
       const sameEvidence =
-        existing.chainId === chainId && existing.txHash === input.txHash && existing.transferTo === transferTo && existing.amountMinor === transferAmountMinor
+        existing.accountId === input.accountId && existing.chainId === chainId && existing.txHash === input.txHash && existing.transferTo === transferTo && existing.amountMinor === transferAmountMinor
       if (sameEvidence) {
         // Retry idêntico: retorna o resultado original persistido (nunca zeros fictícios).
         return { ok: true, duplicate: true, entryId: existing.entryId, allocatedMinor: existing.allocatedMinor, excessMinor: existing.excessMinor }
@@ -118,22 +113,20 @@ export async function settleOperation(db: LedgerDb, orgId: string, input: Settle
     if (reused) return { ok: false, error: 'evidence_reused' }
 
     const ledger = db.loadLedger(orgId) ?? emptyLedger(orgId)
-    const settleType = settlementTypeOf(ledger, input.accountId)
-    if (!settleType) return { ok: false, error: 'obligation_missing' }
-    const obligation = ledger.events.find((e) => OBLIGATION_TYPES.includes(e.type) && e.payload.accountId === input.accountId && isActivePosted(ledger, e) && !!e.journalEntryId)!
-    const currency = obligation.currency
-    const outstandingMinor = obligationOutstandingMinor(ledger, input.accountId)
+    const obligation = obligationContext(ledger, input.accountId)
+    if (!obligation) return { ok: false, error: 'obligation_missing' }
+    const { currency, outstanding: outstandingMinor } = obligation
     const alloc = allocationMinor(ledger, currency, input.amount, input.fxDate)
     if (!alloc.ok) return { ok: false, error: alloc.reason }
     const plan = planAllocationMinor(alloc.amountMinor, outstandingMinor)
     if (plan.amountMinor <= 0n) return { ok: false, error: 'already_settled' }
 
-    const module = settleType === 'payroll.paid' ? 'payroll' : settleType === 'receivable.settled' ? 'receivables' : 'payables'
     const draft: EventDraft = {
       orgId,
       idempotencyKey: `settle:${input.opId}`,
-      type: settleType,
-      source: { module, recordId: input.accountId },
+      type: obligation.type,
+      source: obligation.source,
+      environment: obligation.environment,
       occurredAt: now,
       accountingDate: input.fxDate,
       currency,

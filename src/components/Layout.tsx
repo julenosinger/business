@@ -56,7 +56,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <BottomNav />
 
       <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col')} style={{ paddingLeft: width }}>
-        <header className="sticky top-0 z-30 flex shrink-0 items-center gap-3 border-b border-line bg-bg/80 px-4 py-3 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-30 flex shrink-0 items-center gap-1.5 border-b border-line bg-bg/80 px-2 py-3 backdrop-blur sm:gap-3 sm:px-6">
           <button
             type="button"
             aria-label={t('Abrir menu', 'Open menu')}
@@ -79,11 +79,12 @@ export function Layout({ children }: { children: ReactNode }) {
           <ConnectKitButton.Custom>
             {({ isConnected, show, address }) => (
               <button
+                aria-label={isConnected && address ? shortAddr(address) : t('Conectar carteira', 'Connect wallet')}
                 onClick={() => (isConnected ? go('treasury') : show?.())}
-                className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-3 text-sm font-semibold text-ink hover:bg-surface-strong"
+                className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-line px-2 sm:px-3 text-sm font-semibold text-ink hover:bg-surface-strong"
               >
                 <Wallet size={16} className="text-accent" />
-                {isConnected && address ? <span className="mono text-xs">{shortAddr(address)}</span> : t('Conectar carteira', 'Connect wallet')}
+                <span className="hidden sm:inline">{isConnected && address ? <span className="mono text-xs">{shortAddr(address)}</span> : t('Conectar carteira', 'Connect wallet')}</span>
               </button>
             )}
           </ConnectKitButton.Custom>

@@ -204,7 +204,8 @@ export function saleNote(sale: Sale, settings: Settings): string {
 
 /** Nota de uma compra registrada. */
 export function purchaseNote(purchase: PurchaseRef, settings: Settings): string {
-  const status = purchase.stockPosted ? t('Recebida', 'Received') : t('Aguardando recebimento', 'Awaiting receipt')
+  const partial = (purchase.receivedQty ?? 0) > 0 && purchase.receivedQty! < purchase.items.reduce((n, i) => n + i.qty, 0)
+  const status = partial ? t('Parcialmente recebida', 'Partially received') : purchase.stockPosted ? t('Recebida', 'Received') : t('Aguardando recebimento', 'Awaiting receipt')
   return renderNote(settings, {
     kind: 'purchase',
     kindLabel: t('Compra', 'Purchase'),

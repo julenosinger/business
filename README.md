@@ -1,48 +1,39 @@
 # Global Business OS
 
-A business management app for small and large merchants: accounting, stock, sales, purchases, payroll, accounts payable and receivable, reports, and a USDC treasury powered by Circle Gateway.
+Global Business OS connects inventory, sales, purchasing, payroll and double-entry accounting to a USDC treasury. A merchant can follow a sale from checkout to an independently evidenced Gateway credit, then trace its allocation to the receivable and journal. Buyers can follow a supplier payment separately from the warehouse receipt.
 
-Built with [Arc Studio](https://studio.arc.io)
+**Demonstration scope.** The browser workspace supports inventory, logistics, the ledger, reconciliation and reports in English and Portuguese. Light and dark themes support desktop and mobile. Hosted checkout, authenticated server APIs and monitoring with the browser closed require an HTTPS Bun service with a persistent SQLite volume. The Pages frontend alone does not provide those services.
 
-## Features
+## Run locally
 
-- Dashboard with revenue, profit, expenses, stock value, cash flow and upcoming obligations
-- Accounting: cash book and a simplified income statement (DRE), plus a double-entry General Ledger, configurable Chart of Accounts and a Reconciliation Center, with optional automatic posting from sales, payables, purchases, payroll and treasury (see `docs/accounting-engine.md`)
-- Accounts payable and receivable with due dates and overdue tracking
-- Sales and point of sale, with automatic stock and cash updates
-- Stock control with minimum levels and movements
-- Purchases, customers, suppliers, employees and monthly payroll
-- Reports with CSV export
-- Backup and restore (JSON), undo after deletions, sale cancellation with refund, entry and bill editing, and per-product stock history
-- English and Portuguese (switch in the top bar), plus dark and light themes
-- Payment requests in USDC: share a link or WhatsApp message, the customer pays from their wallet, and the bill is settled automatically while the app is open
-- Batch payments (including payroll) with per-payment status and retry, optional safety limit
-- Currency: new installs start in USDC (the Circle settlement asset). The accounting/display currency can be changed in Settings to USDC, BRL, USD or EUR; existing preferences are kept, each record keeps the currency it was created in, and nothing is converted automatically (USD and USDC are never treated as equal).
-- Dates: all date fields follow the app language (DD/MM/YYYY in Portuguese, MM/DD/YYYY in English) with an accessible calendar; values are stored as ISO dates.
-- Global Logistics (phase 1): shipments (inbound, outbound, transfer) with validated status workflow, manual tracking timeline with audit history, documents references, clickable KPI cards that filter the shipment list (with search, status filter, sorting and pagination), alerts and upcoming deliveries. Outbound shipments are picked, packed and stock-checked before dispatch (stock is never deducted twice: the linked sale already did it), with proof of delivery and closing. Inbound shipments are received with an inspection (expected, received, damaged) and, only then, can add stock exactly once. Purchases can optionally wait for goods receipt. Carriers directory (manual tracking links, service levels, cost estimate), freight costs (freight, insurance, fees, estimated vs actual) that can be posted once to payables, cost reports with CSV, international data (Incoterm, HS/NCM codes, customs references, entered manually), and returns (RMA) with inspection and explicit restock decisions. An Insights tab computes carrier performance, delay risk, exception summaries, freight analysis, reorder suggestions and a simple 4-week projection with local rules (no AI is connected). The code also ships read-only interfaces for signed carrier webhooks (HMAC-SHA256, idempotent, never changes status) and for a future AI provider (anonymized snapshot, validated output); neither is connected to anything yet. Shipments never change finances on their own: the only financial entry is the freight cost you choose to post.
-- Treasury: unified USDC balance across testnets, deposits, and payments to suppliers or employees on any supported network (non-custodial, signed by your wallet)
+Use Bun with the checked-in lockfile. The grant validation suite was run with Bun 1.4.5.
 
-## Tech stack
-
-React, Vite, TypeScript, Tailwind CSS, wagmi, viem, ConnectKit, Circle App Kit.
-
-## Development
-
-Prerequisites: [Bun](https://bun.sh).
-
-```bash
-bun install
+```sh
+bun install --frozen-lockfile
 bun run dev
 ```
 
-Other commands: `bun run build` (production build to `dist/`), `bun run preview`, `bun run check` (lint and typecheck), `bun run test` (unit tests for the logistics rules).
+```sh
+bun run test
+bun run typecheck
+bun run typecheck:server
+bun run lint
+bun run build
+```
 
-### Deploy to Vercel
+The production frontend is written to `dist/`. Serve it over HTTP to test routing and refresh. For the optional backend, configure its own database, deployment scope, depositor, allowed origin and server-only secrets. [Backend deployment guide](docs/deploy-backend.md)
 
-The repository includes a `vercel.json` (Vite framework, Bun install, single-page fallback). Import the repository in Vercel and deploy. No environment variables are required. Payment-request links use the same page with a query parameter, so they work on the deployed domain.
+## Financial model
 
-### Environment variables
+- Arc Mainnet is the primary chain (5042). The configured GatewayWallet is `0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE`. Treasury balances belong to a specified depositor.
+- USDC settlement uses six decimal places. Reports keep original currencies and dated exchange rates. French, Brazilian or US accounting policy can require additional configuration and independent review.
+- A commercial settlement, an on-chain transfer, a warehouse receipt and a journal posting each have their own evidence. Reversals preserve the original journal.
+- The portable browser workspace and the server database have separate persistence boundaries. Use a disposable browser profile and fictional records for a demonstration.
 
-None.
+## For reviewers
 
-Business data is stored in the browser (local storage). The treasury runs on testnets only.
+- [Circle grant overview](docs/CIRCLE-GRANT-OVERVIEW.md)
+- [System architecture](docs/ARCHITECTURE.md)
+- [Four-minute demonstration](docs/DEMO-GUIDE.md)
+- [Security and financial integrity](docs/SECURITY-AND-FINANCIAL-INTEGRITY.md)
+- [Roadmap and operational gates](docs/ROADMAP.md)

@@ -1,3 +1,5 @@
+import { fromNumber, toDisplayNumber, merchandiseValue } from './accounting/money'
+import type { CurrencyCode, Product } from './types'
 /**
  * Política de valorização de estoque: custo médio ponderado móvel.
  *
@@ -20,4 +22,18 @@ export function weightedAverageFromValue(prevStock: number, prevCost: number, ad
   const total = prevStock + addedQty
   if (total <= 0) return prevCost
   return (prevStock * prevCost + addedValue) / total
+}
+
+export function sumAmounts(values: readonly number[], currency: CurrencyCode): number {
+  let minor = 0n
+  for (const value of values) {
+    const amount = fromNumber(value, currency)
+    if (amount === null) return NaN
+    minor += amount
+  }
+  return toDisplayNumber(minor, currency)
+}
+
+export function inventoryValue(products: readonly Product[], currency: CurrencyCode): number {
+  return merchandiseValue(products.map((p) => ({ quantity: p.stock, unitValue: p.cost })), currency, true) ?? NaN
 }

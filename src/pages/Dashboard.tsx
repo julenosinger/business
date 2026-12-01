@@ -1,3 +1,6 @@
+import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
+import {treasuryReportKpis, treasuryReportSeries} from '@/lib/accounting/treasury-reports'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { useAccount } from 'wagmi'
 import { useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, AlertTriangle, Banknote, Boxes, CalendarClock, Database, DownloadCloud, Landmark, LineChart, Package, PieChart, Receipt, Trash2, TrendingUp, Wallet } from 'lucide-react'
@@ -11,8 +14,8 @@ import { useStore } from '@/lib/store'
 import { useNav } from '@/lib/nav'
 import { useGatewayBalances } from '@/lib/gateway'
 import { useNetwork } from '@/lib/network'
-import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, kpisForEnvironment, monthPeriod, monthlySeriesForEnvironment, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
-import { fmtDate, daysUntil, money, moneyCompact, num, pct, usdcFmt } from '@/lib/format'
+import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, monthPeriod, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
+import { marginPercent, fmtDate, daysUntil, money, pct, usdcFmt } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { daysSinceBackup, exportBackup } from '@/lib/backup'
 
@@ -32,13 +35,14 @@ export function Dashboard() {
   const network = useNetwork()
   const [sinceBackup, setSinceBackup] = useState<number | null>(daysSinceBackup())
   const { address } = useAccount()
-  const gw = useGatewayBalances(address)
+  const balanceOwner = gatewayDirectDepositor(data.settings,network) ?? address
+  const gw = useGatewayBalances(balanceOwner)
 
   const now = monthPeriod(0)
   const prev = monthPeriod(-1)
-  const cur = kpisForEnvironment(data, network, now)
-  const old = kpisForEnvironment(data, network, prev)
-  const series = monthlySeriesForEnvironment(data, network, 6)
+  const cur = treasuryReportKpis(data, network, now)
+  const old = treasuryReportKpis(data, network, prev)
+  const series = treasuryReportSeries(data, network, 6)
   const totals = accountTotalsForEnvironment(data, network)
   const next = upcomingForEnvironment(data, network, 5)
   const hasData = salesForEnvironment(data, network).length + entriesForEnvironment(data, network).length + productsForEnvironment(data, network).length + accountsForEnvironment(data.accounts, network).length > 0
@@ -102,6 +106,7 @@ export function Dashboard() {
         </TCard>
       ) : null}
 
+      {cur.unconverted.map(({code, amount}) => <p key={code} className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {amount} {code}</p>)}
       {hasData && cur.cogsIncomplete ? (
         <div className="tcard flex flex-wrap items-center gap-3 !border-warn/40 !bg-warn/10 p-4 text-sm" role="status">
           <AlertTriangle size={18} className="text-warn" />
@@ -151,7 +156,7 @@ export function Dashboard() {
           sub={
             <>
               <Delta value={delta(cur.profit, old.profit)} />
-              {margin !== null ? <span className="text-subtle">{t('margem', 'margin')} {num(margin)}%</span> : null}
+              {margin !== null ? <span className="text-subtle">{t('margem', 'margin')} {marginPercent(margin)}</span> : null}
             </>
           }
         />
@@ -168,7 +173,7 @@ export function Dashboard() {
         <TCard className="flex h-full flex-col gap-3 p-4 sm:p-5">
           <PanelTitle
             icon={<LineChart size={18} />}
-            title={t('Faturamento vs. lucro', 'Revenue vs. profit')}
+            title={t('Faturamento vs. lucro líquido', 'Revenue vs. net profit')}
             subtitle={t('Últimos 6 meses', 'Last 6 months')}
             action={
               <div className="flex items-center gap-3 text-xs text-muted">
@@ -176,7 +181,7 @@ export function Dashboard() {
                   <i className="size-2 rounded-full bg-accent" /> {t('Faturamento', 'Revenue')}
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <i className="size-2 rounded-full bg-ok" /> {t('Lucro', 'Profit')}
+                  <i className="size-2 rounded-full bg-ok" /> {t('Lucro líquido', 'Net profit')}
                 </span>
               </div>
             }
@@ -184,14 +189,14 @@ export function Dashboard() {
           <AreaChart
             labels={series.map((s) => s.label)}
             series={[
-              { name: 'revenue', color: C.accent, values: series.map((s) => s.revenue) },
-              { name: 'profit', color: C.ok, values: series.map((s) => s.profit) },
+              { name: t('Faturamento','Revenue'), color: C.accent, values: series.map((s) => s.revenue) },
+              { name: t('Lucro líquido','Net profit'), color: C.ok, values: series.map((s) => s.profit) },
             ]}
           />
         </TCard>
 
         <TCard className="flex h-full flex-col gap-4 p-4 sm:p-5">
-          <PanelTitle icon={<PieChart size={18} />} title={t('Fluxo de caixa do mês', 'Cash flow this month')} subtitle={now.label} />
+          <PanelTitle icon={<PieChart size={18} />} title={t('Fluxo de caixa comercial do mês', 'Commercial cash flow this month')} subtitle={now.label} />
           <div className="flex flex-1 flex-wrap items-center gap-5">
             <Donut
               segments={[
@@ -199,8 +204,8 @@ export function Dashboard() {
                 { label: 'out', value: cur.outflow, color: C.bad },
               ]}
             >
-              <span className="text-[11px] text-subtle">{t('Resultado do mês', "Month's result")}</span>
-              <span className={`display num text-sm font-semibold ${net < 0 ? 'text-bad' : 'text-ok'}`}>{moneyCompact(net)}</span>
+              <span className="text-[11px] text-subtle">{t('Saldo do período', 'Period net')}</span>
+              <span className={`display num text-sm font-semibold ${net < 0 ? 'text-bad' : 'text-ok'}`}>{money(net)}</span>
             </Donut>
             <dl className="min-w-[140px] flex-1 space-y-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
@@ -221,6 +226,7 @@ export function Dashboard() {
               </div>
             </dl>
           </div>
+          <CashFlowDetails data={data} period={now} />
         </TCard>
       </div>
 
@@ -233,18 +239,19 @@ export function Dashboard() {
             action={<Badge tone="accent">Circle Gateway</Badge>}
           />
           <div>
-            {!address ? (
+            {!balanceOwner ? (
               <div className="display text-2xl font-semibold text-muted">{t('Carteira desconectada', 'Wallet disconnected')}</div>
             ) : gw.isLoading ? (
               <Skeleton className="h-9 w-40" />
-            ) : gw.isError ? (
+            ) : !gw.data ? (
               <div className="text-sm text-bad">{t('Não foi possível consultar o saldo agora.', 'Could not fetch the balance right now.')}</div>
             ) : (
               <div className="display num text-3xl font-semibold">
-                {usdcFmt(gwConfirmed + gwPending)} <span className="text-base font-medium text-muted">USDC</span>
+                {gw.data.unified === null ? '—' : usdcFmt(gw.data.unified)} <span className="text-base font-medium text-muted">USDC</span>
               </div>
             )}
-            {address && gw.data && !gw.isError ? (
+            {gw.isError && gw.data && <p className="text-xs text-muted">{t('Último saldo conhecido','Last known balance')} · {new Date(gw.data.asOf).toLocaleString()}</p>}
+            {balanceOwner && gw.data ? (
               <dl className="mt-3 grid grid-cols-3 gap-3 text-xs">
                 <div>
                   <dt className="text-subtle">{t('Disponível', 'Available')}</dt>

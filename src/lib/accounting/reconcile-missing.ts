@@ -14,7 +14,7 @@
  */
 import type { AppData } from '../types'
 import { saleEvent, settlementEvent } from './adapters'
-import { hasActiveObligation } from './autopost'
+import { activeObligations } from './obligations'
 import { isReversed, postEvent, type Ctx } from './engine'
 import { planPurchaseReconciliation } from './purchase-reconcile'
 import { today } from '../format'
@@ -68,13 +68,19 @@ function planSales(data: AppData): ReconItem[] {
       items.push({ ...base, status: 'requires_review', reason: existing.status === 'pending' ? 'event_pending' : 'event_rejected', drafts: [] })
       continue
     }
-    const cashEntryId = s.method !== 'prazo' ? data.entries.find((e) => e.sourceKind === 'sale' && e.sourceId === s.id)?.id : undefined
-    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, method: s.method, canceled: false }, currency, { forceEnabled: true, imported: true })
+    const cashEntryId = !s.accountId ? data.entries.find((e) => e.sourceKind === 'sale' && e.sourceId === s.id && (e.environment === s.environment || (!s.environment && e.environment === 'mainnet')) && e.type === 'in' && e.amount === s.total)?.id : undefined
+    const obligation = data.accounts.find((a) => a.id === s.accountId && a.source === 'sale' && a.kind === 'receivable' &&
+      (!a.sourceId || a.sourceId === s.id) && a.amount === s.total && a.environment === s.environment)
+    if (!cashEntryId && !obligation) {
+      items.push({ ...base, status: 'requires_review', reason: 'no_evidence', drafts: [] })
+      continue
+    }
+    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, method: s.method, canceled: false, immediateReceipt: !!cashEntryId }, data.accounts.find((a) => a.id === s.accountId)?.currency ?? currency, { forceEnabled: true, imported: true })
     if (!res.ok) {
       items.push({ ...base, status: 'requires_review', reason: res.reason, drafts: [] })
       continue
     }
-    const draft: EventDraft = { ...res.draft, environment: s.environment, payload: { ...res.draft.payload, saleId: s.id, cashEntryId: str(cashEntryId), accountId: str(s.accountId) } }
+    const draft: EventDraft = { ...res.draft, environment: s.environment ?? data.entries.find((e) => e.id === cashEntryId)?.environment, payload: { ...res.draft.payload, saleId: s.id, cashEntryId: str(cashEntryId), accountId: str(s.accountId) } }
     items.push({ ...base, status: 'ready', drafts: [draft] })
   }
   return items
@@ -107,18 +113,21 @@ function planSettlements(data: AppData): ReconItem[] {
         continue
       }
       // A baixa só faz sentido se a obrigação correspondente já está no razão.
-      if (!hasActiveObligation(data.ledger, a.id)) {
+      const origins = activeObligations(data.ledger, a.id).filter((o) => o.subtype === a.kind && o.event.currency === acctCurrency)
+      const environments = new Set(origins.map((o) => o.event.environment))
+      const environment = a.environment ?? (environments.size === 1 ? origins[0]?.event.environment : undefined)
+      if (!origins.length || environments.size !== 1 || !environments.has(environment) || environment === 'testnet') {
         items.push({ ...base, status: 'requires_review', reason: 'obligation_missing', drafts: [] })
         continue
       }
-      const settleIn = st.treasuryTx && acctCurrency === 'USDC' ? ('usdc_gateway' as const) : ('cash' as const)
+      const settleIn = st.treasuryTx ? ('usdc_gateway' as const) : ('cash' as const)
       const res = settlementEvent(data.ledger, { accountId: a.id, kind: a.kind, amount: st.amount, date: st.date, sequence: st.sequence, settleIn }, acctCurrency, { forceEnabled: true, imported: true })
       if (!res.ok) {
         items.push({ ...base, status: 'requires_review', reason: res.reason, drafts: [] })
         continue
       }
       const cashEntryId = data.entries.find((e) => e.sourceKind === 'account' && e.sourceId === a.id && (st.id ? e.settlementId === st.id : true))?.id
-      const draft: EventDraft = { ...res.draft, environment: a.environment, payload: { ...res.draft.payload, accountId: a.id, cashEntryId: str(cashEntryId), txRef: str(st.treasuryTx), ...(st.id ? { settlementId: st.id } : {}) } }
+      const draft: EventDraft = { ...res.draft, environment, confirmation: st.treasuryTx ? 'pending' : 'confirmed', payload: { ...res.draft.payload, accountId: a.id, cashEntryId: str(cashEntryId), txRef: str(st.treasuryTx), ...(st.id ? { settlementId: st.id } : {}) } }
       items.push({ ...base, status: 'ready', drafts: [draft] })
     }
   }

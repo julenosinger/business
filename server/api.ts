@@ -7,7 +7,9 @@
  * Todas as mutações financeiras rodam em transações SQLite (atômico: tudo ou nada).
  */
 import { emptyLedger, postEvent, type PostResult } from '../src/lib/accounting/engine'
-import { verifyUsdcReceipt } from '../src/lib/accounting/verify'
+import { activeObligations } from '../src/lib/accounting/obligations'
+import { reconcileTreasuryOp } from '../src/lib/settlement-service'
+import type { verifyUsdcReceipt } from '../src/lib/accounting/verify'
 import type { EventDraft, LedgerState } from '../src/lib/accounting/types'
 import type { LedgerDb } from './db'
 import { settleOperation, type SettleInput, type SettleResult } from './settle'
@@ -20,6 +22,8 @@ export interface ApiConfig {
   /** Conta institucional CREDITADA pelo Gateway por ambiente (config do servidor, nunca do cliente). */
   depositors?: Partial<Record<'mainnet' | 'testnet', string>>
 }
+
+export class ForbiddenError extends Error {}
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -49,7 +53,7 @@ export interface LedgerApi {
   cfg: ApiConfig
 }
 
-export function createApi(db: LedgerDb, cfg: ApiConfig, verify: typeof verifyUsdcReceipt = verifyUsdcReceipt): LedgerApi {
+export function createApi(db: LedgerDb, cfg: ApiConfig, verify?: typeof verifyUsdcReceipt): LedgerApi {
   const authorize = (auth: string | undefined): void => {
     if (!auth || auth !== `Bearer ${cfg.token}`) throw new UnauthorizedError()
   }
@@ -81,7 +85,16 @@ export function createApi(db: LedgerDb, cfg: ApiConfig, verify: typeof verifyUsd
     },
     settle(auth, input) {
       authorize(auth)
-      return settleOperation(db, cfg.orgId, input, verify)
+      if (verify) return settleOperation(db, cfg.orgId, input, verify)
+      // Incoming shared-contract deposits are owned by the submitted checkout attempt.
+      // The administrative outgoing rail must prove a mint from this institution.
+      const ledger = db.loadLedger(cfg.orgId)
+      const origins = ledger && activeObligations(ledger, input.accountId)
+      if ((input.recipient && input.recipient.toLowerCase() === cfg.depositors?.mainnet?.toLowerCase()) || !origins?.length || origins.some(o => o.subtype === 'receivable' || o.event.environment !== 'mainnet'))
+        return Promise.resolve({ ok: false, error: 'unverified' })
+      return settleOperation(db, cfg.orgId, input, async () => (await reconcileTreasuryOp({id:input.opId, accountId:input.accountId,
+        amount:input.amount, wallet:cfg.depositors?.mainnet, kind:'spend', recipient:input.recipient, chain:input.chainKey,
+        destChain:input.destChainKey, txHash:input.txHash, date:input.fxDate, note:''})).verification)
     },
     createPaymentIntent(auth, environment, input) {
       authorize(auth)

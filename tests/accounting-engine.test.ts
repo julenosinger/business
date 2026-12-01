@@ -87,9 +87,17 @@ describe('partida dobrada e regras', () => {
   }
   for (const type of Object.keys(RULES) as EventType[]) {
     test(`regra ${type} gera lançamento balanceado`, () => {
-      const l = must(post(emptyLedger(), draft({ type, idempotencyKey: `k:${type}`, ...samples[type] })))
-      expect(l.journal).toHaveLength(1)
-      const je = l.journal[0]!
+      const origin = type === 'receivable.settled' ? 'receivable.created' : type === 'payable.settled' ? 'payable.created' : type === 'payroll.paid' ? 'payroll.accrued' : undefined
+      const sample = draft({ type, idempotencyKey: `k:${type}`, ...samples[type] })
+      let base = emptyLedger()
+      if (origin) {
+        expect(post(base, sample).ok).toBe(false)
+        sample.payload = { ...sample.payload, accountId: sample.source.recordId }
+        base = must(post(base, draft({ type: origin, payload: { accountId: sample.source.recordId } })))
+      }
+      const l = must(post(base, sample))
+      expect(l.journal).toHaveLength(base.journal.length + 1)
+      const je = l.journal[l.journal.length - 1]!
       expect(validateEntry(l, je)).toEqual([])
       const tb = trialBalance(l)[0]!
       expect(tb.totalDebit).toBe(tb.totalCredit)
@@ -97,8 +105,8 @@ describe('partida dobrada e regras', () => {
     })
   }
   test('venda a prazo: receita no registro; recebimento não reconhece receita de novo', () => {
-    let l = must(post(emptyLedger(), draft({ type: 'sale.recorded', idempotencyKey: 's1', amountMinor: '10000', payload: { paidNow: false, cogsMinor: '4000' } })))
-    l = must(post(l, draft({ type: 'receivable.settled', idempotencyKey: 'account:a1:settle:1', amountMinor: '10000', payload: { settleIn: 'cash' } })))
+    let l = must(post(emptyLedger(), draft({ type: 'sale.recorded', idempotencyKey: 's1', amountMinor: '10000', payload: { accountId: 'c1', paidNow: false, cogsMinor: '4000' } })))
+    l = must(post(l, draft({ type: 'receivable.settled', idempotencyKey: 'account:c1:settle:1', amountMinor: '10000', payload: { accountId: 'c1', settleIn: 'cash' } })))
     const tb = trialBalance(l, { currency: 'BRL' })[0]!
     const revenue = tb.rows.find((r) => r.code === '4000')!
     expect(revenue.balance).toBe(10000n) // uma única vez

@@ -13,13 +13,15 @@ import { NetworkBalances } from '@/components/treasury/NetworkBalances'
 import { ActivityTable } from '@/components/treasury/ActivityTable'
 import { PaymentQueue } from '@/components/treasury/PaymentQueue'
 import { RequestsCard } from '@/components/treasury/RequestsCard'
-import { inLastDays, type Period } from '@/components/treasury/shared'
+import { type Period } from '@/components/treasury/shared'
 import { useStore } from '@/lib/store'
 import { useNav, type Intent } from '@/lib/nav'
 import { useShareBase } from '@/lib/invoice'
 import { useGatewayBalances } from '@/lib/gateway'
 import { useNetwork } from '@/lib/network'
 import { requestsForNetwork, inFlightIntentEnv, treasuryOpsForNetwork } from '@/lib/treasury-selectors'
+import { movementPeriod, treasuryMovements } from '@/lib/treasury-movement'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { t } from '@/lib/i18n'
 import { usdcRateOf } from '@/lib/format'
 
@@ -28,8 +30,12 @@ export function Treasury() {
   const { data, updateRequest, preparePayment, cancelAccount, cancelAccounts } = useStore()
   const { payAccountId, requestPay, intent, requestIntent } = useNav()
   const shareBase = useShareBase()
-  const gw = useGatewayBalances(address)
   const network = useNetwork()
+  const institution = gatewayDirectDepositor(data.settings, network)
+  const [scope,setScope] = useState('')
+  const balanceIdentity = scope || institution || address
+  const gw = useGatewayBalances(balanceIdentity as typeof address)
+  const operator = useGatewayBalances(address)
   // Histórico isolado por ambiente (rede persistida de cada operação/cobrança, não o estado visual atual).
   const visibleOps = treasuryOpsForNetwork(data.treasuryOps, network)
   const visibleRequests = requestsForNetwork(data.requests, network)
@@ -40,6 +46,14 @@ export function Treasury() {
   const [chargeAcc, setChargeAcc] = useState<string | null>(null)
   const [picked, setPicked] = useState<string[]>([])
   const [period, setPeriod] = useState<Period>(30)
+
+  const [asOf,setAsOf] = useState(()=>new Date())
+  useEffect(()=>{
+    const update=()=>setAsOf(new Date())
+    const refresh=window.setTimeout(update,0)
+    const clock=window.setInterval(update,30000)
+    return ()=>{window.clearTimeout(refresh);window.clearInterval(clock)}
+  },[data.treasuryOps,data.requests])
 
   // Abre pagamento em lote ou cobrança quando outra tela pediu.
   const [seenIntent, setSeenIntent] = useState<Intent | null>(null)
@@ -72,7 +86,7 @@ export function Treasury() {
 
   const account = payId ? (data.accounts.find((a) => a.id === payId) ?? null) : null
   const contactWallet = account
-    ? (data.contacts.find((c) => c.id === account.contactId)?.wallet ?? data.employees.find((e) => e.id === account.employeeId)?.wallet ?? '')
+    ? (account.payrollBeneficiary ?? data.contacts.find((c) => c.id === account.contactId)?.wallet ?? data.employees.find((e) => e.id === account.employeeId)?.wallet ?? '')
     : ''
 
   const openPayables = data.accounts.filter((a) => a.kind === 'payable' && a.status === 'open' && !a.canceledAt && a.environment === network)
@@ -85,7 +99,9 @@ export function Treasury() {
   )
   const rate = usdcRateOf(data.settings)
   const appIsUsdc = data.settings.currency === 'USDC'
-  const activityCount = visibleOps.filter((o) => inLastDays(o.date, period)).length
+  const history = treasuryMovements(visibleOps, visibleRequests, scope || undefined,data.ledger,institution)
+  const identities = [...new Set([...visibleOps.map(o=>o.wallet),...visibleRequests.map(r=>r.depositor),institution].filter((a):a is string=>!!a).map(a=>a.toLowerCase()))]
+  const movement = movementPeriod(history,period,asOf,data.settings.accountingTimeZone)
 
   const open = (m: TreasuryMode, id: string | null = null) => {
     setPayId(id)
@@ -94,6 +110,7 @@ export function Treasury() {
   const close = () => {
     setMode(null)
     setPayId(null)
+    if (address && institution && address.toLowerCase() !== institution.toLowerCase()) void operator.refetch()
     void gw.refetch()
   }
   const openCharge = () => {
@@ -112,21 +129,28 @@ export function Treasury() {
       <div className="space-y-4 sm:space-y-5">
         <TreasuryHeader isConnected={isConnected} address={address} fetching={gw.isFetching} onRefresh={refresh} />
 
+        {balanceIdentity && <p className="break-all text-xs text-muted">{scope ? t('Saldo do depositante selecionado','Selected depositor balance') : institution ? t('Depositante institucional','Institutional depositor') : t('Saldo da carteira conectada','Connected wallet balance')} · {balanceIdentity}{gw.isFetching ? ' · '+t('Atualizando','Refreshing') : gw.data ? ' · '+t('Última consulta','Last query')+' '+new Date(gw.data.asOf).toLocaleTimeString() : ''}</p>}
+        <label className="block text-xs text-muted">{t('Identidade no histórico','History identity')}
+          <select className="ml-2 max-w-full rounded border bg-surface p-1" value={scope} onChange={e=>setScope(e.target.value)}>
+            <option value="">{t('Todas as identidades registradas (atividade analítica)','All recorded identities (analytical activity)')}</option>
+            {identities.map(id=><option key={id} value={id}>{id}</option>)}
+          </select>
+        </label>
         <KpiCards
-          connected={isConnected}
+          connected={!!balanceIdentity}
           loading={gw.isLoading}
           failed={gw.isError}
           onRetry={refresh}
           balances={gw.data}
           rate={rate}
           appIsUsdc={appIsUsdc}
-          activityCount={activityCount}
+          activityCount={movement.recorded}
           period={period}
         />
 
         <div className="grid items-stretch gap-4 lg:grid-cols-[1.5fr_1fr] sm:gap-5">
           <div className="order-2 min-w-0 lg:order-1">
-            <Analytics ops={visibleOps} requests={visibleRequests} own={address} period={period} onPeriod={setPeriod} />
+            <Analytics movement={movement} period={period} onPeriod={setPeriod} />
           </div>
           <div className="order-1 min-w-0 lg:order-2">
             <QuickActions
@@ -140,8 +164,8 @@ export function Treasury() {
         </div>
 
         <div className="grid items-stretch gap-4 lg:grid-cols-[1fr_1.45fr] sm:gap-5">
-          <NetworkBalances connected={isConnected} loading={gw.isLoading} failed={gw.isError} onRetry={refresh} balances={gw.data} />
-          <ActivityTable ops={visibleOps} own={address} />
+          <NetworkBalances connected={!!balanceIdentity} loading={gw.isLoading} failed={gw.isError} onRetry={refresh} balances={gw.data} />
+          <ActivityTable rows={history} zone={data.settings.accountingTimeZone} />
         </div>
 
         <div className="grid items-stretch gap-4 lg:grid-cols-2 sm:gap-5">
@@ -174,15 +198,16 @@ export function Treasury() {
 
         <BatchPayModal
           ids={batchIds}
-          balances={gw.data}
+          balances={operator.data}
           onClose={() => {
             setBatchIds(null)
             setPicked([])
+            if (address && institution && address.toLowerCase() !== institution.toLowerCase()) void operator.refetch()
             void gw.refetch()
           }}
         />
         <ChargeModal open={chargeOpen} accountId={chargeAcc} onClose={() => setChargeOpen(false)} />
-        <TreasuryModal mode={mode} account={account} balances={gw.data} defaultRecipient={contactWallet} onClose={close} />
+        <TreasuryModal mode={mode} account={account} balances={operator.data} defaultRecipient={contactWallet} onClose={close} />
       </div>
     </MotionConfig>
   )

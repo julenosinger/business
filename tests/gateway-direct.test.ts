@@ -1,3 +1,4 @@
+import { depositFixture } from './gateway-proof-fixture'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { Store } from '../src/lib/store'
@@ -115,7 +116,8 @@ describe('Gateway direto — baixa automática (receiveGatewayDirect)', () => {
         paymentRail: 'gateway_direct',
       }),
     )
-    const res = commit(store, (s) => s.receiveGatewayDirect(reqId, HASH, PAYER, 'https://x/0x'))
+    expect(commit(store, (s) => s.receiveGatewayDirect(reqId, HASH, PAYER, 'https://x/0x'))).toEqual({ ok: false, reason: 'no_evidence' })
+    const res = commit(store, (s) => s.receiveGatewayDirect(reqId, HASH, PAYER, 'https://x/' + HASH, depositFixture(HASH, DEPOSITOR, PAYER, '15.000308')))
     expect(res).toEqual({ ok: true })
     const acc = store().data.accounts.find((a) => a.id === accId)!
     expect((acc.settlements ?? []).reduce((s, x) => s + x.amount, 0)).toBe(15)
@@ -231,7 +233,7 @@ describe('Gateway direto — rejeições na baixa (receiveGatewayDirect)', () =>
     commit(store, (s) => s.updateSettings({ treasuryDepositors: { mainnet: DEPOSITOR } }))
     const req1 = request(store, account(store))
     const req2 = request(store, account(store), { amount: '16.000309' })
-    expect(commit(store, (s) => s.receiveGatewayDirect(req1, HASH, PAYER, 'https://x')).ok).toBe(true)
+    expect(commit(store, (s) => s.receiveGatewayDirect(req1, HASH, PAYER, 'https://x/' + HASH, depositFixture(HASH, DEPOSITOR, PAYER, '15.000308'))).ok).toBe(true)
     expect(commit(store, (s) => s.receiveGatewayDirect(req2, HASH, PAYER, 'https://x'))).toEqual({ ok: false, reason: 'duplicate_tx' })
     expect(store().data.requests.find((r) => r.id === req2)?.status).toBe('open')
     unmount()

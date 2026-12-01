@@ -10,7 +10,7 @@
 import type { AppData, GoodsReceipt, PurchaseRef, ReceiptLine, ReceiptStockMode, Shipment, StockMove } from './types'
 import type { NetworkId } from './network'
 import { weightedAverageFromValue } from './costing'
-import { DEFAULT_ORG, clean, event, fail, nextShipmentId, replace, round2, uid, type Outcome } from './logistics'
+import { DEFAULT_ORG, clean, event, fail, nextShipmentId, replace, round2, transitionShipment, receiptCompletesShipment, uid, type Outcome } from './logistics'
 
 export interface ReceiptLineInput {
   itemId: string
@@ -19,6 +19,8 @@ export interface ReceiptLineInput {
 }
 
 export interface ReceiptInput {
+  operationId?: string
+  previousReceiptId?: string | null
   lines: ReceiptLineInput[]
   notes: string
   /** Obrigatório só quando a remessa não está ligada a uma compra registrada. */
@@ -128,7 +130,7 @@ export function remainingPurchaseAllocation(purchase: PurchaseRef, receipts: rea
     arr.push({ cost: pi.cost, qty: pi.qty })
     queue.set(pi.productId, arr)
   }
-  const prior = receipts.filter((r) => r.purchaseId === purchase.id).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+  const prior = receipts.filter((r) => r.purchaseId === purchase.id && r.environment === purchase.environment).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
   for (const r of prior) {
     for (const line of r.lines) {
       if (!line.productId || line.acceptedQty <= 0) continue
@@ -149,6 +151,8 @@ export interface ReceiptResult {
 export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput, now: string, today: string, actor: string, env: NetworkId = 'mainnet'): Outcome<ReceiptResult> {
   const cur = d.shipments.find((s) => s.id === shipmentId)
   if (!cur) return fail('not_found')
+  if (input.operationId && d.receipts.some((r) => r.shipmentId === cur.id && r.operationId === input.operationId)) return fail('already_received')
+  if (input.previousReceiptId !== undefined && input.previousReceiptId !== (cur.receiptId ?? null)) return fail('already_received')
   if (cur.direction !== 'inbound') return fail('not_inbound')
   // Remessas de devolução só voltam ao estoque pela inspeção da devolução (itens não inspecionados nunca entram).
   if (cur.returnId) return fail('return_shipment')
@@ -163,7 +167,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   // Já aceito nesta remessa (por item), para calcular o que ainda falta em recebimentos parciais.
   const receivedByItem = new Map<string, number>()
   for (const r of d.receipts) {
-    if (r.shipmentId !== cur.id) continue
+    if (r.shipmentId !== cur.id || r.orgId !== cur.orgId || r.environment !== cur.environment) continue
     for (const l of r.lines) {
       receivedByItem.set(l.itemId, (receivedByItem.get(l.itemId) ?? 0) + l.acceptedQty)
     }
@@ -197,26 +201,32 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   if (cur.orderRef?.kind === 'purchase' && cur.orderRef.id && !purchase) return fail('unknown_purchase')
   // Totais da compra (nível da compra) e da remessa (nível da remessa): a remessa pode ser um subconjunto
   // da compra (remessa parcial) e só aceita até a própria quantidade, com excedente explícito.
-  const purchaseTotalQty = purchase ? purchase.items.reduce((s, i) => s + i.qty, 0) : 0
-  const purchaseReceived = purchase?.receivedQty ?? 0
+  const priorForPurchase = purchase ? d.receipts.filter((r) => r.purchaseId === purchase.id) : []
+  const purchaseReceived = purchase?.receivedQty ?? priorForPurchase.reduce((sum, r) => sum + r.lines.reduce((n, l) => n + l.acceptedQty, 0), 0)
+  const previouslyCounted = purchase?.stockPosted && (purchase.awaitsReceipt === false ||
+    (purchase.awaitsReceipt === undefined && !priorForPurchase.some((r) => r.stockMode === 'posted')))
   const shipmentTotal = cur.items.reduce((s, i) => s + i.qty, 0)
   const shipmentReceived = [...receivedByItem.values()].reduce((s, x) => s + x, 0)
   const acceptedTotal = round2(lines.reduce((s, l) => s + (l.acceptedQty ?? 0), 0))
   const excessQty = round2(shipmentReceived + acceptedTotal - shipmentTotal)
 
+  const allocQueue = purchase ? remainingPurchaseAllocation(purchase, d.receipts) : new Map<string, { cost: number; qty: number }[]>()
+  const requestedByProduct = new Map<string, number>()
+  for (const l of lines) {
+    if (l.productId) requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.acceptedQty)
+  }
+  const exceedsOrder = purchase && [...requestedByProduct].some(([id, qty]) =>
+    round2(qty) > round2((allocQueue.get(id) ?? []).reduce((sum, line) => sum + line.qty, 0)))
+
   // Remessa integralmente recebida (sem excedente) não aceita nova baixa.
   if (purchase && excessQty <= 0 && shipmentReceived >= shipmentTotal) return fail('already_received')
   // Excedente (receber acima do pedido da compra) exige confirmação explícita.
-  if (purchase && excessQty > 0 && input.allowExcess !== true) return fail('excess_not_confirmed')
+  if (purchase && (exceedsOrder || excessQty > 0 || lines.some((l) => l.acceptedQty > l.expectedQty)) && input.allowExcess !== true) return fail('excess_not_confirmed')
 
   // Define se o estoque entra agora (permite recebimentos parciais e excedentes sucessivos).
   let stockMode: ReceiptStockMode
   if (purchase) {
-    if (excessQty > 0 || !purchase.stockPosted || (purchaseReceived > 0 && purchaseReceived < purchaseTotalQty)) {
-      stockMode = 'posted'
-    } else {
-      stockMode = 'already_counted'
-    }
+    stockMode = !previouslyCounted || lines.some((l) => l.acceptedQty > l.expectedQty) ? 'posted' : 'already_counted'
   } else {
     if (input.stockChoice !== 'post' && input.stockChoice !== 'already_counted') return fail('stock_mode_required')
     stockMode = input.stockChoice === 'post' ? 'posted' : 'already_counted'
@@ -227,29 +237,32 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   let products = d.products
   const moves: StockMove[] = []
   let hasExcess = false
-  // Alocação determinística: fila RESTANTE após consumir os recebimentos anteriores (histórico imutável).
-  const allocQueue = purchase ? remainingPurchaseAllocation(purchase, d.receipts) : new Map<string, { cost: number; qty: number }[]>()
+  let acquisitionValue = 0
   if (stockMode === 'posted') {
     for (const l of lines) {
       if (!l.productId || l.acceptedQty <= 0) continue
+      const addedQty = previouslyCounted ? Math.max(0, l.acceptedQty - l.expectedQty) : l.acceptedQty
+      if (addedQty <= 0) continue
       const product = products.find((p) => p.id === l.productId)
       if (!product) return fail('unknown_product')
       // Produto na compra: aloca por linha; excedente é valorizado pelo custo atual. Fora da compra: custo atual.
       let value: number
-      if (allocQueue.has(l.productId)) {
+      if (!previouslyCounted && allocQueue.has(l.productId)) {
         const r = allocatePurchaseValue(allocQueue.get(l.productId) ?? [], l.acceptedQty)
+        acquisitionValue += r.value
         value = r.value + r.excess * product.cost
         if (r.excess > 0) hasExcess = true
       } else {
-        value = l.acceptedQty * product.cost
+        value = addedQty * product.cost
+        if (previouslyCounted) hasExcess = true
       }
       products = products.map((p) =>
         p.id === l.productId
-          ? { ...p, stock: round2(p.stock + l.acceptedQty), cost: weightedAverageFromValue(p.stock, p.cost, l.acceptedQty, value) }
+          ? { ...p, stock: round2(p.stock + addedQty), cost: weightedAverageFromValue(p.stock, p.cost, addedQty, value) }
           : p,
       )
-      moves.push({ id: uid(), productId: l.productId, kind: 'in', qty: l.acceptedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })
-      posted.push({ productId: l.productId, qty: l.acceptedQty })
+      moves.push({ id: uid(), productId: l.productId, kind: 'in', qty: addedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })
+      posted.push({ productId: l.productId, qty: addedQty })
     }
   }
 
@@ -260,8 +273,11 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     purchaseId: purchase?.id,
     lines,
     stockMode,
+    ...(purchase && stockMode === 'posted' ? { acquisitionValue } : {}),
     notes,
     receivedAt: now,
+    accountingDate: today,
+    ...(input.operationId ? { operationId: input.operationId } : {}),
     receivedBy: clean(actor, 60),
     environment: cur.environment ?? env,
   }
@@ -273,5 +289,9 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     receipts: [receipt, ...d.receipts],
     purchases: purchase && stockMode === 'posted' ? d.purchases.map((p) => (p.id === purchase.id ? { ...p, stockPosted: true, receiptId, receivedQty: round2(purchaseReceived + acceptedTotal) } : p)) : d.purchases,
   }
-  return { ok: true, data: next, value: { receiptId, stockMode, posted } }
+  const updated = next.shipments.find((s) => s.id === cur.id)!
+  const delivery = updated.status === 'ready' && receiptCompletesShipment(next, updated)
+    ? transitionShipment(next, cur.id, 'delivered', { deliveredAt: today, note: receiptId }, now, today, actor)
+    : undefined
+  return { ok: true, data: delivery?.ok ? delivery.data : next, value: { receiptId, stockMode, posted } }
 }

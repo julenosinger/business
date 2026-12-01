@@ -121,19 +121,21 @@ const purchaseRecorded: Rule = (d, _l, amount) => {
   const where = settleIn(d)
   if (where === null) return fail('missing_payload')
   const paidNow = d.payload.paidNow === true
-  return ok('Compra de mercadorias', [
-    { subtype: 'inventory', side: 'debit', amount },
-    { subtype: paidNow ? where : 'payable', side: 'credit', amount },
-  ])
+  const advance = bigPayload(d, 'advanceMinor') ?? 0n
+  const lines: LineSpec[] = [{ subtype: 'inventory', side: 'debit', amount }]
+  if (advance > 0n) lines.push({ subtype: 'supplier_advance', side: 'credit', amount: advance })
+  if (amount > advance) lines.push({ subtype: paidNow ? where : 'payable', side: 'credit', amount: amount - advance })
+  return ok('Compra de mercadorias', lines)
 }
 
 const payableSettled: Rule = (d, _l, amount) => {
   const where = settleIn(d)
   if (where === null) return fail('missing_payload')
-  return ok('Pagamento de conta a pagar', [
-    { subtype: 'payable', side: 'debit', amount },
-    { subtype: where, side: 'credit', amount },
-  ])
+  const advance = bigPayload(d, 'advanceMinor') ?? 0n
+  const lines: LineSpec[] = [{ subtype: where, side: 'credit', amount }]
+  if (advance > 0n) lines.push({ subtype: 'supplier_advance', side: 'debit', amount: advance })
+  if (amount > advance) lines.push({ subtype: 'payable', side: 'debit', amount: amount - advance })
+  return ok('Pagamento de conta a pagar', lines)
 }
 
 const payrollAccrued: Rule = (_d, _l, amount) =>

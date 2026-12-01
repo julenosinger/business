@@ -1,3 +1,4 @@
+import { businessDate } from './business-date'
 // Regras de logística (fase 1A). Módulo puro: sem React, DOM ou i18n, para ser testável e reaproveitável por um backend.
 // Todas as operações recebem o estado (AppData) e devolvem o próximo estado ou uma lista de erros. Nada é alterado aqui no estoque
 // nem no financeiro: remessas só registram a movimentação física e a trilha de auditoria.
@@ -146,7 +147,7 @@ export function clean(value: unknown, max: number): string {
 export const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100
 const isMoney = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
 const isDate = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`))
-export const dateOf = (iso: string): string => iso.slice(0, 10)
+export const dateOf = (iso: string): string => businessDate(iso)
 const TRACKING_RE = /^[A-Za-z0-9][A-Za-z0-9._\-/ ]{2,39}$/
 
 // ---------- Entrada ----------
@@ -348,6 +349,17 @@ export function updateShipment(d: AppData, id: string, input: ShipmentInput, now
   return { ok: true, data: replace(d, next), value: { changed: [...changed] } }
 }
 
+/** An inbound order may be delivered directly from ready once all its items have been accepted. */
+export function receiptCompletesShipment(d: AppData, s: Shipment): boolean {
+  if (s.direction !== 'inbound' || s.returnId || s.orderRef?.kind !== 'purchase' || !s.items.length) return false
+  const receipts = d.receipts.filter((r) => r.shipmentId === s.id)
+  if (!receipts.length || receipts.some((r) => r.orgId !== s.orgId || r.environment !== s.environment ||
+      r.purchaseId !== s.orderRef?.id || r.lines.some((l) => l.damagedQty > 0 || l.discrepancy === 'over' ||
+        !s.items.some((i) => i.id === l.itemId && i.productId === l.productId)))) return false
+  return s.items.every((i) => round2(receipts.reduce((sum, r) =>
+    sum + r.lines.filter((l) => l.itemId === i.id).reduce((n, l) => n + l.acceptedQty, 0), 0)) === i.qty)
+}
+
 export interface TransitionOptions {
   note?: string
   /** Data real de entrega (YYYY-MM-DD), usada ao marcar como entregue. */
@@ -358,7 +370,8 @@ export interface TransitionOptions {
 export function transitionShipment(d: AppData, id: string, to: ShipmentStatus, opts: TransitionOptions, now: string, today: string, actor: string): Outcome<{ status: ShipmentStatus }> {
   const cur = d.shipments.find((s) => s.id === id)
   if (!cur) return fail('not_found')
-  if (!canTransition(cur.status, to)) return fail('not_allowed')
+  const received = cur.status === 'ready' && to === 'delivered' && receiptCompletesShipment(d, cur)
+  if (!received && !canTransition(cur.status, to)) return fail('not_allowed')
 
   const note = clean(opts.note, 300)
   const errors: ErrorCode[] = []
@@ -383,7 +396,9 @@ export function transitionShipment(d: AppData, id: string, to: ShipmentStatus, o
   let deliveredAt = cur.deliveredAt
   if (to === 'delivered') {
     deliveredAt = opts.deliveredAt || today
-    if (!isDate(deliveredAt) || deliveredAt > today || deliveredAt < dateOf(cur.createdAt)) errors.push('invalid_date')
+    const order = cur.orderRef?.kind === 'purchase' ? d.purchases.find((p) => p.id === cur.orderRef?.id && p.createdAt === cur.createdAt) : undefined
+    const createdDate = order?.date ?? businessDate(cur.createdAt, d.settings.accountingTimeZone)
+    if (!isDate(deliveredAt) || deliveredAt > today || deliveredAt < createdDate) errors.push('invalid_date')
   }
   if (errors.length) return fail(...errors)
 
@@ -469,7 +484,7 @@ export const lastTrackingEvent = (s: Shipment): ShipmentEvent | undefined =>
     .sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''))[0]
 
 /** Data do primeiro despacho registrado no histórico. */
-export const dispatchedOn = (s: Shipment): string | undefined => s.events.find((e) => e.kind === 'status' && e.toStatus === 'dispatched')?.at.slice(0, 10)
+export const dispatchedOn = (s: Shipment): string | undefined => dateOf(s.events.find((e) => e.kind === 'status' && e.toStatus === 'dispatched')?.at ?? '') || undefined
 
 const dayDiff = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000)
 
