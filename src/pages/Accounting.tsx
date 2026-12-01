@@ -25,7 +25,7 @@ type Range = 'month' | 'prev' | 'year'
 
 export function periodFor(range: Range): Period {
   if (range === 'year') {
-    const y = new Date().getFullYear()
+    const y = Number(today().slice(0, 4))
     return { from: iso(new Date(y, 0, 1)), to: iso(new Date(y, 11, 31)), label: String(y) }
   }
   return monthPeriod(range === 'month' ? 0 : -1)

@@ -1,3 +1,4 @@
+import { businessDate } from '@/lib/business-date'
 import { useCallback, useState } from 'react'
 import { AlertTriangle, CalendarClock, CheckCircle2, Clock, Gauge, LineChart, ListChecks, PackageCheck, PackagePlus, PieChart, Plus, RefreshCw, Truck, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
@@ -74,7 +75,7 @@ export function Logistics() {
   const created = Array.from({ length: buckets }, () => 0)
   const delivered = Array.from({ length: buckets }, () => 0)
   for (const s of shipments) {
-    const c = slot(s.createdAt.slice(0, 10))
+    const c = slot(businessDate(s.createdAt))
     if (c >= 0) created[c] = (created[c] ?? 0) + 1
     const d = s.deliveredAt ? slot(s.deliveredAt) : -1
     if (d >= 0) delivered[d] = (delivered[d] ?? 0) + 1

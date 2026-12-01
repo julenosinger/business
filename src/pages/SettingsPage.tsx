@@ -10,6 +10,7 @@ import { useNetwork } from '@/lib/network'
 import { gatewayConfigFor, validateBeneficiary, resolveGatewayTreasury } from '@/lib/gateway-config'
 import { isSandbox } from '@/lib/environment-policy'
 import { EnvironmentReview } from '@/components/EnvironmentReview'
+import { deviceTimeZone, validTimeZone } from '@/lib/business-date'
 import { num, parseNum } from '@/lib/format'
 import { locale, t } from '@/lib/i18n'
 import { exportBackup, lastBackupAt, parseBackup } from '@/lib/backup'
@@ -185,6 +186,16 @@ export function SettingsPage() {
                   <input className={inputCls} value={s.owner} onChange={(e) => updateSettings({ owner: e.target.value })} />
                 </Field>
               </div>
+              <Field label={t('Fuso horário contábil da empresa', 'Company accounting time zone')}>
+                <input className={inputCls} key={s.accountingTimeZone} defaultValue={s.accountingTimeZone || deviceTimeZone()} onBlur={(e) => {
+                  const zone = e.target.value.trim()
+                  if (validTimeZone(zone)) updateSettings({ accountingTimeZone: zone })
+                  else {
+                    toast.error(t('Informe um fuso IANA válido.', 'Enter a valid IANA time zone.'))
+                    e.target.value = s.accountingTimeZone || deviceTimeZone()
+                  }
+                }} />
+              </Field>
               <Field label={t('Moeda contábil e de exibição', 'Accounting and display currency')} hint={t('Troca o símbolo e a moeda padrão de novos registros. Os valores já lançados não são convertidos e registros antigos mantêm a moeda em que foram feitos.', 'Changes the symbol and the default currency of new records. Existing amounts are not converted and old records keep the currency they were made in.')}>
                 <select className={inputCls} value={s.currency} onChange={(e) => updateSettings({ currency: e.target.value as CurrencyCode })}>
                   <option value="USDC">{t('USDC (Circle)', 'USDC (Circle)')}</option>

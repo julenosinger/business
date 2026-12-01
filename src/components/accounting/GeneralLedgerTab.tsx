@@ -1,3 +1,4 @@
+import { businessDate } from '@/lib/business-date'
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Globe2, Search, BookText, AlertTriangle } from 'lucide-react'
 import clsx from 'clsx'
@@ -13,7 +14,7 @@ import { formatDecimal, SUPPORTED_CURRENCIES, parseMinor } from '@/lib/accountin
 import { convertForReporting } from '@/lib/accounting/reviews'
 import { RULES } from '@/lib/accounting/rules'
 import type { EventType, SourceModule } from '@/lib/accounting/types'
-import { downloadCsv, formatCurrency, fmtDate, iso, today } from '@/lib/format'
+import { downloadCsv, formatCurrency, fmtDate, today } from '@/lib/format'
 import { t, getLang } from '@/lib/i18n'
 import type { CurrencyCode } from '@/lib/types'
 
@@ -82,7 +83,7 @@ function FxModal({ open, onClose }: { open: boolean; onClose: () => void }) {
           {[...data.ledger.fxRates].reverse().map((r) => (
             <li key={r.id} className="flex flex-wrap justify-between gap-2 px-3 py-2">
               <span className="num">{r.from} → {r.to} · {r.rate}</span>
-              <span className="text-xs text-subtle">{r.source} · {r.at.slice(0, 10)}</span>
+              <span className="text-xs text-subtle">{r.source} · {businessDate(r.at)}</span>
             </li>
           ))}
         </ul>
@@ -169,7 +170,7 @@ export function GeneralLedgerTab({ initialQuery, onConsume }: { initialQuery?: s
     setPage(0)
   }
   const exportCsv = () => {
-    downloadCsv(`general-ledger-${iso(new Date())}.csv`, [[...glCsvHeader], ...glCsvRows(rows, lang)])
+    downloadCsv(`general-ledger-${today()}.csv`, [[...glCsvHeader], ...glCsvRows(rows, lang)])
   }
 
   return (

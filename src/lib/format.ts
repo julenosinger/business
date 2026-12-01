@@ -1,3 +1,4 @@
+import { businessDate } from './business-date'
 import type { CurrencyCode } from './types'
 import { getLang, locale } from './i18n'
 
@@ -95,7 +96,7 @@ export function iso(d: Date): string {
   return `${d.getFullYear()}-${m}-${day}`
 }
 
-export const today = (): string => iso(new Date())
+export const today = (): string => businessDate()
 
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T12:00:00`)

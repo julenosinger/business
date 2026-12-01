@@ -73,6 +73,8 @@ export interface StockMove {
   date: string
   note: string
   openingCurrency?: CurrencyCode
+  openingUnitCost?: string
+  openingOrigin?: 'opening' | 'unclassified'
   /** Ambiente da movimentação. Deve coincidir com o ambiente do produto. */
   environment?: Environment
 }
@@ -294,6 +296,9 @@ export interface TreasuryOp {
 export type CurrencyCode = 'USDC' | 'BRL' | 'USD' | 'EUR'
 
 export interface PaymentRequest {
+  depositAccountingDate?: string
+  quotedUsdcMinor?: string
+  depositEvidence?: import('./gateway-deposit-proof').DepositEvidence
   id: string
   accountId: string
   description: string
@@ -448,6 +453,7 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
+  accountingTimeZone?: string
   company: string
   branch: string
   owner: string
@@ -736,6 +742,8 @@ export interface GoodsReceipt {
   lines: ReceiptLine[]
   stockMode: ReceiptStockMode
   acquisitionValue?: number
+  accountingDate?: string
+  operationId?: string
   notes: string
   receivedAt: string
   receivedBy: string

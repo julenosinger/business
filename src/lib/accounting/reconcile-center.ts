@@ -1,3 +1,8 @@
+import { businessDate } from '../business-date'
+import { depositDifference, receiptJournalMatches, referencesHash } from './direct-receipt'
+import { openingCandidates } from './opening-stock'
+import { receiptCompletesShipment } from '../logistics'
+import { accountOutstanding } from '../account-balances'
 /**
  * Centro de Conciliação (somente leitura): compara razão x Livro-Caixa x contas a pagar/receber x tesouraria.
  *
@@ -28,6 +33,11 @@ export type ReconReason =
   | 'economic_mismatch'
   | 'corrected'
   | 'inventory_difference'
+  | 'opening_missing'
+  | 'shipment_incomplete'
+  | 'receipt_date_mismatch'
+  | 'unallocated_receipt'
+  | 'advance_remaining'
   | 'sale_missing'
   | 'purchase_missing'
   | 'obligation_missing'
@@ -52,6 +62,7 @@ export interface ReconItem {
   amount?: number
   currency?: CurrencyCode
   refs: { entryId?: string; accountId?: string; saleId?: string; purchaseId?: string; opId?: string; journalId?: string; eventKey?: string; txHash?: string; explorerUrl?: string }
+  reviewed?: ReviewRecord
   resolved?: ReviewRecord
 }
 
@@ -72,7 +83,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   const items: ReconItem[] = []
   const add = (it: Omit<ReconItem, 'resolved'>): void => {
     const review = latestReview(ledger, it.key)
-    items.push({ ...it, ...(review && review.decision === 'dismissed' ? { resolved: review } : {}) })
+    const material = it.state === 'mismatch' || it.state === 'pending' || it.group === 'integrity' || it.reason === 'unallocated_receipt' || it.reason === 'settlement_missing'
+    const decision = review?.decision === 'dismissed' ? (material ? { reviewed: review } : { resolved: review }) : {}
+    items.push({ ...it, ...decision })
   }
 
   // ----- Livro-Caixa x razão ----------------------------------------------------------------------------------------
@@ -181,6 +194,14 @@ export function buildReconciliation(data: AppData): ReconItem[] {
         return true
       })
       const matches = valid && value === fromNumber(expected, ev.currency)
+      if (p.awaitsReceipt && (p.receivedQty ?? 0) >= p.items.reduce((sum, i) => sum + i.qty, 0) && account) {
+        const remaining = ledger.events.filter((e) => e.payload.accountId === account.id && e.environment === p.environment && e.currency === ev.currency)
+          .reduce((sum, e) => { const j = activeJournal(ledger, e); return sum + (j ? journalNet(ledger, j, 'supplier_advance') ?? 0n : 0n) }, 0n)
+        if (remaining !== 0n) {
+          add({ ...base, currency: ev.currency, state: 'mismatch', reason: 'advance_remaining' })
+          continue
+        }
+      }
       add({ ...base, currency: ev.currency, state: matches ? 'matched' : Number.isFinite(expected) ? 'mismatch' : 'review',
         reason: matches ? 'ok' : 'economic_mismatch', refs: { ...base.refs, journalId: ev.journalEntryId } })
     }
@@ -190,9 +211,14 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   for (const a of data.accounts) {
     const enabled = a.source === 'payroll' ? flags.payroll : flags.payables
     if (!enabled) continue
-    const paid = (a.settlements ?? []).reduce((s, x) => s + x.amount, 0)
-    const outstanding = Math.round((a.amount - paid) * 100) / 100
+    const outstanding = accountOutstanding(a)
     const base = { key: `account:${a.id}`, group: 'obligations' as const, label: a.description, date: a.paidAt ?? a.dueDate, amount: outstanding, refs: { accountId: a.id } }
+    const unproven = data.requests.some((r) => r.accountId === a.id && r.paymentRail === 'gateway_direct' && r.status === 'paid' &&
+      (!r.depositEvidence || !r.txHash || !referencesHash(r.depositEvidence.txHash, r.txHash)))
+    if (unproven) {
+      add({ ...base, state: 'pending', reason: 'no_evidence' })
+      continue
+    }
     const origins = activeObligations(ledger, a.id).filter((o) => o.subtype === (a.source === 'payroll' ? 'payroll_payable' : a.kind) &&
       (!a.currency || o.event.currency === a.currency) && (!a.environment || o.event.environment === a.environment) &&
       (!a.sourceId || o.event.source.recordId === a.sourceId))
@@ -252,7 +278,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
         const reviewed = latestReview(ledger, `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`)
         if (!entry || entry.currency !== currency || entry.links.accountId !== a.id || ev.amountMinor !== amount?.toString() ||
             journalNet(ledger, entry, rail) !== expected ||
-            (s.treasuryTx && !s.verified && !(reviewed?.decision === 'confirmed' && reviewed.note.length >= 3))) invalid = true
+            (s.treasuryTx && !s.verified && !data.requests.some((r) => r.accountId === a.id && r.depositEvidence && referencesHash(s.treasuryTx, r.depositEvidence.txHash) && receiptJournalMatches(data, r)) && !(reviewed?.decision === 'confirmed' && reviewed.note.length >= 3))) invalid = true
       }
     }
     if (invalid) add({ ...base, currency, state: 'mismatch', reason: 'economic_mismatch' })
@@ -298,8 +324,35 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   for (const f of ledger.fees) {
     const key = `fee:${f.dedupeKey}`
     const amount = Number(f.amountMinor) / 10 ** (f.currency === 'USDC' ? 6 : 2)
-    const common = { key, group: 'fees' as const, label: `${f.kind} · ${f.source.module}`, date: f.confirmedAt?.slice(0, 10) ?? f.createdAt.slice(0, 10), amount, currency: f.currency, refs: { ...(f.relatedRef ? { txHash: f.relatedRef } : {}) } }
+    const common = { key, group: 'fees' as const, label: `${f.kind} · ${f.source.module}`, date: businessDate(f.confirmedAt ?? f.createdAt, data.settings.accountingTimeZone), amount, currency: f.currency, refs: { ...(f.relatedRef ? { txHash: f.relatedRef } : {}) } }
     add({ ...common, state: f.status === 'estimated' ? 'pending' : 'matched', reason: f.status === 'estimated' ? 'fee_estimated' : 'ok' })
+  }
+
+  for (const m of openingCandidates(data)) {
+    add({ key: 'opening:' + m.id, label: data.products.find((p) => p.id === m.productId)?.name ?? m.id,
+      date: m.date, group: 'integrity', state: 'review', reason: 'opening_missing', refs: {} })
+  }
+  for (const s of data.shipments) {
+    if (s.direction !== 'inbound' || s.returnId || !s.receiptId || s.orderRef?.kind !== 'purchase') continue
+    const complete = receiptCompletesShipment(data, s)
+    if (s.status === 'ready' || (s.status === 'delivered' && !complete)) add({ key: 'shipment:' + s.id, label: s.id + ' · ' + s.receiptId,
+      state: complete || s.status === 'delivered' ? 'mismatch' : 'pending', reason: 'shipment_incomplete', group: 'purchases', refs: { purchaseId: s.orderRef.id } })
+  }
+  for (const r of data.receipts) {
+    const dates = new Set(data.moves.filter((m) => m.environment === r.environment && m.note === r.id + ' · ' + r.shipmentId).map((m) => m.date))
+    const date = r.accountingDate ?? (dates.size === 1 ? [...dates][0] : undefined)
+    const e = ledger.events.find((ev) => ev.payload.receiptId === r.id && ev.environment === r.environment)
+    if (date && e && date !== e.accountingDate) add({ key: 'receipt-date:' + r.id, group: 'purchases', state: 'mismatch',
+      reason: 'receipt_date_mismatch', date, label: r.id + ' · ' + e.accountingDate, refs: { journalId: e.journalEntryId, purchaseId: r.purchaseId } })
+  }
+  for (const r of data.requests) {
+    if (r.paymentRail !== 'gateway_direct' || r.status !== 'paid') continue
+    const base = { group: 'treasury' as const, label: r.description, currency: 'USDC' as const, refs: { accountId: r.accountId, txHash: r.txHash } }
+    if (!r.depositEvidence || !receiptJournalMatches(data, r)) add({ ...base, key: 'credit:' + r.id,
+      state: r.depositEvidence ? 'review' : 'pending', reason: r.depositEvidence ? 'settlement_missing' : 'no_evidence' })
+    const delta = depositDifference(data, r)
+    if (r.depositEvidence && delta !== 0n) add({ ...base, key: 'difference:' + r.id, state: 'review',
+      amount: delta !== undefined ? Number(delta) / 1e6 : undefined, reason: 'unallocated_receipt' })
   }
 
   // Historical product costs have no currency snapshot. Compare only a single ledger currency.

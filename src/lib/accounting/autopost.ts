@@ -1,3 +1,5 @@
+import { openingDraft } from './opening-stock'
+import { businessDate } from '../business-date'
 /**
  * Lançamento automático por DIFERENÇA DE ESTADO.
  *
@@ -51,6 +53,7 @@ export interface AutoPostOptions {
   /** Data local (YYYY-MM-DD) usada como data contábil de eventos sem data própria. */
   today: string
   actorId: string
+  actorKind?: 'user' | 'system'
   now: string
 }
 
@@ -67,7 +70,7 @@ export function autoPost(prev: AppData, next: AppData, opts: AutoPostOptions): A
 
 function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
   const flags = next.ledger.flags.adapters
-  const ctx: Ctx = { now: opts.now, actor: { id: opts.actorId, kind: 'user' } }
+  const ctx: Ctx = { now: opts.now, actor: { id: opts.actorId, kind: opts.actorKind ?? 'user' } }
   const currency = next.settings.currency
   let ledger = next.ledger
 
@@ -91,19 +94,8 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       if (!move.openingCurrency || move.kind !== 'in' || oldMoves.has(move.id) || previousProducts.has(move.productId)) continue
       const product = next.products.find((p) => p.id === move.productId && p.environment === move.environment)
       if (!product || product.stock !== move.qty) continue
-      const amount = fromNumber(move.qty * product.cost, move.openingCurrency)
-      if (amount === null || amount <= 0n) continue
-      post(baseDraft(ledger, {
-        idempotencyKey: `inventory:${product.id}:opening`,
-        type: 'adjustment',
-        source: { module: 'adjustment', recordId: move.id },
-        accountingDate: move.date,
-        currency: move.openingCurrency,
-        amountMinor: amount.toString(),
-        confirmation: 'confirmed',
-        environment: move.environment,
-        payload: { debit: 'inventory', credit: 'opening', reason: 'Opening stock', productId: product.id, stockMoveId: move.id },
-      }, opts.now))
+      const draft = openingDraft(next, move, move.openingUnitCost ?? String(product.cost), move.openingCurrency, 'Product registration', opts.now)
+      if (draft) post(draft)
     }
   }
 
@@ -158,15 +150,15 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       const original = ledger.events.find((e) => e.idempotencyKey === originalKey && e.environment === p.environment)
       const acquisitions = receipts.length
         ? receipts.filter((r) => !previousReceipts.has(r.id) && r.environment === p.environment && r.acquisitionValue !== undefined)
-          .map((r) => ({ total: r.acquisitionValue!, date: r.receivedAt.slice(0, 10), receiptId: r.id }))
-        : [{ total: p.total, date: p.date, receiptId: undefined }]
+          .map((r) => ({ total: r.acquisitionValue!, date: r.accountingDate ?? businessDate(r.receivedAt, next.settings.accountingTimeZone), occurredAt: r.receivedAt, receiptId: r.id }))
+        : [{ total: p.total, date: p.date, occurredAt: p.createdAt, receiptId: undefined }]
       if (receipts.length && (!account || (original && !original.payload.receiptId) || (old?.stockPosted && !old.receiptId))) continue
       for (const acquisition of acquisitions) {
         const res = purchaseEvent(ledger, { id: p.id, ...acquisition, paidNow: !account, stockPosted: true }, acctCurrency)
         if (!res.ok) continue
         const sameFirst = original?.payload.receiptId === acquisition.receiptId
         const key = original && !sameFirst ? `purchase:${p.id}:receipt:${acquisition.receiptId}` : originalKey
-        post({ ...res.draft, idempotencyKey: key, environment: p.environment, payload: {
+        post({ ...res.draft, occurredAt: acquisition.occurredAt ?? opts.now, idempotencyKey: key, environment: p.environment, payload: {
           ...res.draft.payload, purchaseId: p.id, cashEntryId: str(cashEntryId), accountId: str(account?.id),
           ...(acquisition.receiptId ? { receiptId: acquisition.receiptId } : {}),
         } })
