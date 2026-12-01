@@ -1,3 +1,4 @@
+import {getCircleFeeComponents} from '@/lib/gateway-fee-details'
 import { gatewayBurnFee, readFeeReceipts, type FeeReceipts } from '@/lib/accounting/gateway-burn-fee'
 import type { TreasuryOp } from '@/lib/types'
 import { arcGasPlan, type GasSource } from '@/lib/accounting/arc-fee'
@@ -98,13 +99,31 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
     </div></Modal></>
 }
 
+function FeeComponents({op,proof}:{op:TreasuryOp;proof:NonNullable<TreasuryOp['burnFee']>}) {
+  const [parts,setParts]=useState<Awaited<ReturnType<typeof getCircleFeeComponents>>>()
+  const [busy,setBusy]=useState(false)
+  if (!op.transferId) return null
+  const read=async()=>{
+    setBusy(true);setParts(undefined)
+    try {setParts(await getCircleFeeComponents(op,proof))}
+    catch {toast.info(t('Detalhamento indisponível ou divergente','Breakdown unavailable or inconsistent'))}
+    finally {setBusy(false)}
+  }
+  return <><Button variant="ghost" disabled={busy} onClick={()=>void read()}>{t('Consultar composição na Circle','Check breakdown with Circle')}</Button>
+    {parts && <dl className="text-xs">
+      <dt>{t('Taxa-base','Base fee')}</dt><dd>{formatDecimal(parts.base,'USDC')} USDC</dd>
+      <dt>{t('Taxa de transferência','Transfer fee')}</dt><dd>{formatDecimal(parts.transfer,'USDC')} USDC</dd>
+      <dt>{t('Encaminhamento','Forwarding')}</dt><dd>{formatDecimal(parts.forwarding,'USDC')} USDC</dd>
+    </dl>}</>
+}
+
 function BurnFeeEvidence({op}:{op:TreasuryOp}) {
   const {checkBurnFee}=useStore()
   const [reads,setReads]=useState<FeeReceipts>()
   const [source,setSource]=useState('')
   const [busy,setBusy]=useState(false)
   const proof=reads && gatewayBurnFee(op,reads)
-  if (op.burnFee) return <p>GatewayBurned · {op.burnFee.feeMinor} µUSDC · {op.burnFee.txHash}</p>
+  if (op.burnFee) return <><p>GatewayBurned · {op.burnFee.feeMinor} µUSDC · {op.burnFee.txHash}</p><FeeComponents key={op.id} op={op} proof={op.burnFee}/></>
   return <div className="my-2 space-y-2">
     <input className={inputCls} aria-label={t('Hash de queima na origem','Source burn hash')} placeholder={t('Hash de queima na origem (opcional na mesma rede)','Source burn hash (optional on same chain)')} value={source} onChange={e=>{setSource(e.target.value);setReads(undefined)}}/>
     <Button variant="ghost" disabled={busy} onClick={()=>void (async()=>{
@@ -116,6 +135,7 @@ function BurnFeeEvidence({op}:{op:TreasuryOp}) {
       finally {setBusy(false)}
     })().catch(()=>toast.error(t('Falha ao registrar a operação','Could not record the operation')))}>{t('Verificar taxa Gateway','Verify Gateway fee')}</Button>
     {proof && <><p>GatewayBurned · {proof.feeMinor} µUSDC · {proof.txHash}</p>
+      <FeeComponents key={op.id} op={op} proof={proof}/>
       <p>{t('Débito 5130 · crédito 1020','Debit 5130 · credit 1020')}</p>
       <Button disabled={busy} onClick={()=>void (async()=>{
         if (!reads) return
@@ -164,7 +184,7 @@ function GasEvidence({source,hash}:{source:GasSource;hash:string}) {
 /** Posted rows retain access to the verification that supported their allocation. */
 export function ReceiptEvidence({ item }: { item: ReconItem }) {
   const {data} = useStore()
-  const op = data.treasuryOps.find(o=>o.id===item.refs.opId)
+  const op = data.treasuryOps.find(o=>o.id===item.refs.opId || (!!item.refs.txHash && (o.burnFee?.txHash===item.refs.txHash || o.txHash===item.refs.txHash)))
   const request = data.requests.find(r=>r.id===item.refs.requestId)
   const receipts = request ? [request] : data.requests.filter(r=>!!item.refs.accountId && r.accountId===item.refs.accountId && r.depositEvidence)
   const spend = op?.receiptEvidence, gateway = spend?.gatewayProof

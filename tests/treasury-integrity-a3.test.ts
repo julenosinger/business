@@ -312,3 +312,24 @@ test('matched finalized mint and source burn post only the institutional Gateway
       .ledger.fees,
   ).toHaveLength(0)
 })
+
+test('finalized Circle components match the mint, exact burn, source and destination', async () => {
+  const { circleFeeComponents } = await import('../src/lib/gateway-fee-details')
+  const op = spend(1),
+    spec = hash(2)
+  const proof = { chainId: 5042, transferSpecHash: spec, feeMinor: '18459' } as NonNullable<TreasuryOp['burnFee']>
+  const line = { domain: 26, transferSpecHash: spec, baseFee: '0.0035', transferFee: '0' }
+  const fees = { token: 'USDC', total: '0.018459', forwardingFee: '0.014959', perIntent: [line] }
+  const body = { destinationDomain: 26, status: 'finalized', transactionHash: op.txHash, fees }
+  expect(circleFeeComponents(op, proof, body)).toEqual({ base: 3500n, transfer: 0n, forwarding: 14959n, total: 18459n })
+  for (const wrong of [
+    { status: 'pending' },
+    { transactionHash: hash(7) },
+    { destinationDomain: 2 },
+    { fees: { ...fees, total: '0.02' } },
+    { fees: { ...fees, perIntent: [{ ...line, transferSpecHash: hash(99) }] } },
+    { fees: { ...fees, forwardingFee: '0.014958' } },
+  ]) {
+    expect(circleFeeComponents(op, proof, { ...body, ...wrong })).toBeUndefined()
+  }
+})
