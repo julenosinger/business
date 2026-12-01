@@ -89,3 +89,28 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
       <Button disabled={!eligible || busy} onClick={() => void run()}>{busy ? t('Verificando…','Checking…') : onchain ? title : t('Autorizar recuperação', 'Authorize recovery')}</Button>
     </div></Modal></>
 }
+
+/** Posted rows retain access to the verification that supported their allocation. */
+export function ReceiptEvidence({ item }: { item: ReconItem }) {
+  const {data} = useStore()
+  const op = data.treasuryOps.find(o=>o.id===item.refs.opId)
+  const request = data.requests.find(r=>r.id===item.refs.requestId)
+  const receipts = request ? [request] : data.requests.filter(r=>!!item.refs.accountId && r.accountId===item.refs.accountId && r.depositEvidence)
+  const spend = op?.receiptEvidence, gateway = spend?.gatewayProof
+  if ((!gateway || !spend) && !receipts.some(r=>r.depositEvidence)) return null
+  return <details className="max-w-full break-all px-2 text-xs text-muted">
+    <summary className="cursor-pointer text-accent">{t('Visualizar evidências','View evidence')}</summary>
+    {gateway && spend && <div className="mt-2 space-y-1">
+      <p>{op?.kind === 'spend' ? 'GatewayMinter · AttestationUsed' : 'GatewayWallet · Deposited'} · {gateway.contract}</p>
+      <p>{t('Depositante','Depositor')} · {gateway.depositor}</p>
+      <p>{t('Destino','Destination')} · {spend.to} · {spend.amountMinor} µUSDC</p>
+      <p>{t('Rede / bloco / log','Network / block / log')} · {spend.chainId} / {spend.blockNumber} / {gateway.logIndex}</p>
+      <p>{spend.txHash}</p></div>}
+    {receipts.map(r=>r.depositEvidence && <div key={r.id} className="mt-2 space-y-1">
+      <p>GatewayWallet · Deposited · {r.depositEvidence.contract}</p>
+      <p>{t('Depositante','Depositor')} · {r.depositEvidence.depositor}</p>
+      <p>{t('Crédito / comercial','Credit / commercial')} · {(/^\d+$/.test(r.depositEvidence.receivedMinor) ? formatDecimal(BigInt(r.depositEvidence.receivedMinor),'USDC') : '—')} USDC / {r.fiatAmount} {data.accounts.find(a=>a.id===r.accountId)?.currency}</p>
+      <p>{t('Rede / bloco / log','Network / block / log')} · {r.depositEvidence.chainId} / {r.depositEvidence.blockNumber} / {r.depositEvidence.logIndex}</p>
+      <p>{r.depositEvidence.txHash}</p></div>)}
+  </details>
+}

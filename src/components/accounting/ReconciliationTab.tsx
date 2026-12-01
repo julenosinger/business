@@ -1,4 +1,4 @@
-import { ReconciliationAction } from './ReconciliationAction'
+import { ReceiptEvidence, ReconciliationAction } from './ReconciliationAction'
 import { useMemo, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { AlertTriangle, CheckCircle2, Clock, ExternalLink, Eye, FileSearch, Plus, Scale, Search, ShieldAlert, Zap } from 'lucide-react'
@@ -339,6 +339,7 @@ export function ReconciliationTab() {
                   {i.refs.journalId ? (
                     <Button variant="ghost" onClick={() => setOpenEntry(i.refs.journalId as string)}><Eye size={15} /> {t('Lançamento', 'Entry')}</Button>
                   ) : null}
+                  <ReceiptEvidence item={i} />
                   <ReconciliationAction item={i} review={() => setReview(i)} />
                 </div>
               </li>

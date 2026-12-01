@@ -13,6 +13,14 @@ from urllib.request import Request, urlopen
 
 from playwright.async_api import async_playwright
 
+class AppHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if not Path(urlsplit(self.path).path).suffix:
+            self.path = '/index.html'
+        return super().do_GET()
+    def log_message(self, *args):
+        pass
+
 async def validate(origin, backup_path):
     data = json.loads(Path(backup_path).read_text())['data']
     methods = set()
@@ -22,7 +30,13 @@ async def validate(origin, backup_path):
         async def relay(route):
             req = route.request
             if req.url.startswith(origin + '/') and req.method == 'GET':
-                return await route.continue_()
+                if urlsplit(origin).hostname == '127.0.0.1':
+                    return await route.continue_()
+                def asset():
+                    with urlopen(Request(req.url, headers={'User-Agent':'Mozilla/5.0','Accept':'*/*'}),timeout=20) as res:
+                        return res.status,res.headers.get('Content-Type','application/octet-stream'),res.read()
+                status,mime,body=await asyncio.to_thread(asset)
+                return await route.fulfill(status=status,content_type=mime,body=body)
             if urlsplit(req.url).hostname != 'rpc.mainnet.arc.io' or req.method != 'POST':
                 return await route.abort()
             body = req.post_data_json
@@ -50,7 +64,7 @@ async def validate(origin, backup_path):
             await page.wait_for_function("""() => {
                 const d=JSON.parse(localStorage.getItem('gbos:v1'));
                 return d.requests[0]?.depositEvidence?.receivedMinor === '400274' && d.treasuryOps[0]?.receiptEvidence?.gatewayProof?.kind === 'spend';
-            }""",timeout=95000)
+            }""",timeout=150000)
         except Exception:
             print('Observed methods',sorted(methods),await page.evaluate("""() => {
                 const d=JSON.parse(localStorage.getItem('gbos:v1'));
@@ -75,7 +89,7 @@ if __name__ == '__main__':
     if len(sys.argv)>2:
         asyncio.run(validate(sys.argv[2].rstrip('/'),sys.argv[1]))
     else:
-        with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=Path('dist'))) as server:
+        with ThreadingHTTPServer(('127.0.0.1',0),partial(AppHandler,directory=Path('dist'))) as server:
             Thread(target=server.serve_forever,daemon=True).start()
             asyncio.run(validate('http://127.0.0.1:'+str(server.server_port),sys.argv[1]))
             server.shutdown()
