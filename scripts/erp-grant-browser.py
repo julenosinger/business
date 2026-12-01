@@ -51,6 +51,7 @@ with sync_playwright() as driver:
         context.route("**/*",serve_assets)
         page=context.new_page()
         page.set_default_timeout(9000)
+        page.set_default_navigation_timeout(120000)
         errors=[]
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("dialog",lambda dialog:dialog.accept())

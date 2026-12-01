@@ -20,4 +20,6 @@ Bun uses SQLite transactions on one persistent volume for server-owned effects. 
 
 Pages serves the frontend. The same-origin proxy accepts a dedicated `GBOS_A33_PREVIEW_ORIGIN` for the grant branch and `GBOS_BACKEND_ORIGIN` for the primary deployment. An unavailable origin returns a JSON error. Never direct a demonstration at a production financial database. A custom domain can be attached before or after provisioning the Bun service. It does not provide a filesystem or an application process.
 
+The secondary Vercel frontend reserves the /api namespace. Without an API deployment there, these URLs remain unavailable. Cloudflare Pages is the documented demonstration origin.
+
 A future design may put one financial writer per company inside a SQLite-backed Durable Object, publish read projections to D1 and use Queues or Cron for retries. It requires migration, backup and replay testing against the existing design before any change to financial ownership.
