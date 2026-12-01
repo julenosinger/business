@@ -1,3 +1,4 @@
+import { differencePlan } from './operational-recovery'
 import { businessDate } from '../business-date'
 import { depositDifference, receiptJournalMatches, referencesHash } from './direct-receipt'
 import { openingCandidates } from './opening-stock'
@@ -61,7 +62,7 @@ export interface ReconItem {
   date?: string
   amount?: number
   currency?: CurrencyCode
-  refs: { entryId?: string; accountId?: string; saleId?: string; purchaseId?: string; opId?: string; journalId?: string; eventKey?: string; txHash?: string; explorerUrl?: string }
+  refs: { receiptId?: string; shipmentId?: string; moveId?: string; requestId?: string; entryId?: string; accountId?: string; saleId?: string; purchaseId?: string; opId?: string; journalId?: string; eventKey?: string; txHash?: string; explorerUrl?: string }
   reviewed?: ReviewRecord
   resolved?: ReviewRecord
 }
@@ -83,7 +84,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   const items: ReconItem[] = []
   const add = (it: Omit<ReconItem, 'resolved'>): void => {
     const review = latestReview(ledger, it.key)
-    const material = it.state === 'mismatch' || it.state === 'pending' || it.group === 'integrity' || it.reason === 'unallocated_receipt' || it.reason === 'settlement_missing'
+    const material = it.state === 'mismatch' || it.state === 'pending' || it.group === 'integrity' || it.group === 'treasury' || it.reason === 'no_evidence' || it.reason === 'unallocated_receipt' || it.reason === 'settlement_missing'
     const decision = review?.decision === 'dismissed' ? (material ? { reviewed: review } : { resolved: review }) : {}
     items.push({ ...it, ...decision })
   }
@@ -177,11 +178,13 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     else if (ev.status !== 'posted') add({ ...base, currency: ev.currency, state: 'review', reason: 'event_rejected', refs: base.refs })
     else {
       const records = ledger.events.filter((e) => e.type === 'purchase.recorded' && e.source.recordId === p.id && e.environment === p.environment)
+      const activeRecords = records.filter(e => !records.some(other => other.payload.correctsEntryId === e.journalEntryId &&
+        e.journalEntryId && isReversed(ledger, e.journalEntryId) && activeJournal(ledger, other)))
       const receipts = data.receipts.filter((r) => r.purchaseId === p.id && r.stockMode === 'posted')
       const expected = receipts.length ? receipts.reduce((n, r) => n + (r.acquisitionValue ?? NaN), 0) : p.total
       const account = data.accounts.find((a) => a.sourceId === p.id && a.source === 'purchase')
       let value = 0n
-      const valid = records.length > 0 && records.every((r) => {
+      const valid = activeRecords.length > 0 && activeRecords.every((r) => {
         const entry = activeJournal(ledger, r)
         if (!entry || entry.currency !== ev.currency || (account?.currency && account.currency !== entry.currency)) return false
         const inventory = journalNet(ledger, entry, 'inventory')
@@ -212,7 +215,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     const enabled = a.source === 'payroll' ? flags.payroll : flags.payables
     if (!enabled) continue
     const outstanding = accountOutstanding(a)
-    const base = { key: `account:${a.id}`, group: 'obligations' as const, label: a.description, date: a.paidAt ?? a.dueDate, amount: outstanding, refs: { accountId: a.id } }
+    const linkedOps = data.treasuryOps.filter(o => o.accountId === a.id && o.txHash)
+    const linkedOp = linkedOps.length === 1 ? linkedOps[0] : undefined
+    const base = { key: `account:${a.id}`, group: 'obligations' as const, label: a.description, date: a.paidAt ?? a.dueDate, amount: outstanding, refs: { accountId: a.id, opId: linkedOp?.id, txHash: linkedOp?.txHash } }
     const unproven = data.requests.some((r) => r.accountId === a.id && r.paymentRail === 'gateway_direct' && r.status === 'paid' &&
       (!r.depositEvidence || !r.txHash || !referencesHash(r.depositEvidence.txHash, r.txHash)))
     if (unproven) {
@@ -251,10 +256,10 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       else if (settle.status === 'posted') {
         const entry = activeJournal(ledger, settle)
         const value = fromNumber(a.amount, currency)
-        const review = latestReview(ledger, `${EVENT_ITEM_PREFIX}${settle.idempotencyKey}`)
+        const proved = linkedOps.some(o => o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(a.treasuryTx,o.txHash!)) || data.requests.some(r => r.accountId === a.id && r.depositEvidence && receiptJournalMatches(data,r))
         const valid = entry && entry.currency === currency && entry.links.accountId === a.id && value !== null &&
           journalNet(ledger, entry, a.treasuryTx ? 'usdc_gateway' : 'cash') === (a.kind === 'receivable' ? value : -value) &&
-          (!a.treasuryTx || (review?.decision === 'confirmed' && review.note.length >= 3))
+          (!a.treasuryTx || proved)
         add({ ...base, currency, refs: { ...base.refs, journalId: settle.journalEntryId, ...evidence },
           state: valid ? 'matched' : 'review', reason: valid ? 'ok' : 'economic_mismatch' })
       }
@@ -275,10 +280,10 @@ export function buildReconciliation(data: AppData): ReconItem[] {
         const amount = fromNumber(s.amount, currency)
         const rail = s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')
         const expected = amount === null ? null : a.kind === 'receivable' ? amount : -amount
-        const reviewed = latestReview(ledger, `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`)
+        const proved = linkedOps.some(o => o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && referencesHash(s.treasuryTx,o.txHash!))
         if (!entry || entry.currency !== currency || entry.links.accountId !== a.id || ev.amountMinor !== amount?.toString() ||
             journalNet(ledger, entry, rail) !== expected ||
-            (s.treasuryTx && !s.verified && !data.requests.some((r) => r.accountId === a.id && r.depositEvidence && referencesHash(s.treasuryTx, r.depositEvidence.txHash) && receiptJournalMatches(data, r)) && !(reviewed?.decision === 'confirmed' && reviewed.note.length >= 3))) invalid = true
+            (s.treasuryTx && !proved && !data.requests.some((r) => r.accountId === a.id && r.depositEvidence && referencesHash(s.treasuryTx, r.depositEvidence.txHash) && receiptJournalMatches(data, r)))) invalid = true
       }
     }
     if (invalid) add({ ...base, currency, state: 'mismatch', reason: 'economic_mismatch' })
@@ -292,6 +297,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   for (const op of data.treasuryOps) {
     const refs = { opId: op.id, ...(op.txHash ? { txHash: op.txHash } : {}), ...(op.explorerUrl ? { explorerUrl: op.explorerUrl } : {}) }
     const base = { key: `treasury:${op.id}`, group: 'treasury' as const, label: op.note || op.kind, date: op.date, amount: Number(op.amount) || 0, currency: 'USDC' as const, refs }
+    if (op.accountId && op.txHash && (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused')) {
+      add({ ...base, state: 'review', reason: 'no_evidence' })
+    }
     if (op.accountId) continue // acompanhado pela baixa da conta (item de obrigações)
     if (op.kind !== 'deposit') {
       add({ ...base, state: 'review', reason: 'needs_classification' })
@@ -311,10 +319,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     else if (ev.status === 'posted') {
       const entry = activeJournal(ledger, ev)
       const amount = fromNumber(Number(op.amount), 'USDC')
-      const review = latestReview(ledger, `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`)
       const valid = entry && amount !== null && amount > 0n && entry.currency === 'USDC' && ev.payload.txHash === op.txHash &&
         journalNet(ledger, entry, 'usdc_gateway') === amount && journalNet(ledger, entry, 'usdc_wallet') === -amount &&
-        (op.status === 'confirmed' || (review?.decision === 'confirmed' && review.note.length >= 3))
+        (op.status === 'confirmed' && !!op.receiptEvidence?.gatewayProof && op.reviewReason !== 'evidence_reused')
       add({ ...base, refs: { ...refs, journalId: ev.journalEntryId }, state: valid ? 'matched' : 'review', reason: valid ? 'ok' : 'economic_mismatch' })
     }
     else add({ ...base, state: 'review', reason: 'event_rejected' })
@@ -330,28 +337,28 @@ export function buildReconciliation(data: AppData): ReconItem[] {
 
   for (const m of openingCandidates(data)) {
     add({ key: 'opening:' + m.id, label: data.products.find((p) => p.id === m.productId)?.name ?? m.id,
-      date: m.date, group: 'integrity', state: 'review', reason: 'opening_missing', refs: {} })
+      date: m.date, group: 'integrity', state: 'review', reason: 'opening_missing', refs: { moveId: m.id } })
   }
   for (const s of data.shipments) {
     if (s.direction !== 'inbound' || s.returnId || !s.receiptId || s.orderRef?.kind !== 'purchase') continue
     const complete = receiptCompletesShipment(data, s)
     if (s.status === 'ready' || (s.status === 'delivered' && !complete)) add({ key: 'shipment:' + s.id, label: s.id + ' · ' + s.receiptId,
-      state: complete || s.status === 'delivered' ? 'mismatch' : 'pending', reason: 'shipment_incomplete', group: 'purchases', refs: { purchaseId: s.orderRef.id } })
+      state: complete || s.status === 'delivered' ? 'mismatch' : 'pending', reason: 'shipment_incomplete', group: 'purchases', refs: { shipmentId: s.id, receiptId: s.receiptId, purchaseId: s.orderRef.id } })
   }
   for (const r of data.receipts) {
     const dates = new Set(data.moves.filter((m) => m.environment === r.environment && m.note === r.id + ' · ' + r.shipmentId).map((m) => m.date))
     const date = r.accountingDate ?? (dates.size === 1 ? [...dates][0] : undefined)
-    const e = ledger.events.find((ev) => ev.payload.receiptId === r.id && ev.environment === r.environment)
+    const e = ledger.events.find((ev) => ev.type === 'purchase.recorded' && ev.payload.receiptId === r.id && ev.environment === r.environment && activeJournal(ledger, ev))
     if (date && e && date !== e.accountingDate) add({ key: 'receipt-date:' + r.id, group: 'purchases', state: 'mismatch',
-      reason: 'receipt_date_mismatch', date, label: r.id + ' · ' + e.accountingDate, refs: { journalId: e.journalEntryId, purchaseId: r.purchaseId } })
+      reason: 'receipt_date_mismatch', date, label: r.id + ' · ' + e.accountingDate, refs: { receiptId: r.id, journalId: e.journalEntryId, purchaseId: r.purchaseId } })
   }
   for (const r of data.requests) {
     if (r.paymentRail !== 'gateway_direct' || r.status !== 'paid') continue
-    const base = { group: 'treasury' as const, label: r.description, currency: 'USDC' as const, refs: { accountId: r.accountId, txHash: r.txHash } }
+    const base = { group: 'treasury' as const, label: r.description, currency: 'USDC' as const, refs: { requestId: r.id, accountId: r.accountId, txHash: r.txHash } }
     if (!r.depositEvidence || !receiptJournalMatches(data, r)) add({ ...base, key: 'credit:' + r.id,
       state: r.depositEvidence ? 'review' : 'pending', reason: r.depositEvidence ? 'settlement_missing' : 'no_evidence' })
     const delta = depositDifference(data, r)
-    if (r.depositEvidence && delta !== 0n) add({ ...base, key: 'difference:' + r.id, state: 'review',
+    if (r.depositEvidence && delta !== 0n && !differencePlan(data, r.id)?.resolved) add({ ...base, key: 'difference:' + r.id, state: 'review',
       amount: delta !== undefined ? Number(delta) / 1e6 : undefined, reason: 'unallocated_receipt' })
   }
 

@@ -1,3 +1,4 @@
+import { ReceiptEvidence, ReconciliationAction } from './ReconciliationAction'
 import { useMemo, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { AlertTriangle, CheckCircle2, Clock, ExternalLink, Eye, FileSearch, Plus, Scale, Search, ShieldAlert, Zap } from 'lucide-react'
@@ -26,10 +27,10 @@ type AdapterKey = keyof LedgerFlags['adapters']
 const ADAPTERS: { key: AdapterKey; title: () => string; text: () => string }[] = [
   { key: 'cashBook', title: () => t('Livro-Caixa (manuais)', 'Cash Book (manual)'), text: () => t('Novos lançamentos manuais, com estorno ao editar ou remover.', 'New manual entries, reversed when edited or removed.') },
   { key: 'sales', title: () => t('Vendas e PDV', 'Sales and POS'), text: () => t('Receita e custo das mercadorias; cancelamento estorna. Venda a prazo: ligue também Contas a pagar e receber.', 'Revenue and cost of goods; cancellation reverses. For credit sales also turn on Payables and receivables.') },
-  { key: 'payables', title: () => t('Contas a pagar e receber (inclui frete)', 'Payables and receivables (incl. freight)'), text: () => t('Criação, edição e remoção da obrigação e a baixa. Pagamento via USDC fica pendente até você confirmar.', 'Obligation creation, edit, removal and settlement. USDC payments stay pending until you confirm.') },
+  { key: 'payables', title: () => t('Contas a pagar e receber (inclui frete)', 'Payables and receivables (incl. freight)'), text: () => t('Criação, edição e remoção da obrigação e a baixa. A baixa em USDC depende da verificação da rede.', 'Obligation creation, edit, removal and settlement. USDC settlement requires network verification.') },
   { key: 'purchases', title: () => t('Compras', 'Purchases'), text: () => t('Estoque e fornecedor; só lança quando o estoque efetivamente entra.', 'Inventory and supplier; posts only when stock actually enters.') },
   { key: 'payroll', title: () => t('Folha de pagamento', 'Payroll'), text: () => t('Apropriação do salário e pagamento.', 'Salary accrual and payment.') },
-  { key: 'treasury', title: () => t('Tesouraria (depósitos)', 'Treasury (deposits)'), text: () => t('Depósitos no Gateway nascem pendentes até a sua confirmação com evidência.', 'Gateway deposits start pending until you confirm them with evidence.') },
+  { key: 'treasury', title: () => t('Tesouraria (depósitos)', 'Treasury (deposits)'), text: () => t('Depósitos são lançados após a verificação do crédito na Gateway.', 'Deposits post after the Gateway credit is verified.') },
 ]
 
 const STATE_TONE: Record<ReconState, 'ok' | 'warn' | 'bad' | 'neutral'> = { matched: 'ok', pending: 'warn', mismatch: 'bad', review: 'neutral' }
@@ -139,12 +140,12 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
             </p>
           ) : null}
           <div className="mt-3 grid gap-3">
-            <Field label={t('Hash da transação (evidência)', 'Transaction hash (evidence)')}>
+            {(pending || item.group === 'treasury') && <><Field label={t('Hash da transação (evidência)', 'Transaction hash (evidence)')}>
               <input className={inputCls} value={hash} onChange={(e) => setHash(e.target.value)} placeholder="0x…" />
             </Field>
             <Field label={t('Link do explorer (https)', 'Explorer link (https)')}>
               <input className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
-            </Field>
+            </Field></>}
             <Field label={t('Nota da revisão', 'Review note')}>
               <textarea className={clsx(inputCls, 'min-h-20 py-2')} value={note} onChange={(e) => setNote(e.target.value)} />
             </Field>
@@ -325,7 +326,7 @@ export function ReconciliationTab() {
                   <div className="mt-1 truncate text-sm font-medium">{i.label}</div>
                   <p className="text-xs text-muted text-pretty">{reasonText(i.reason)}</p>
                   <div className="num mt-0.5 text-xs text-subtle">
-                    {i.date ? fmtDate(i.date) : ''} {i.amount !== undefined ? `· ${formatCurrency(i.amount, i.currency ?? data.settings.currency)}` : ''} {i.refs.txHash ? `· ${i.refs.txHash.slice(0, 10)}…` : ''}
+                    {i.date ? fmtDate(i.date) : ''} {i.amount !== undefined ? `· ${(i.reason === 'unallocated_receipt' ? i.amount.toLocaleString(getLang(), {minimumFractionDigits:6,maximumFractionDigits:6}) + ' USDC' : formatCurrency(i.amount, i.currency ?? data.settings.currency))}` : ''} {i.refs.txHash ? `· ${i.refs.txHash.slice(0, 10)}…` : ''}
                   </div>
                   {i.resolved || i.reviewed ? <p className="mt-0.5 text-xs text-subtle">{(i.reviewed ?? i.resolved)?.actor.id}: {(i.reviewed ?? i.resolved)?.note}</p> : null}
                 </div>
@@ -338,8 +339,8 @@ export function ReconciliationTab() {
                   {i.refs.journalId ? (
                     <Button variant="ghost" onClick={() => setOpenEntry(i.refs.journalId as string)}><Eye size={15} /> {t('Lançamento', 'Entry')}</Button>
                   ) : null}
-                  {i.state === 'pending' && i.refs.eventKey ? <Button onClick={() => setReview(i)}>{t('Confirmar…', 'Confirm…')}</Button> : null}
-                  {i.state !== 'matched' && !(i.state === 'pending' && i.refs.eventKey) && !i.resolved && i.group !== 'fees' ? <Button variant="ghost" onClick={() => setReview(i)}>{t('Revisar', 'Review')}</Button> : null}
+                  <ReceiptEvidence item={i} />
+                  <ReconciliationAction item={i} review={() => setReview(i)} />
                 </div>
               </li>
             ))}

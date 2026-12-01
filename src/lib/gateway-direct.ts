@@ -66,7 +66,7 @@ export function gatewayDirectReceiving(
 export type GatewayDirectRejection = 'wrong_rail' | 'wrong_chain' | 'invalid_gateway_wallet' | 'invalid_depositor'
 
 /** Razão de rejeição ao liquidar: integridade + estado + hash/replay. */
-export type GatewayDirectSettleReason = GatewayDirectRejection | 'not_found' | 'not_open' | 'invalid_tx' | 'duplicate_tx' | 'no_evidence' | 'ambiguous_charge'
+export type GatewayDirectSettleReason = GatewayDirectRejection | 'not_found' | 'not_open' | 'invalid_tx' | 'duplicate_tx' | 'no_evidence' | 'ambiguous_charge' | 'storage_unavailable'
 
 export type GatewayDirectSettleResult = { ok: true } | { ok: false; reason: GatewayDirectSettleReason }
 
@@ -96,6 +96,8 @@ export function verifyGatewayDirectRequest(
 /** Mensagem clara de rejeição (observabilidade do watcher), sem alterar o fluxo feliz. */
 export function gatewayDirectRejectionMessage(reason: GatewayDirectSettleReason): string {
   switch (reason) {
+    case 'storage_unavailable':
+      return t('Persistência indisponível. Tente novamente.', 'Storage unavailable. Retry.')
     case 'wrong_rail':
       return t('Cobrança sem via gateway_direct.', 'Charge without the gateway_direct rail.')
     case 'wrong_chain':

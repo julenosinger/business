@@ -15,7 +15,8 @@
 import { formatDecimal, parseMinor } from './accounting/money'
 import { convertForReporting } from './accounting/reviews'
 import { classifyVerification, type TreasuryOpStatus } from './accounting/settlement'
-import { verifyUsdcReceipt, type Verification } from './accounting/verify'
+import { gatewayOperationProof, readDepositReceipt } from './gateway-operation-proof'
+import { isHexHash, type Verification } from './accounting/verify'
 import { gatewayChainIdOf } from './network'
 import { getChain, getProtocolContractByName } from '../onchain-facts'
 import type { LedgerState } from './accounting/types'
@@ -56,17 +57,14 @@ export async function reconcileTreasuryOp(op: TreasuryOp): Promise<ReconcileOutc
   if (chainId === undefined) {
     return inconclusive({ state: 'ambiguous', chainId: 0, txHash: op.txHash, reason: 'unknown_chain' })
   }
-  if (op.kind === 'spend') {
-    const verification = await verifyUsdcReceipt({ chainId, txHash: op.txHash, expectedTo: op.recipient, expectedAmountMinor: amountMinor })
+  if (!isHexHash(op.txHash) || !op.wallet || (op.kind === 'spend' && !op.recipient))
+    return inconclusive({ state: 'ambiguous', chainId, txHash: op.txHash, reason: 'missing_identity' })
+  try {
+    const verification = gatewayOperationProof(op, chainId, await readDepositReceipt(chainId, op.txHash))
     return { status: classifyVerification(verification.state), verification }
+  } catch {
+    return { status:'pending', verification:{ state:'ambiguous', chainId, txHash:op.txHash, reason:'rpc_unavailable' } }
   }
-  // Depósito: prova que USDC saiu da carteira E foi para o contrato GatewayWallet (crédito no saldo unificado).
-  const gatewayWallet = gatewayWalletForChain(chainId)
-  if (!gatewayWallet) {
-    return inconclusive({ state: 'ambiguous', chainId, txHash: op.txHash, reason: 'gateway_wallet_unknown' })
-  }
-  const verification = await verifyUsdcReceipt({ chainId, txHash: op.txHash, expectedFrom: op.wallet, expectedTo: gatewayWallet, expectedAmountMinor: amountMinor })
-  return { status: classifyVerification(verification.state), verification }
 }
 
 export type AllocationResult = { ok: true; amount: number } | { ok: false; reason: 'fx_required' | 'invalid_amount' | 'unknown_currency' }

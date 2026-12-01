@@ -1,5 +1,5 @@
 import { OpeningRecovery } from './OpeningRecovery'
-import { receiptCompletesShipment } from '@/lib/logistics'
+import { deliveryReady } from '@/lib/accounting/operational-recovery'
 import { openingCandidates } from '@/lib/accounting/opening-stock'
 import { saleRepairPlans } from '@/lib/accounting/sale-repair'
 import { useMemo } from 'react'
@@ -38,14 +38,14 @@ const reasonText = (reason?: string): string => {
  * (que lançam automaticamente) não aparecem aqui.
  */
 export function RecoveryPanel() {
-  const { data, reconcileMissing, correctSaleRecognition, syncReceivedShipment } = useStore()
+  const { data, reconcileMissing, correctSaleRecognition, recoverOperationalItem } = useStore()
   const plan = useMemo(() => planReconciliation(data), [data])
   const ready = plan.filter((i) => i.status === 'ready')
   const review = plan.filter((i) => i.status === 'requires_review')
 
   const repairs = useMemo(() => saleRepairPlans(data), [data])
   const openings = openingCandidates(data)
-  const deliveries = data.shipments.filter((s) => s.status === 'ready' && receiptCompletesShipment(data, s))
+  const deliveries = data.shipments.filter((s) => deliveryReady(data, s))
   if (!openings.length && !deliveries.length && plan.length === 0 && !repairs.length) return null
 
   const apply = () => {
@@ -68,7 +68,11 @@ export function RecoveryPanel() {
       {openings.map((m) => <OpeningRecovery key={m.id} move={m} />)}
       {deliveries.map((s) => <div key={s.id} className="space-y-2 border-b border-line p-4 text-sm">
         <p>{s.id} · {s.receiptId} · {t('Conferência integral registrada', 'Full receipt recorded')}</p>
-        <Button small onClick={() => syncReceivedShipment(s.id)}>{t('Sincronizar entrega', 'Synchronize delivery')}</Button>
+        <Button small onClick={() => void (async () => {
+          const ok = await recoverOperationalItem({ kind: 'delivery', id: s.id })
+          if (ok) toast.success(t('Entrega sincronizada.', 'Delivery synchronized.'))
+          else toast.info(t('Confira o estado atual da remessa.', 'Check the current shipment status.'))
+        })()}>{t('Sincronizar entrega', 'Synchronize delivery')}</Button>
       </div>)}
       {repairs.map(({ entry, account, sale, closed }) => (
         <div className="space-y-2 border-b border-line p-4 text-sm" key={entry.id}>

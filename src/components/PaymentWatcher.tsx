@@ -20,9 +20,9 @@ const MAX_CHUNKS_PER_TICK = 5
  * em que ela foi criada, e baixa a conta quando encontra o valor exato. Roda enquanto o app está aberto.
  */
 export function PaymentWatcher() {
-  const { data, updateRequest, receiveRequest, receiveGatewayDirect } = useStore()
-  const actions = useRef({ updateRequest, receiveRequest, receiveGatewayDirect })
-  useEffect(() => { actions.current = { updateRequest, receiveRequest, receiveGatewayDirect } }, [updateRequest, receiveRequest, receiveGatewayDirect])
+  const { data, updateRequest, receiveRequest, recoverGatewayCredit } = useStore()
+  const actions = useRef({ updateRequest, receiveRequest, recoverGatewayCredit })
+  useEffect(() => { actions.current = { updateRequest, receiveRequest, recoverGatewayCredit } }, [updateRequest, receiveRequest, recoverGatewayCredit])
   const latest = useRef(data)
   const running = useRef(false)
 
@@ -53,9 +53,9 @@ export function PaymentWatcher() {
         const [chainId, receipt] = await Promise.all([client.getChainId(), client.getTransactionReceipt({ hash })])
         const block = await client.getBlock({ blockNumber: receipt.blockNumber })
         if (ctl.signal.aborted) return false
-        const result = actions.current.receiveGatewayDirect(r.id, hash, receipt.from, buildTxExplorerUrl(r.chainId, hash),
+        const result = await actions.current.recoverGatewayCredit(r.id, hash, buildTxExplorerUrl(r.chainId, hash),
           { chainId, finalizedThrough: head, receipt, block })
-        if (!result.ok && ['invalid_depositor', 'ambiguous_charge'].includes(result.reason)) throw new Error(result.reason)
+        if (!result.ok && ['invalid_depositor', 'ambiguous_charge', 'storage_unavailable'].includes(result.reason)) throw new Error(result.reason)
         if (!result.ok) console.warn(`[gateway-direct] ${r.id}: ${gatewayDirectRejectionMessage(result.reason)}`)
         return result.ok
       }

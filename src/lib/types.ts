@@ -277,7 +277,7 @@ export interface TreasuryOp {
   transferId?: string
   /** Estado de liquidação. Ausente (registros antigos) = legado/desconhecido (tratar como pendente). */
   status?: TreasuryOpStatus
-  receiptEvidence?: { chainId: number; txHash: string; to: string; amountMinor: string; blockNumber: string; accountId?: string }
+  receiptEvidence?: { gatewayProof?: import('./accounting/verify').Verification['gatewayProof']; chainId: number; txHash: string; to: string; amountMinor: string; blockNumber: string; accountId?: string }
   /** Estado contábil (separado do on-chain): settled / partially_settled / requires_review / unallocated. */
   accountingStatus?: AccountingStatus
   /** Valor (na moeda da conta) efetivamente alocado a esta obrigação. */

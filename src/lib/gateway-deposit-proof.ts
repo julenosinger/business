@@ -31,7 +31,7 @@ export interface DepositEvidence {
   receivedMinor: string
 }
 
-export function verifyDeposit(r: PaymentRequest, hash: string, read?: DepositReceipt): DepositEvidence | undefined {
+export function verifyDeposit(r: Pick<PaymentRequest, 'amount' | 'recipient' | 'chainId' | 'fromBlock' | 'paymentRail' | 'depositor' | 'createdAt'>, hash: string, read?: DepositReceipt): DepositEvidence | undefined {
   const cfg = gatewayConfigFor('mainnet')
   const eq = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
   if (!read || read.chainId !== cfg.chainId || r.chainId !== cfg.chainId || !eq(r.recipient, cfg.gatewayWallet) ||

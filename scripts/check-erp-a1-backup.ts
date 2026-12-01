@@ -10,7 +10,7 @@ const { parseBackup } = await import('../src/lib/backup')
 const { openingCandidates, recoverOpening } = await import('../src/lib/accounting/opening-stock')
 const { buildReconciliation } = await import('../src/lib/accounting/reconcile-center')
 const { receiptCompletesShipment, transitionShipment } = await import('../src/lib/logistics')
-const { trialBalance } = await import('../src/lib/accounting/engine')
+const { trialBalance, closePeriod } = await import('../src/lib/accounting/engine')
 const { stockValue } = await import('../src/lib/selectors')
 const { businessDate } = await import('../src/lib/business-date')
 
@@ -73,6 +73,8 @@ if (process.argv[3] === '--arc-rpc') {
     return { chainId, finalizedThrough: finalized.number, receipt, block }
   }
   assert(verifyGatewayDirectRequest(req, data.settings, 'mainnet').ok)
+  const { recoverOperation, receiptPeriodPlan, differencePlan } = await import('../src/lib/accounting/operational-recovery')
+  const { reconcileTreasuryOp } = await import('../src/lib/settlement-service')
   const read = await readArc()
   const proof = verifyDeposit(req, req.txHash!, read)
   assert(proof)
@@ -89,4 +91,44 @@ if (process.argv[3] === '--arc-rpc') {
   console.log(JSON.stringify({ source: process.argv[3], chainId: proof.chainId, txHash: proof.txHash, block: proof.blockNumber,
     blockHash: proof.blockHash, logIndex: proof.logIndex, creditedAt: proof.creditedAt, receivedMinor: proof.receivedMinor,
     commercialMinor: '400000', unallocatedMinor: '274', gatewayChangeMinor: '-599726', historicalJournalPreserved: true }))
+  const op = data.treasuryOps.find(o => o.kind === 'spend')!
+  const mint = await reconcileTreasuryOp(op)
+  assert.equal(mint.status, 'confirmed', JSON.stringify(mint.verification.reason))
+  assert.equal(mint.verification.gatewayProof?.kind, 'spend')
+  const shipped = recoverOperation(data, {kind:'delivery', id:shipment.id}, ctx)
+  assert.equal(shipped.shipments[0].status, 'delivered')
+  assert.equal(recoverOperation(shipped, {kind:'delivery', id:shipment.id}, ctx), shipped)
+  const datePlan = receiptPeriodPlan(credited, 'GR-0001')!
+  assert.equal(datePlan.date, '2026-11-30')
+  const action = {kind:'date' as const, id:'GR-0001', document:'Acceptance record in the isolated exercise'}
+  for (const month of ['2026-11','2026-12']) {
+    const locked = { ...credited, ledger:closePeriod(credited.ledger,month,'mainnet',ctx).ledger }
+    assert.equal(recoverOperation(locked,action,ctx),locked)
+  }
+  const corrected = recoverOperation(credited, action, ctx)
+  assert.equal(corrected.ledger.journal.length, credited.ledger.journal.length + 2)
+  assert.equal(corrected.ledger.journal[corrected.ledger.journal.length - 2]?.reversalOf, datePlan.entry.id)
+  assert.equal(corrected.ledger.journal[corrected.ledger.journal.length - 1]?.accountingDate, datePlan.date)
+  assert.deepEqual(corrected.ledger.journal[corrected.ledger.journal.length - 1]?.lines, datePlan.entry.lines)
+  assert.equal(recoverOperation(corrected, action, ctx), corrected)
+  assert(!buildReconciliation(corrected).some(i=>i.reason === 'receipt_date_mismatch'))
+  const totals = trialBalance(corrected.ledger,{currency:'USDC'})[0]
+  const amount = (code: string) => totals.rows.find(a=>a.code===code)?.balance ?? 0n
+  const available = {inventory:amount('1200'),gateway:amount('1020'),revenue:amount('4000'),cogs:amount('5000'),
+    receivable:amount('1100'), payable:amount('2000'), advance:amount('1300'), difference:amount('2300')}
+  assert.deepEqual(available,{inventory:10800000n,gateway:-599726n,revenue:400000n,cogs:200000n,receivable:0n,payable:0n,advance:0n,difference:274n})
+  assert(totals.balanced)
+  assert.equal(corrected.products[0].stock,108)
+  assert.deepEqual(corrected.receipts,data.receipts)
+  assert.equal(Math.round(corrected.entries.reduce((n,e)=>n+(e.type==='in'?e.amount:-e.amount),0)*1e6),-600000)
+  const classify = {kind:'difference' as const, id:req.id, document:'Hypothetical documented classification for testing only',credit:'revenue_other' as const}
+  assert.equal(recoverOperation(corrected,{...classify,document:''},ctx),corrected)
+  const classified = recoverOperation(corrected,classify,ctx)
+  assert(differencePlan(classified,req.id)?.resolved)
+  assert.equal(recoverOperation(classified,classify,ctx),classified)
+  assert.deepEqual(readFileSync(path),bytes)
+  console.log(JSON.stringify({spendBlock:String(mint.verification.blockNumber),spendLog:mint.verification.gatewayProof?.logIndex,
+    dateBefore:datePlan.entry.accountingDate,dateAfter:datePlan.date,quantity:108, commercialCashMinor:'-600000',ledger:available,
+    balanced:totals.balanced,repeatEffects:0}, (_k:string,v:unknown):unknown => typeof v==='bigint'?String(v):v))
+
 }
