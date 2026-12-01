@@ -19,6 +19,7 @@ export function ledgerError(code: PostErrorCode): string {
     invalid_review: t('Informe uma nota (mín. 3 caracteres) ou o hash da transação. Links de evidência devem usar https.', 'Enter a note (min. 3 characters) or the transaction hash. Evidence links must use https.'),
     not_pending: t('Este item não está mais pendente.', 'This item is no longer pending.'),
     invalid_fx: t('Taxa inválida: informe moedas diferentes, taxa decimal positiva, fonte e data.', 'Invalid rate: use different currencies, a positive decimal rate, a source and a date.'),
+    invalid_obligation_balance: t('Obrigação ou saldo contábil incompatível com a baixa.', 'Obligation or ledger balance is incompatible with the settlement.'),
     invalid_amount: t('Valor inválido.', 'Invalid amount.'),
     invalid_date: t('Data inválida.', 'Invalid date.'),
     invalid_rate: t('Taxa inválida.', 'Invalid rate.'),
@@ -39,6 +40,9 @@ export const explainLedger = (codes: PostErrorCode[]): string => [...new Set(cod
 
 export function reasonText(reason: ReconReason): string {
   const m: Record<ReconReason, string> = {
+    economic_mismatch: t('A classificação ou a evidência difere da origem.', 'Classification or evidence differs from the source.'),
+    corrected: t('Corrigido por estorno vinculado.', 'Corrected by linked reversal.'),
+    inventory_difference: t('Valor do estoque diverge do razão. Revisar origem, moeda e arredondamentos.', 'Inventory differs from the ledger. Review origin, currency and rounding.'),
     ok: t('Conferido com o razão.', 'Matches the ledger.'),
     legacy_unledgered: t('Registro anterior ao razão (moeda não registrada): sem lançamento contábil.', 'Record created before the ledger (currency not recorded): no journal entry.'),
     amount_mismatch: t('O valor difere do lançamento contábil.', 'The amount differs from the journal entry.'),
@@ -109,6 +113,7 @@ export const SUBTYPE_LABELS: Record<string, () => string> = {
   usdc_wallet: () => t('USDC em carteira', 'USDC in wallet'),
   usdc_gateway: () => t('USDC no Gateway', 'USDC in Gateway'),
   receivable: () => t('Contas a receber', 'Receivables'),
+  supplier_advance: () => t('Adiantamentos a fornecedores', 'Supplier advances'),
   inventory: () => t('Estoque', 'Inventory'),
   payable: () => t('Contas a pagar', 'Payables'),
   payroll_payable: () => t('Folha a pagar', 'Payroll payable'),

@@ -52,6 +52,12 @@ export function recordReview(ledger: LedgerState, input: ReviewInput, ctx: Ctx):
   let entryId: string | null = null
   if (input.itemKey.startsWith(EVENT_ITEM_PREFIX) && input.decision !== 'dismissed') {
     const key = input.itemKey.slice(EVENT_ITEM_PREFIX.length)
+    const event = ledger.events.find((e) => e.idempotencyKey === key)
+    if (input.decision === 'confirmed' && event?.status === 'pending' && typeof event.payload.txRef === 'string') {
+      const ref = event.payload.txRef.toLowerCase()
+      const matches = (explorerUrl && explorerUrl.toLowerCase() === ref) || (txHash && (ref === txHash.toLowerCase() || ref.endsWith('/' + txHash.toLowerCase())))
+      if (note.length < 3 || !matches) return { ok: false, ledger, errors: ['invalid_review'] }
+    }
     const settled = settlePendingEvent(ledger, key, input.decision === 'confirmed' ? 'confirmed' : 'failed', ctx)
     if (!settled.ok) return { ok: false, ledger: settled.ledger, errors: settled.errors }
     if (settled.duplicate) return { ok: false, ledger: settled.ledger, errors: ['not_pending'] as PostErrorCode[] }

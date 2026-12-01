@@ -1,3 +1,5 @@
+import { accountOutstanding, accountPaidAmount } from './account-balances'
+export { accountOutstanding, accountPaidAmount }
 import { CAT_SALES, type Account, type AppData, type Environment } from './types'
 import { addDays, daysUntil, iso, monthKey, monthLabel, round2, today } from './format'
 import { locale } from './i18n'
@@ -98,16 +100,6 @@ export interface Totals {
   payable: number
   overduePayable: number
   overdueReceivable: number
-}
-
-/** Valor já liquidado de uma conta (soma das liquidações parciais). */
-export function accountPaidAmount(a: Account): number {
-  return round2((a.settlements ?? []).reduce((s, x) => s + x.amount, 0))
-}
-
-/** Saldo em aberto de uma conta (valor original menos o já liquidado). */
-export function accountOutstanding(a: Account): number {
-  return round2(a.amount - accountPaidAmount(a))
 }
 
 /**

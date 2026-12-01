@@ -21,6 +21,7 @@ export function defaultChart(): LedgerAccount[] {
     a('1020', 'asset', 'usdc_gateway', 'Saldo no Circle Gateway', 'Circle Gateway balance', '1'),
     a('1100', 'asset', 'receivable', 'Contas a receber', 'Accounts receivable', '1'),
     a('1200', 'asset', 'inventory', 'Estoque de mercadorias', 'Merchandise inventory', '1'),
+    a('1300', 'asset', 'supplier_advance', 'Adiantamentos a fornecedores', 'Supplier advances', '1'),
     a('2', 'liability', 'group', 'Passivo', 'Liabilities'),
     a('2000', 'liability', 'payable', 'Contas a pagar', 'Accounts payable', '2'),
     a('2100', 'liability', 'payroll_payable', 'Folha a pagar', 'Payroll payable', '2'),
