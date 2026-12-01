@@ -109,7 +109,8 @@ for (const [i, path] of paths.slice(0, 3).entries()) {
   )
 }
 
-if (paths.length === 5) {
+if (paths.length >= 5) {
+  const { circleFeeComponents } = await import('../src/lib/gateway-fee-details')
   const { bookBurnFee, gatewayBurnFee } = await import('../src/lib/accounting/gateway-burn-fee')
   const { closePeriod } = await import('../src/lib/accounting/engine')
   const ctx = {
@@ -120,7 +121,18 @@ if (paths.length === 5) {
   for (let n = 0; n < 2; n++) {
     const op = d.treasuryOps[n],
       reads = { mint: readProof(paths[n + 1]), burn: readProof(paths[n + 3]) }
-    assert.equal(gatewayBurnFee(op, reads)?.feeMinor, '18459')
+    const proof = gatewayBurnFee(op, reads)
+    assert(proof)
+    assert.equal(proof.feeMinor, '18459')
+    if (paths[5 + n]) {
+      const body: unknown = JSON.parse(readFileSync(paths[5 + n], 'utf8'))
+      assert.deepEqual(circleFeeComponents(op, proof, body), {
+        base: 3500n,
+        transfer: 0n,
+        forwarding: 14959n,
+        total: 18459n,
+      })
+    }
     assert.equal(gatewayBurnFee(op, { ...reads, burn: readProof(paths[4 - n]) }), undefined)
     const closed = closePeriod(d.ledger, '2026-12', 'mainnet', ctx)
     assert.equal(bookBurnFee({ ...d, ledger: closed.ledger }, op.id, reads, ctx).ledger.journal.length, 8)
