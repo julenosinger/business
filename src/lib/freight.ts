@@ -1,3 +1,4 @@
+import { businessDate } from '@/lib/business-date'
 // Custos de frete (fase 1C). Módulo puro.
 // O frete base continua em `Shipment.freightCost`. O custo total é frete + seguro + taxas adicionais.
 // O lançamento em contas a pagar é feito uma única vez por remessa e só na moeda do app (sem conversão inventada).
@@ -103,7 +104,7 @@ export interface FreightReport {
 /** Custos das remessas criadas no período (sem canceladas e sem custo zerado). */
 export function freightReport(shipments: readonly Shipment[], from: string): FreightReport {
   const rows = shipments
-    .filter((s) => s.status !== 'cancelled' && (!from || s.createdAt.slice(0, 10) >= from) && freightTotal(s) > 0)
+    .filter((s) => s.status !== 'cancelled' && (!from || businessDate(s.createdAt) >= from) && freightTotal(s) > 0)
     .map((shipment) => ({ shipment, total: freightTotal(shipment), variance: freightVariance(shipment) }))
     .sort((a, b) => b.shipment.createdAt.localeCompare(a.shipment.createdAt))
   const map = new Map<string, CarrierCost>()

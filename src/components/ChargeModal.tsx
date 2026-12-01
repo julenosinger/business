@@ -1,3 +1,4 @@
+import { newPaymentTag } from '@/lib/payment-tag'
 import { useEffect, useRef, useState } from 'react'
 import { getPublicClient } from 'wagmi/actions'
 import { CheckCircle2, Copy, Loader2, MessageCircle, Share2 } from 'lucide-react'
@@ -123,7 +124,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
       const minor = getChargeAvailability(acc, data.paymentReservations, { organizationId: data.ledger.orgId, environment: network })
       return Amount.fromRaw(minor, USDC_DECIMALS).toString()
     }
-    return rate ? toUsdc(acc.amount, rate).toFixed(2) : ''
+    return rate ? String(toUsdc(acc.amount, rate)) : ''
   }
 
   // A chave de inicialização inclui o AMBIENTE: ao trocar de rede, o modal reinicializa o estado.
@@ -163,7 +164,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
   const onFiat = (v: string) => {
     setFiat(v)
     const n = parseNum(v)
-    if (rate && n > 0) setUsdcText(toUsdc(n, rate).toFixed(2))
+    if (rate && n > 0) setUsdcText(String(toUsdc(n, rate)))
   }
 
   let baseAmount: Amount | null = null
@@ -266,6 +267,8 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           depositor: receiving.depositor,
           fromBlock,
           paymentRail: 'gateway_direct',
+          quotedUsdcMinor: baseAmount.raw.toString(),
+          paymentTag: newPaymentTag(baseAmount.raw,exact.raw),
         })
         if (session !== sessionRef.current) return
         setCreatedId(id)

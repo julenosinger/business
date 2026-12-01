@@ -1,20 +1,11 @@
-/**
- * Sessão de autenticação do chat (fase UI 2.4.2) — servidor, em memória.
- *
- * O navegador NÃO recebe segredos: recebe um cookie HttpOnly com um ID de sessão opaco. O servidor
- * valida o ID a cada requisição e mantém o registro (criação/expiração) em memória — adequado ao
- * deploy de instância única; para múltiplas instâncias seria necessário um armazenamento compartilhado.
- *
- * Segurança:
- * - Cookie HttpOnly (JavaScript não lê), SameSite=Lax, Secure em produção, com expiração.
- * - Sessão criada somente após autenticação válida (login com segredo do dono).
- * - Revogação por logout e limpeza automática de sessões expiradas.
- */
+import { createHash, randomBytes } from 'node:crypto'
+import { LedgerDb } from './db'
 
 export interface SessionRecord {
   id: string
   /** Organização vinculada à sessão (derivada no servidor, nunca do cliente). */
   organizationId: string
+  userId: string
   /** Permissões concedidas na sessão (ex.: 'payments:write', 'chat:write'). */
   permissions: string[]
   createdAt: number
@@ -28,37 +19,40 @@ export const CSRF_HEADER = 'x-gbos-csrf'
 const DEFAULT_TTL_MS = 8 * 60 * 60 * 1000 // 8 horas
 
 export class SessionStore {
-  private sessions = new Map<string, SessionRecord>()
+  constructor(
+    private readonly ttlMs: number = DEFAULT_TTL_MS,
+    private readonly database: LedgerDb = new LedgerDb(':memory:'),
+    private readonly scope: string = 'standalone',
+  ) {}
 
-  constructor(private readonly ttlMs: number = DEFAULT_TTL_MS) {}
-
-  create(organizationId: string, permissions: string[]): SessionRecord {
-    const id = crypto.randomUUID()
-    const now = Date.now()
-    const rec: SessionRecord = { id, organizationId, permissions, createdAt: now, expiresAt: now + this.ttlMs }
-    this.sessions.set(id, rec)
-    this.cleanup()
+  create(organizationId = 'local', permissions = ['chat:write'], userId = 'owner'): SessionRecord {
+    const id = randomBytes(32).toString('base64url')
+    const createdAt = Date.now()
+    const rec = { id, organizationId, userId, permissions, createdAt, expiresAt: createdAt + this.ttlMs }
+    this.database.db.transaction(() => {
+      this.database.db.query('DELETE FROM web_sessions WHERE expires_at <= ?').run(createdAt)
+      this.database.db.query('INSERT INTO web_sessions(token_hash,scope,org_id,user_id,permissions,created_at,expires_at) VALUES (?,?,?,?,?,?,?)')
+        .run(this.hash(id), this.scope, organizationId, userId, JSON.stringify(permissions), createdAt, rec.expiresAt)
+    }).immediate()
     return rec
   }
 
   validate(id: string | undefined): SessionRecord | null {
-    if (!id) return null
-    const rec = this.sessions.get(id)
-    if (!rec) return null
-    if (rec.expiresAt <= Date.now()) {
-      this.sessions.delete(id)
-      return null
-    }
-    return rec
+    if (!id || id.length !== 43) return null
+    const row = this.database.db.query(`SELECT org_id, user_id, permissions, created_at, expires_at
+      FROM web_sessions WHERE scope=? AND token_hash=? AND expires_at>?`).get(this.scope, this.hash(id), Date.now()) as
+      { org_id: string; user_id: string; permissions: string; created_at: number; expires_at: number } | null
+    if (!row) return null
+    return { id, organizationId: row.org_id, userId: row.user_id, permissions: JSON.parse(row.permissions),
+      createdAt: row.created_at, expiresAt: row.expires_at }
   }
 
   revoke(id: string): void {
-    this.sessions.delete(id)
+    this.database.db.query('DELETE FROM web_sessions WHERE scope=? AND token_hash=?').run(this.scope, this.hash(id))
   }
 
-  private cleanup(): void {
-    const now = Date.now()
-    for (const [id, rec] of this.sessions) if (rec.expiresAt <= now) this.sessions.delete(id)
+  private hash(id: string) {
+    return createHash('sha256').update(id).digest('hex')
   }
 }
 

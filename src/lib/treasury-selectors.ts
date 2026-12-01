@@ -112,3 +112,16 @@ export function canClassifyEnvironment(account: Account | undefined, ops: Treasu
   }
   return { ok: true }
 }
+
+const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+export function ownDestination(op: TreasuryOp, depositor?: string | null) {
+  return op.kind === 'spend' && [op.wallet, op.receiptEvidence?.gatewayProof?.depositor, depositor].some(a => same(a ?? undefined, op.recipient))
+}
+
+export function movementKind(op: TreasuryOp, depositor?: string | null) {
+  if (op.kind === 'deposit') return 'deposit'
+  const own = ownDestination(op, depositor)
+  if (op.accountId) return own ? 'linked_withdrawal' : 'payment'
+  if (!own) return 'send'
+  return op.destChain && op.chain !== op.destChain ? 'cross_chain' : 'withdrawal'
+}

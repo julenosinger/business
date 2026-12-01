@@ -1,0 +1,114 @@
+import { CAT_PAYROLL } from '../types'
+import { journalNet } from './obligations'
+import { fromNumber, fxConvert, toDisplayNumber } from './money'
+import { findFxRate } from './reviews'
+import { sumAmounts } from '../costing'
+import type { AppData, CurrencyCode } from '../types'
+import type { NetworkId } from '../network'
+import {
+  inPeriod,
+  monthPeriod,
+  kpisForEnvironment,
+  monthlySeriesForEnvironment,
+  expensesByCategoryForEnvironment,
+  type Period,
+} from '../selectors'
+
+/** The commercial cash book already owns the principal. Add only proven ledger-only income or expense. */
+function treasuryResult(data: AppData, p: Period, network: NetworkId) {
+  const currency = data.settings.currency,
+    totals = new Map<string, bigint>()
+  const missingFx = new Map<CurrencyCode, bigint>()
+  let otherIncome = 0n
+  const fees = new Map(data.ledger.fees.filter((f) => f.evidenceKind && f.status === 'confirmed').map((f) => [f.id, f]))
+  const original = new Map(
+    data.ledger.events
+      .filter((e) => e.journalEntryId && e.orgId === data.ledger.orgId)
+      .map((e) => [e.journalEntryId, e]),
+  )
+  for (const entry of data.ledger.journal) {
+    const event = original.get(entry.reversalOf ?? entry.id)
+    if (
+      !event ||
+      entry.orgId !== data.ledger.orgId ||
+      entry.environment !== network ||
+      !inPeriod(entry.accountingDate, p)
+    )
+      continue
+    const fee = event.type === 'fee.confirmed' && fees.get(String(event.payload.feeRecord))
+    const income =
+      event.type === 'adjustment' &&
+      event.payload.debit === 'unallocated_receipt' &&
+      event.payload.credit === 'revenue_other' &&
+      event.idempotencyKey === `request:${event.payload.requestId}:classify:${event.payload.correctsEntryId}`
+    const salary = event.type === 'payroll.accrued'
+    if (!fee && !income && !salary) continue
+    let amount = journalNet(
+      data.ledger,
+      entry,
+      salary ? 'expense_payroll' : fee ? (fee.kind === 'gateway' ? 'expense_fees' : 'expense_network') : 'revenue_other',
+    )
+    if (!amount) continue
+    if (currency !== entry.currency) {
+      const rate = findFxRate(data.ledger, entry.currency, currency, entry.accountingDate),
+        converted = rate && fxConvert(amount, entry.currency, rate)
+      if (!converted || 'error' in converted) {
+        missingFx.set(entry.currency, (missingFx.get(entry.currency) ?? 0n) + amount)
+        continue
+      }
+      amount = converted.amountMinor
+    }
+    if (fee || salary) {
+      const category = salary ? CAT_PAYROLL : fee && fee.kind === 'gateway' ? 'Tarifas financeiras' : 'Taxas de transação'
+      totals.set(category, (totals.get(category) ?? 0n) + amount)
+    } else otherIncome -= amount
+  }
+  // The cash book remains the source for cash flow. Replace the payroll payment's
+  // expense contribution with the salary accrual in its accounting period.
+  const accrued = new Set(data.ledger.events.filter(e=>e.orgId===data.ledger.orgId && e.environment===network &&
+    e.type==='payroll.accrued' && e.journalEntryId).map(e=>e.payload.accountId))
+  const salaries = new Set(data.accounts.filter(a=>a.source==='payroll' && a.environment===network &&
+    (accrued.has(a.id) || data.treasuryOps.some(o=>o.accountId===a.id))).map(a=>a.id))
+  for (const e of data.entries) {
+    if(e.sourceKind!=='account' || !e.sourceId || !salaries.has(e.sourceId) || e.environment!==network ||
+      e.type!=='out' || e.category!==CAT_PAYROLL || !inPeriod(e.date,p)) continue
+    const used=fromNumber(e.amount,currency)
+    if(used!==null) totals.set(CAT_PAYROLL,(totals.get(CAT_PAYROLL) ?? 0n)-used)
+  }
+  const expense = toDisplayNumber(
+    [...totals.values()].reduce((a, b) => a + b, 0n),
+    currency,
+  )
+  return { totals, missingFx, income: toDisplayNumber(otherIncome, currency), expense }
+}
+
+export function treasuryReportKpis(data: AppData, network: NetworkId, p: Period) {
+  const operational = kpisForEnvironment(data, network, p),
+    extra = treasuryResult(data, p, network)
+  return {
+    ...operational,
+    opex: sumAmounts([operational.opex, extra.expense], data.settings.currency),
+    additionalIncome: extra.income,
+    profit: sumAmounts([operational.profit, extra.income, -extra.expense], data.settings.currency),
+    unconverted: [...extra.missingFx].filter(([, amount]) => amount !== 0n).map(([code, minor]) => ({code, amount: toDisplayNumber(minor, code)})),
+    unconvertedUsdc: extra.missingFx.get('USDC') ? toDisplayNumber(extra.missingFx.get('USDC')!, 'USDC') : undefined,
+  }
+}
+
+export function treasuryReportSeries(data: AppData, network: NetworkId, months = 6) {
+  return monthlySeriesForEnvironment(data, network, months).map((row, index) => {
+    const extra = treasuryResult(data, monthPeriod(index + 1 - months), network)
+    return { ...row, profit: sumAmounts([row.profit, extra.income, -extra.expense], data.settings.currency) }
+  })
+}
+
+export function treasuryReportExpenses(data: AppData, network: NetworkId, p: Period) {
+  const map = new Map(expensesByCategoryForEnvironment(data, network, p).map((row) => [row.category, row.total]))
+  for (const [category, amount] of treasuryResult(data, p, network).totals) {
+    map.set(
+      category,
+      sumAmounts([map.get(category) ?? 0, toDisplayNumber(amount, data.settings.currency)], data.settings.currency),
+    )
+  }
+  return [...map].map(([category, total]) => ({ category, total })).sort((a, b) => b.total - a.total)
+}

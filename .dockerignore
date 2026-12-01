@@ -11,3 +11,8 @@ tests
 scripts
 Dockerfile
 .dockerignore
+**/*.sqlite
+**/*.sqlite-*
+**/*.db
+**/*.db-*
+**/business-os-backup*.json

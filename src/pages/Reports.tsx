@@ -1,3 +1,5 @@
+import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
+import {treasuryReportKpis, treasuryReportSeries, treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
 import { BarChart3, Download, FileSpreadsheet, LineChart, PieChart, PiggyBank, Percent, Trophy, TrendingUp, Wallet, AlertTriangle } from 'lucide-react'
 import { AreaChart, Bar, C, Donut } from '@/components/charts'
@@ -9,7 +11,7 @@ import { PillTabs } from '@/components/ds/PillTabs'
 import { periodFor, rangeTabs } from '@/pages/Accounting'
 import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
-import { accountsForEnvironment, expensesByCategoryForEnvironment, kpisForEnvironment, monthlySeriesForEnvironment, productsForEnvironment, salesForEnvironment, topProductsForEnvironment } from '@/lib/selectors'
+import { accountsForEnvironment, productsForEnvironment, salesForEnvironment, topProductsForEnvironment } from '@/lib/selectors'
 import { fmtDate, downloadCsv, money, num } from '@/lib/format'
 import { cat, t } from '@/lib/i18n'
 
@@ -20,10 +22,10 @@ export function Reports() {
   const network = useNetwork()
   const [range, setRange] = useState<'month' | 'prev' | 'year'>('month')
   const period = periodFor(range)
-  const k = kpisForEnvironment(data, network, period)
-  const cats = expensesByCategoryForEnvironment(data, network, period)
+  const k = treasuryReportKpis(data, network, period)
+  const cats = treasuryReportExpenses(data, network, period)
   const top = topProductsForEnvironment(data, network, period, 8)
-  const series = monthlySeriesForEnvironment(data, network, 6)
+  const series = treasuryReportSeries(data, network, 6)
   const catTotal = cats.reduce((s, c) => s + c.total, 0)
   const margin = k.revenue > 0 ? (k.profit / k.revenue) * 100 : 0
   const topMax = Math.max(...top.map((p) => p.revenue), 1)
@@ -76,6 +78,8 @@ export function Reports() {
         actions={<PillTabs label={t('Período', 'Period')} value={range} onChange={setRange} items={rangeTabs()} />}
       />
 
+      <CashFlowDetails data={data} period={period} />
+      {k.unconverted.map(({code, amount}) => <p key={code} className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {amount} {code}</p>)}
       {k.cogsIncomplete ? (
         <div className="rounded-xl border border-warn/40 bg-warn/10 p-4 text-sm" role="status">
           <p className="flex items-center gap-2 text-warn">
@@ -97,7 +101,7 @@ export function Reports() {
           <PanelTitle
             icon={<LineChart size={18} />}
             title={t('Entradas vs. saídas (6 meses)', 'Inflows vs. outflows (6 months)')}
-            subtitle={t('Fluxo de caixa mês a mês', 'Month-by-month cash flow')}
+            subtitle={t('Fluxo comercial mês a mês', 'Monthly commercial cash flow')}
             action={
               <span className="flex shrink-0 items-center gap-3 text-xs text-muted">
                 <span className="flex items-center gap-1.5">

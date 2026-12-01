@@ -12,3 +12,10 @@ contracts/cache
 .vercel
 *.log
 .DS_Store
+
+# Private financial backups and database sidecars
+business-os-backup*.json
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

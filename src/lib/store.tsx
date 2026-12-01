@@ -1,3 +1,12 @@
+import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
+import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attributable } from './payroll-payment'
+import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
+import { bookArcGas, type GasSource } from './accounting/arc-fee'
+import { ownDestination } from './treasury-selectors'
+import { finishSpendLedger } from './accounting/verified-spend'
+import { treasuryEvent as verifiedTreasuryEvent } from './accounting/adapters'
+import { postEvent as postVerifiedEvent } from './accounting/engine'
+import { applyTagPolicy, recoverOperation, type RecoveryAction } from './accounting/operational-recovery'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import {
@@ -26,10 +35,11 @@ import {
   type TreasuryOp,
   type CurrencyCode,
 } from './types'
-import { addDays, round2, setCurrency, today } from './format'
+import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
+import { addDays, setCurrency, today } from './format'
 import { weightedAverageFromValue } from './costing'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
-import { accountOutstanding, accountPaidAmount } from './selectors'
+import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
 import * as logistics from './logistics'
 import * as fulfillment from './fulfillment'
 import * as receiving from './receiving'
@@ -39,6 +49,7 @@ import * as international from './international'
 import * as returns from './returns'
 import { buildDemoData } from './demo'
 import { emptyLedger, normalizeLedger, setAdapterFlag, closePeriod, reopenPeriod, setPeriodReview, isDateClosed, withAudit, type AdapterFlagName, type Ctx, type OpResult } from './accounting/engine'
+import { repairSale } from './accounting/sale-repair'
 import { autoPost } from './accounting/autopost'
 import * as chartOps from './accounting/chart-ops'
 import * as reviewOps from './accounting/reviews'
@@ -46,10 +57,10 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
-import { fromNumber, toDisplayNumber, EXPONENT, parseRate } from './accounting/money'
+import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
 import { addContactTransition, addEmployeeTransition, updateContactTransition, updateEmployeeTransition, type SaveCode } from './save-transitions'
-import { gatewayChainEnv, getNetwork, type NetworkId } from './network'
+import { gatewayChainEnv, gatewayChainIdOf, getNetwork, type NetworkId } from './network'
 import { categoryById, isUnsupportedCategory } from './financial-categories'
 import { gatewayConfigFor, treasuryRecipientFor, validateBeneficiary, resolveInstitutionalGatewayContext, settingsIdentityRepository } from './gateway-config'
 import {
@@ -70,8 +81,11 @@ import {
 import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement'
 import type { LedgerState, PostErrorCode } from './accounting/types'
 import { syncAdded, syncRemoved, syncUpdated, type SyncCtx } from './accounting/cashbook-sync'
+import { verifyDeposit, type DepositReceipt } from './gateway-deposit-proof'
+import { recoverOpening } from './accounting/opening-stock'
+import { finishReceiptLedger, referencesHash } from './accounting/direct-receipt'
 import { requiresGatewayVerification } from './gateway-charge'
-import { GATEWAY_DIRECT_IMMUTABLE_FIELDS, verifyGatewayDirectRequest, type GatewayDirectSettleResult } from './gateway-direct'
+import { gatewayDirectDepositor, GATEWAY_DIRECT_IMMUTABLE_FIELDS, verifyGatewayDirectRequest, type GatewayDirectSettleResult } from './gateway-direct'
 import { t } from './i18n'
 
 const STORAGE_KEY = 'gbos:v1'
@@ -87,6 +101,7 @@ export const emptySettings = (): Settings => ({
   owner: t('Empreendedor', 'Entrepreneur'),
   // Instalações novas começam em USDC. Quem já escolheu outra moeda mantém a sua (o que está salvo prevalece).
   currency: 'USDC',
+  accountingTimeZone: deviceTimeZone(),
   usdcRate: null,
   approvalLimit: null,
 })
@@ -273,20 +288,6 @@ export function migrateLedgerEnvironments(data: AppData): AppData {
   return changed ? { ...data, ledger: { ...data.ledger, events, journal } } : data
 }
 
-/** Saldo em aberto de uma conta em unidades menores (bigint); null se a moeda for desconhecida. */
-function accountOutstandingMinor(acc: Account): bigint | null {
-  const currency = acc.currency
-  if (!currency) return null
-  const amountMinor = fromNumber(acc.amount, currency)
-  if (amountMinor === null) return null
-  let paidMinor = 0n
-  for (const s of acc.settlements ?? []) {
-    const m = fromNumber(s.amount, currency)
-    if (m !== null) paidMinor += m
-  }
-  return amountMinor - paidMinor
-}
-
 function cancelReasonText(reason: string): string {
   switch (reason) {
     case 'not_manual':
@@ -332,6 +333,8 @@ function contactSaveMessage(code: SaveCode): string {
 /** Mapeia o código de rejeição de gravação para uma mensagem localizada (funcionários). */
 function employeeSaveMessage(code: SaveCode): string {
   switch (code) {
+    case 'invalid_salary':
+      return t('Revise o salário e as casas decimais da moeda.', 'Check the salary and currency precision.')
     case 'invalid_document':
       return t('Documento inválido: revise o CPF/CNPJ.', 'Invalid document: review the CPF/CNPJ.')
     case 'duplicate':
@@ -455,7 +458,7 @@ export type EntryResult = { ok: true } | { ok: false; reason: string }
 export type SandboxResult = { ok: true } | { ok: false; reason: 'wrong_environment' }
 
 /** Resultado explícito de gravação de cadastro (fase UI 2.1.1). */
-export type SaveResult = { ok: true; id: string } | { ok: false; code: 'invalid_document' | 'duplicate' | 'not_found' | 'wrong_environment'; message: string }
+export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode; message: string }
 
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
@@ -529,10 +532,10 @@ export type LogisticsResult<T> = { ok: true; value: T } | { ok: false; errors: l
 
 export interface Store {
   data: AppData
-  addProduct: (p: Omit<Product, 'id'>) => string
+  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string) => string
   updateProduct: (id: string, patch: Partial<Product>) => boolean
   removeProduct: (id: string) => void
-  moveStock: (productId: string, kind: 'in' | 'out' | 'adjust', qty: number, note: string) => void
+  moveStock: (productId: string, kind: 'in' | 'out' | 'adjust', qty: number, note: string, opening?: {unitCost:string; document:string}) => void
   addContact: (c: Omit<Contact, 'id'>) => SaveResult
   updateContact: (id: string, patch: Partial<Contact>) => SaveResult
   removeContact: (id: string) => void
@@ -557,6 +560,13 @@ export interface Store {
   /** Reconciliação histórica de compras: aplica os lançamentos propostos (dry-run), com aprovação humana. */
   reconcilePurchases: (ids: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   /** Reconciliação unificada (compras + vendas + liquidações): aplica apenas itens seguros selecionados. */
+  correctSaleRecognition: (entryId: string) => boolean
+  recoverOpeningStock: (id: string, cost: string, currency: CurrencyCode, document: string) => boolean
+  checkBurnFee: (id:string, reads?:FeeReceipts) => Promise<boolean>
+  bookVerifiedGas: (source:GasSource, read:DepositReceipt, document:string) => Promise<boolean>
+  recoverSalary: (action:PayrollAction) => Promise<boolean>
+  recoverOperationalItem: (action: RecoveryAction) => Promise<boolean>
+  syncReceivedShipment: (id: string) => boolean
   reconcileMissing: (keys: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   updateEntry: (id: string, patch: Partial<Entry>) => EntryResult
   removeEntry: (id: string) => EntryResult
@@ -587,10 +597,13 @@ export interface Store {
   updateRequest: (id: string, patch: Partial<PaymentRequest>) => void
   receiveRequest: (id: string, txHash: string, payer: string, explorerUrl: string) => void
   /** Baixa uma cobrança de depósito direto Circle Gateway (`gateway_direct`) ao encontrar a Transfer on-chain. */
-  receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string) => GatewayDirectSettleResult
+  recoverGatewayCredit: (id: string, hash: string, url: string, read: DepositReceipt) => Promise<GatewayDirectSettleResult>
+  receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string, read?: DepositReceipt) => GatewayDirectSettleResult
+  reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
+  submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
   addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
-  verifyAndSettle: (opId: string) => Promise<VerifyOutcome>
+  verifyAndSettle: (opId: string, recheck?: boolean) => Promise<VerifyOutcome>
   /** Reconcilia APENAS a contabilidade de uma operação já confirmada on-chain (sem re-verificar nem reenviar). */
   reconcileAccounting: (opId: string) => AccountingOutcome
   createShipment: (input: logistics.ShipmentInput) => LogisticsResult<{ id: string }>
@@ -647,12 +660,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(load)
   // Snapshot autoritativo sincronizado: toda mutação o atualiza sincronicamente (fase UI 2.1.3).
   const dataRef = useRef(data)
+  const saved = useRef<string | null>(null)
+  const persisted = useRef<AppData | null>(null)
 
   setCurrency(data.settings.currency)
+  setBusinessZone(data.settings.accountingTimeZone)
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+      if (data !== dataRef.current || data === persisted.current) return
+      const raw = localStorage.getItem(STORAGE_KEY)
+      if (persisted.current && raw !== saved.current) {
+        toast.error(t('Outra aba salvou alterações simultâneas. Exporte as alterações desta aba antes de recarregar.', 'Another tab saved concurrent edits. Export this tab’s changes before reloading.'))
+        return
+      }
+      const encoded = JSON.stringify(data)
+      localStorage.setItem(STORAGE_KEY, encoded)
+      saved.current = encoded
+      persisted.current = data
     } catch {
       toast.error(t('Não foi possível salvar os dados neste navegador. Exporte um backup agora.', 'Could not save data in this browser. Export a backup now.'))
     }
@@ -661,6 +686,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Pede ao navegador para não apagar os dados automaticamente quando faltar espaço.
   useEffect(() => {
     void navigator.storage?.persist?.()
+    const refresh = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY || !event.newValue || event.newValue === saved.current || dataRef.current !== persisted.current) return
+      const raw = localStorage.getItem(STORAGE_KEY)
+      if (raw !== event.newValue) return
+      const authoritative = load()
+      saved.current = raw
+      persisted.current = dataRef.current = authoritative
+      setData(authoritative)
+    }
+    window.addEventListener('storage', refresh)
+    return () => window.removeEventListener('storage', refresh)
   }, [])
 
   const store = useMemo<Store>(() => {
@@ -681,6 +717,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const replace = (next: AppData): void => {
       dataRef.current = next
       setData(next)
+    }
+
+    // Acquire the snapshot after the RPC call. Commit a verified effect and its evidence in the same storage write.
+    const persistRecovery = async <T,>(org: string, update: (d: AppData) => { next: AppData; value: T }) => {
+      const commit = () => {
+        const raw = localStorage.getItem(STORAGE_KEY)
+        if (!raw || persisted.current !== dataRef.current) return undefined
+        const current = raw === saved.current ? dataRef.current : load()
+        if (current.ledger.orgId !== org) return undefined
+        const {next,value} = update(current)
+        if (next === current) return value
+        const encoded = JSON.stringify(next)
+        localStorage.setItem(STORAGE_KEY, encoded)
+        saved.current = encoded
+        persisted.current = next
+        replace(next)
+        return value
+      }
+      try { return navigator.locks ? await navigator.locks.request(STORAGE_KEY, commit) : commit() }
+      catch { return undefined }
     }
 
     /** Operações do razão (plano de contas, revisões, câmbio, taxas): valida e aplica sobre o snapshot sincronizado. */
@@ -725,22 +781,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, value: out.value }
     }
 
-    const settle = (d: AppData, id: string, amount: number, treasuryTx?: string, verified?: boolean): AppData => {
+    const settle = (d: AppData, id: string, amount: number, treasuryTx?: string, verified?: boolean, rail?: 'usdc_wallet' | 'usdc_gateway', date = today()): AppData => {
       const acc = d.accounts.find((a) => a.id === id)
-      if (!acc || acc.status === 'paid') return d
-      const date = today()
-      const seq = (acc.settlements?.length ?? 0) + 1
-      const settlement = { id: uid(), sequence: seq, amount: round2(amount), date, ...(treasuryTx ? { treasuryTx } : {}), ...(verified ? { verified } : {}) }
+      if (!acc || acc.status === 'paid' || acc.canceledAt || !Number.isFinite(amount)) return d
+      if (!verified && !rail && acc.kind === 'receivable' && d.requests.some((r) => r.accountId === id && r.status === 'open' && r.paymentRail === 'gateway_direct')) {
+        toast.info(t('Aguardando o comprovante da cobrança Gateway.', 'Awaiting proof of the Gateway charge.'))
+        return d
+      }
+      if (acc.source === 'payroll' && !verified && (gatewaySalary(d,acc) || treasuryTx)) {
+        toast.info(t('Pagamento salarial aguardando verificação da Tesouraria.', 'Payroll payment awaits Treasury verification.'))
+        return d
+      }
+      const currency = acc.currency ?? d.settings.currency
+      const minor = fromNumber(amount, currency)
+      const outstanding = fromNumber(accountOutstanding(acc), currency)
+      if (minor === null || outstanding === null || minor <= 0n || minor > outstanding || toDisplayNumber(minor, currency) !== amount) return d
+      const seq = (acc.settlements ?? []).reduce((n, s) => Math.max(n, s.sequence), 0) + 1
+      const settlement = { id: uid(), sequence: seq, amount, date, ...(rail ? { rail } : {}), ...(treasuryTx ? { treasuryTx } : {}), ...(verified ? { verified } : {}) }
       const settlements = [...(acc.settlements ?? []), settlement]
-      const paid = round2(settlements.reduce((s, x) => s + x.amount, 0))
-      const fullyPaid = paid >= acc.amount - 1e-9
+      const fullyPaid = minor === outstanding
       const entry: Entry = {
         id: uid(),
         date,
         type: acc.kind === 'payable' ? 'out' : 'in',
         category: acc.category,
         description: acc.description,
-        amount: round2(amount),
+        amount,
         environment: acc.environment ?? 'unassigned',
         sourceKind: 'account',
         sourceId: acc.id,
@@ -770,7 +836,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!cur.accountId) return patch({}) // depósito: sem obrigação.
       const acc = d.accounts.find((a) => a.id === cur.accountId)
       if (!acc) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'obligation_missing' })
-      const alloc = allocationMinor(d.ledger, acc.currency, cur.amount, cur.date.slice(0, 10))
+      if (acc.source === 'payroll' && !attributable(d,cur))
+        return patch({accountingStatus:'requires_review',reviewReason:'funding_identity'})
+      const evidence = cur.receiptEvidence
+      if (acc.source==='payroll') {
+        const proof=evidence?.gatewayProof, auth=cur.payrollAuthorization
+        if (!proof || proof.kind!=='spend' || !sameAddress(proof.depositor,cur.wallet) || !sameAddress(proof.contract,gatewayConfigFor('mainnet').gatewayMinter) ||
+          acc.environment!=='mainnet' || !acc.employeeId || !payrollMonth(acc) ||
+          (auth && (auth.orgId!==d.ledger.orgId || auth.employeeId!==acc.employeeId || auth.month!==payrollMonth(acc) ||
+            auth.amountMinor!==evidence.amountMinor || !sameAddress(auth.beneficiary,cur.recipient)))) return patch({accountingStatus:'requires_review',reviewReason:'no_evidence'})
+        if (d.treasuryOps.some(o=>o.id!==cur.id && (sameAddress(o.txHash,cur.txHash) || sameAddress(o.receiptEvidence?.gatewayProof?.transferSpecHash,proof.transferSpecHash))) ||
+            d.requests.some(r=>sameAddress(r.txHash,cur.txHash))) return patch({accountingStatus:'requires_review',reviewReason:'evidence_reused'})
+      }
+      const beneficiary = acc.contactId ? d.contacts.find(c => c.id === acc.contactId && c.environment === acc.environment)?.wallet :
+        acc.employeeId ? d.employees.find(e => e.id === acc.employeeId && e.environment === acc.environment)?.wallet : undefined
+      if (ownDestination(cur, gatewayDirectDepositor(d.settings,'mainnet')))
+        return patch({accountingStatus:'requires_review', reviewReason:'owned_recipient'})
+      const expectedBeneficiary = acc.source === 'payroll' ? acc.payrollBeneficiary ?? beneficiary : beneficiary
+      if ((acc.source === 'payroll' && !expectedBeneficiary) || (expectedBeneficiary && expectedBeneficiary.toLowerCase() !== cur.recipient?.toLowerCase()))
+        return patch({accountingStatus:'requires_review', reviewReason:'beneficiary_mismatch'})
+      if (cur.settlementId || !evidence || !cur.txHash || cur.kind !== 'spend' || acc.kind !== 'payable' ||
+          evidence.accountId !== cur.accountId || evidence.txHash.toLowerCase() !== cur.txHash.toLowerCase() ||
+          !cur.recipient || evidence.to.toLowerCase() !== cur.recipient.toLowerCase() ||
+          evidence.chainId !== gatewayChainIdOf(cur.destChain ?? cur.chain) ||
+          evidence.amountMinor !== parseMinor(cur.amount.trim(), 'USDC')?.toString()) {
+        return patch({ accountingStatus: 'requires_review', reviewReason: cur.settlementId ? 'allocation_recorded' : 'no_evidence' })
+      }
+      const alloc = allocationMinor(d.ledger, acc.currency, cur.amount, businessDate(cur.date, d.settings.accountingTimeZone))
       if (!alloc.ok) return patch({ accountingStatus: 'requires_review' as const, reviewReason: alloc.reason })
       if (acc.status !== 'open') {
         // Obrigação já paga: o pagamento vira não-alocado explícito (não baixa de novo, não fabrica liquidação).
@@ -780,7 +872,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (outstandingMinor === null) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'unknown_currency' })
       const plan = planAllocationMinor(alloc.amountMinor, outstandingMinor)
       let next = d
-      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl, true)
+      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl ?? cur.txHash, true, 'usdc_gateway', businessDate(evidence.gatewayProof?.confirmedAt ?? cur.date, d.settings.accountingTimeZone))
+      if (next === d) return patch({ accountingStatus: 'requires_review', reviewReason: 'allocation_unposted' })
+      next = autoPost(d, next, { today: today(), actorId: d.settings.owner || 'local-user', now: new Date().toISOString() })
+      const settlements = next.accounts.find((a) => a.id === acc.id)?.settlements ?? []
+      const settlement = settlements[settlements.length - 1]
+      const journalPosted = !!settlement && next.ledger.events.some((e) => e.payload.settlementId === settlement.id && e.status === 'posted')
+      if (acc.source === 'payroll' && !journalPosted) return patch({accountingStatus:'requires_review',reviewReason:'payroll_accrual_missing'})
       const hasExcess = plan.excessMinor > 0n
       return {
         ...next,
@@ -790,7 +888,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...o,
                 status: 'confirmed' as const,
                 settledAt: new Date().toISOString(),
-                accountingStatus: hasExcess ? ('requires_review' as const) : plan.accountingStatus,
+                accountingStatus: hasExcess || !journalPosted ? ('requires_review' as const) : plan.accountingStatus,
+                settlementId: settlement?.id,
+                ...(!journalPosted ? { reviewReason: 'allocation_unposted' } : {}),
                 allocatedAmount: toDisplayNumber(plan.amountMinor, alloc.currency),
                 ...(hasExcess ? { unallocatedAmount: toDisplayNumber(plan.excessMinor, alloc.currency), reviewReason: 'excess_unallocated' as const } : {}),
               }
@@ -799,9 +899,57 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    const applyGatewayReceipt = (d: AppData, id: string, txHash: string, explorerUrl: string, read: DepositReceipt | undefined): { next: AppData; value: GatewayDirectSettleResult } => {
+      const r = d.requests.find((x) => x.id === id)
+      if (!r) {
+        return { next:d, value:{ ok: false, reason: 'not_found' } }
+      }
+      if (r.status === 'canceled' || (r.status === 'paid' && !referencesHash(r.txHash, txHash))) {
+        return { next:d, value:{ ok: false, reason: 'not_open' } }
+      }
+      if (r.paymentRail !== 'gateway_direct') {
+        return { next:d, value:{ ok: false, reason: 'wrong_rail' } }
+      }
+      // Hash válido + proteção contra replay: a mesma tx nunca baixa duas contas.
+      if (typeof txHash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+        return { next:d, value:{ ok: false, reason: 'invalid_tx' } }
+      }
+      const hash = txHash.toLowerCase()
+      if (d.treasuryOps.some(o => o.txHash?.toLowerCase() === hash) || d.requests.some((x) => x.id !== id && x.txHash?.toLowerCase() === hash)) {
+        return { next:d, value:{ ok: false, reason: 'duplicate_tx' } }
+      }
+      // Verificação de integridade: chain correta + GatewayWallet oficial + depositor configurado.
+      const v = verifyGatewayDirectRequest(r, d.settings, getNetwork())
+      if (!v.ok) {
+        return { next:d, value:{ ok: false, reason: v.reason } }
+      }
+      const proof = verifyDeposit(r, hash, read)
+      if (!proof) {
+        return { next:d, value:{ ok: false, reason: 'no_evidence' } }
+      }
+      if (d.requests.some((other) => other.id !== r.id && other.status === 'open' && other.paymentRail === r.paymentRail &&
+          other.chainId === r.chainId && other.depositor?.toLowerCase() === r.depositor?.toLowerCase() &&
+          parseMinor(other.amount, 'USDC') === BigInt(proof.receivedMinor) && Date.parse(other.createdAt) <= Date.parse(proof.creditedAt) + 999)) {
+        return { next:d, value:{ ok: false, reason: 'ambiguous_charge' } }
+      }
+      const verified: PaymentRequest = { ...r, status: 'paid', txHash: hash, payer: proof.sender, explorerUrl,
+        paidAt: r.paidAt ?? proof.creditedAt, depositEvidence: proof,
+        depositAccountingDate: r.depositAccountingDate ?? businessDate(proof.creditedAt, d.settings.accountingTimeZone) }
+      const next = { ...d, requests: d.requests.map((x) => x.id === id ? verified : x) }
+      const acc = d.accounts.find((a) => a.id === r.accountId && a.kind === 'receivable' && a.environment === 'mainnet')
+      let allocated: AppData = next
+      if (r.status === 'open' && acc && (acc.currency !== 'USDC' ||
+          (parseMinor(String(r.fiatAmount), 'USDC') ?? BigInt(proof.receivedMinor) + 1n) <= BigInt(proof.receivedMinor))) {
+        allocated = settle(next, acc.id, r.fiatAmount, explorerUrl, true, 'usdc_gateway', businessDate(proof.creditedAt, d.settings.accountingTimeZone))
+      }
+      const ctx: Ctx = { now: new Date().toISOString(), actor: { id: 'gateway-receipt-verifier', kind: 'system' } }
+      if (allocated !== next) allocated = autoPost(d, allocated, { now: ctx.now, today: businessDate(ctx.now, d.settings.accountingTimeZone), actorId: ctx.actor.id, actorKind: 'system' })
+      return { next: applyTagPolicy(finishReceiptLedger(allocated, verified, ctx),verified,ctx), value: {ok:true} }
+    }
+
     return {
       data,
-      addProduct: (p) => {
+      addProduct: (p, classifyOpening = true, document) => {
         const env = getNetwork()
         const sku = p.sku.trim()
         const skuTaken = dataRef.current.products.some((x) => sku !== '' && x.sku === sku && x.environment === env)
@@ -822,7 +970,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const id = uid()
         set((d) => {
           const envNow = getNetwork()
-          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow }] : []
+          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && p.cost > 0 ? { openingCurrency: d.settings.currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
           return { ...d, products: [{ ...p, sku, id, environment: envNow }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
@@ -870,15 +1018,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return true
       },
       removeProduct: (id) => undoable((d) => ({ ...d, products: d.products.filter((p) => p.id !== id) }), t('Produto removido.', 'Product removed.')),
-      moveStock: (productId, kind, qty, note) =>
+      moveStock: (productId, kind, qty, note, opening) =>
         set((d) => {
+          const product = d.products.find(p=>p.id===productId && p.environment===getNetwork())
+          if (opening && (kind!=='in' || !product || product.stock!==0 || d.moves.some(m=>m.productId===productId && m.environment===product.environment) ||
+              qty<=0 || !Number.isFinite(qty) || !opening.document.trim() || !parseRate(opening.unitCost) ||
+              !Number.isFinite(Number(opening.unitCost)) || opening.document.trim().length<3)) return d
           const delta = kind === 'in' ? qty : kind === 'out' ? -qty : 0
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, stock: kind === 'adjust' ? qty : Math.max(0, p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.stock + delta) } : p,
             ),
-            moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork() }, ...d.moves],
+            moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
+              ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
           }
         }),
       addContact: (c) => {
@@ -919,7 +1072,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       updateLedgerAccount: (code, patch) => runLedger((l, ctx) => chartOps.updateAccount(l, code, patch, ctx)),
       setLedgerAccountActive: (code, active) => runLedger((l, ctx) => chartOps.setAccountActive(l, code, active, ctx)),
       deleteLedgerAccount: (code) => runLedger((l, ctx) => chartOps.deleteAccount(l, code, ctx)),
-      reviewLedgerItem: (input) => runLedger((l, ctx) => reviewOps.recordReview(l, input, ctx)),
+      reviewLedgerItem: (input) => {
+        const d = dataRef.current
+        const ev = d.ledger.events.find((e) => input.itemKey === 'event:' + e.idempotencyKey)
+        if (input.decision === 'confirmed' && ev && (ev.payload.txRef || ev.payload.txHash)) {
+          // Direct receipts are posted by the verifier. A human review cannot create chain evidence.
+          const op = d.treasuryOps.find((o) => o.status === 'confirmed' && o.receiptEvidence?.gatewayProof && o.reviewReason !== 'evidence_reused' && o.txHash &&
+            referencesHash(String(ev.payload.txRef ?? ev.payload.txHash), o.txHash) && o.receiptEvidence.txHash.toLowerCase() === o.txHash.toLowerCase() &&
+            o.receiptEvidence.chainId === gatewayChainIdOf(o.destChain ?? o.chain) && ev.currency === 'USDC' &&
+            o.receiptEvidence.amountMinor === ev.amountMinor && o.receiptEvidence.accountId === o.accountId &&
+            (o.kind === 'deposit' ? ev.payload.opId === o.id : o.accountId === ev.payload.accountId &&
+              !!o.recipient && o.receiptEvidence.to.toLowerCase() === o.recipient.toLowerCase()))
+          if (!op) return { ok: false, errors: ['invalid_review'] }
+        }
+        return runLedger((l, ctx) => reviewOps.recordReview(l, input, ctx))
+      },
       recordLedgerFxRate: (input) => runLedger((l, ctx) => reviewOps.recordFxRate(l, input, ctx)),
       registerLedgerFee: (input) => runLedger((l, ctx) => registerFee(l, input, ctx)),
       confirmLedgerFee: (dedupeKey, patch) => runLedger((l, ctx) => confirmFee(l, dedupeKey, patch, ctx)),
@@ -936,6 +1103,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...d, ledger: applyPurchaseReconciliation(d.ledger, again, mk(d)).ledger }
         }, false)
         return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
+      },
+      recoverOpeningStock: (id, cost, currency, document) => {
+        const current = dataRef.current
+        const next = recoverOpening(current, id, cost, currency, document, ledgerCtx(current))
+        if (next === current) return false
+        replace(next)
+        return true
+      },
+      checkBurnFee: async (id,reads) => {
+        const initial=dataRef.current
+        const op=initial.treasuryOps.find(o=>o.id===id)
+        if (!op || !reads && !op.monitorBurnFee) return false
+        const evidence=reads ?? await readFeeReceipts(op)
+        return (await persistRecovery(initial.ledger.orgId,current=>{
+          const ctx=reads ? ledgerCtx(current) : {now:new Date().toISOString(),actor:{kind:'system' as const,id:'gateway-fee-verifier'}}
+          const next=bookBurnFee(current,id,evidence,ctx)
+          return {next,value:next!==current}
+        })) ?? false
+      },
+      bookVerifiedGas: async (source, read, document) => (await persistRecovery(data.ledger.orgId, current => {
+        const next = bookArcGas(current,source,read,document,ledgerCtx(current))
+        return {next,value:next!==current}
+      })) ?? false,
+      recoverSalary: async action => (await persistRecovery(data.ledger.orgId, current => {
+        const next=recoverPayroll(current,action,ledgerCtx(current))
+        return {next,value:next!==current}
+      })) ?? false,
+      recoverOperationalItem: async (action) => (await persistRecovery(data.ledger.orgId, current => {
+        const next = recoverOperation(current, action, ledgerCtx(current))
+        return {next, value:next !== current}
+      })) ?? false,
+      syncReceivedShipment: (id) => {
+        const d = dataRef.current
+        const next = recoverOperation(d, { kind: 'delivery', id }, ledgerCtx(d))
+        if (next === d) return false
+        replace(next)
+        return true
+      },
+      correctSaleRecognition: (entryId) => {
+        const d = dataRef.current
+        const ledger = repairSale(d, entryId, ledgerCtx(d))
+        if (ledger === d.ledger) return false
+        replace({ ...d, ledger })
+        return true
       },
       reconcileMissing: (keys) => {
         const wanted = new Set(keys)
@@ -1187,6 +1398,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 kind: 'in' as const,
                 qty: i.qty,
                 date,
+                environment: sale.environment,
                 note: t(`Cancelamento da venda ${sale.id}`, `Sale ${sale.id} canceled`),
               })),
               ...d.moves,
@@ -1257,8 +1469,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const saleId = uid()
-          const total = round2(items.reduce((s, i) => s + i.qty * i.price, 0))
-          const cogs = round2(items.reduce((s, i) => s + i.qty * i.cost, 0))
+          const total = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.price })), d.settings.currency)
+          const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
+          if (total === null || cogs === null) {
+            toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
+            return d
+          }
           const customerName = customer?.name ?? t('Consumidor final', 'Walk-in customer')
           const next: AppData = {
             ...d,
@@ -1342,7 +1558,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const now = new Date().toISOString()
-          const total = round2(input.items.reduce((s, i) => s + i.qty * i.cost, 0))
+          const total = merchandiseValue(input.items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency)
+          if (total === null) {
+            toast.error(t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.'))
+            return d
+          }
           const name = supplier?.name ?? t('Fornecedor avulso', 'One-off supplier')
           const awaiting = !!input.awaitReceipt
           const purchaseId = receiving.nextPurchaseId(d.purchases)
@@ -1401,6 +1621,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 items: purchaseItems,
                 total,
                 stockPosted: !awaiting,
+                awaitsReceipt: awaiting,
                 createdAt: now,
                 environment: env,
                 ...(input.intentId ? { intentId: input.intentId } : {}),
@@ -1435,10 +1656,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       removeEmployee: (id) => undoable((d) => ({ ...d, employees: d.employees.filter((e) => e.id !== id) }), t('Funcionário removido.', 'Employee removed.')),
       runPayroll: (month, dueDate) => {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0
         const pending = (d: AppData) =>
           d.employees
             .filter((e) => e.active && e.environment === getNetwork())
-            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.description.endsWith(month)))
+            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.environment === getNetwork() && payrollMonth(a) === month))
         const created = pending(data).length
         apply((d) => {
           const accs: Account[] = pending(d).map((e) => ({
@@ -1451,6 +1673,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             category: CAT_PAYROLL,
             status: 'open',
             source: 'payroll',
+            competence: month,
+            payrollBeneficiary: e.wallet,
             currency: d.settings.currency,
             environment: getNetwork(),
             employeeId: e.id,
@@ -1474,6 +1698,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (r.paymentRail === 'gateway_direct') {
               const allowed: Partial<PaymentRequest> = { ...patch }
               for (const k of GATEWAY_DIRECT_IMMUTABLE_FIELDS) delete allowed[k]
+              if (r.status !== 'open' || allowed.status !== 'canceled') delete allowed.status
               return { ...r, ...allowed }
             }
             return { ...r, ...patch }
@@ -1492,59 +1717,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Liquida exatamente o valor recebido (r.fiatAmount), nunca o saldo em aberto inteiro.
           const acc = d.accounts.find((a) => a.id === r.accountId && a.status === 'open')
           if (acc) {
-            next = settle(next, r.accountId, r.fiatAmount, explorerUrl)
+            next = settle(next, r.accountId, r.fiatAmount, explorerUrl, false, 'usdc_wallet')
           }
           // Sem obrigação aberta: o recebimento fica preservado na cobrança (paga) e vai para a conciliação
           // — nenhuma entrada de caixa genérica é fabricada.
           return next
         }),
-      receiveGatewayDirect: (id, txHash, payer, explorerUrl) => {
-        let result: GatewayDirectSettleResult = { ok: false, reason: 'not_found' }
-        set((d) => {
-          const r = d.requests.find((x) => x.id === id)
-          if (!r) {
-            result = { ok: false, reason: 'not_found' }
-            return d
-          }
-          if (r.status !== 'open') {
-            result = { ok: false, reason: 'not_open' }
-            return d
-          }
-          if (r.paymentRail !== 'gateway_direct') {
-            result = { ok: false, reason: 'wrong_rail' }
-            return d
-          }
-          // Hash válido + proteção contra replay: a mesma tx nunca baixa duas contas.
-          if (typeof txHash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
-            result = { ok: false, reason: 'invalid_tx' }
-            return d
-          }
-          const hash = txHash.toLowerCase()
-          if (d.requests.some((x) => x.id !== id && x.txHash === hash)) {
-            result = { ok: false, reason: 'duplicate_tx' }
-            return d
-          }
-          // Verificação de integridade: chain correta + GatewayWallet oficial + depositor configurado.
-          const v = verifyGatewayDirectRequest(r, d.settings, getNetwork())
-          if (!v.ok) {
-            result = { ok: false, reason: v.reason }
-            return d
-          }
-          let next: AppData = {
-            ...d,
-            requests: d.requests.map((x) => (x.id === id ? { ...x, status: 'paid', txHash: hash, payer, explorerUrl, paidAt: new Date().toISOString() } : x)),
-          }
-          // A evidência on-chain (Transfer → GatewayWallet com a marca única) já é a verificação
-          // independente; baixa exatamente o valor da obrigação, nunca o saldo em aberto inteiro.
-          const acc = d.accounts.find((a) => a.id === r.accountId && a.status === 'open')
-          if (acc) {
-            next = settle(next, r.accountId, r.fiatAmount, explorerUrl)
-          }
-          result = { ok: true }
-          return next
-        })
-        return result
+      receiveGatewayDirect: (id, hash, _payer, url, read) => {
+        const result = applyGatewayReceipt(dataRef.current, id, hash, url, read)
+        replace(result.next)
+        return result.value
       },
+      recoverGatewayCredit: async (id, hash, url, read) =>
+        (await persistRecovery(data.ledger.orgId, d => applyGatewayReceipt(d,id,hash,url,read))) ?? {ok:false, reason:'storage_unavailable'},
       // Logística: as regras ficam em lib/logistics.ts. Aqui só se valida no estado atual e aplica no próximo.
       // Remessas não alteram estoque nem financeiro.
       createShipment: (input) => runShipmentOp((d, now) => logistics.createShipment(d, input, now, actor(), getNetwork())),
@@ -1557,7 +1742,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       recordShipmentPod: (id, input) => runShipmentOp((d, now) => fulfillment.recordPod(d, id, input, now, actor())),
       closeShipmentFulfillment: (id) => runShipmentOp((d, now) => fulfillment.closeFulfillment(d, id, now, actor())),
       // Único ponto da logística que soma estoque: só depois da conferência do recebimento e uma única vez.
-      receiveShipmentGoods: (id, input) => runShipmentOp((d, now) => receiving.receiveGoods(d, id, input, now, today(), actor(), getNetwork())),
+      receiveShipmentGoods: (id, input) => runShipmentOp((d, now) => receiving.receiveGoods(d, id, input, now, businessDate(now, d.settings.accountingTimeZone), actor(), getNetwork())),
       createCarrier: (input) => runShipmentOp((d, now) => carriers.createCarrier(d, input, now, getNetwork())),
       updateCarrier: (id, input) => runShipmentOp((d, now) => carriers.updateCarrier(d, id, input, now)),
       setCarrierActive: (id, active) => runShipmentOp((d, now) => carriers.setCarrierActive(d, id, active, now)),
@@ -1583,7 +1768,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }, t('Rascunho de remessa removido.', 'Draft shipment removed.'))
         return { ok: true, value: out.value }
       },
-      addTreasuryOp: (op) => set((d) => ({ ...d, treasuryOps: [{ ...op, id: uid(), date: new Date().toISOString(), status: op.status ?? 'pending' }, ...d.treasuryOps] })),
+      reserveSalary: async op => persistRecovery(data.ledger.orgId, current => {
+        const at = new Date().toISOString()
+        const auth = op.kind === 'spend' && op.accountId && salaryAuthorization(current, op.accountId, op, at)
+        if (!auth) return { next:current, value:undefined }
+        const id = uid()
+        const reserved: TreasuryOp = { ...op, id, date:at, status:'pending', reviewReason:'awaiting_submission', payrollAuthorization:auth }
+        return {next:{...current, treasuryOps:[reserved,...current.treasuryOps]},value:id}
+      }),
+      submitSalary: async (id,result) => !!(await persistRecovery(data.ledger.orgId, current => {
+        const op=current.treasuryOps.find(o=>o.id===id)
+        if (!op?.payrollAuthorization || op.payrollAuthorization.orgId!==current.ledger.orgId || op.status==='failed' || op.txHash || !result.txHash || !/^0x[0-9a-f]{64}$/i.test(result.txHash) ||
+            current.treasuryOps.some(o=>o.txHash?.toLowerCase() === result.txHash!.toLowerCase())) return {next:current,value:false}
+        return {next:{...current,treasuryOps:current.treasuryOps.map(o=>o.id===id ? {...o,...result,monitorBurnFee:true,reviewReason:undefined} : o)},value:true}
+      })),
+      addTreasuryOp: (op) => set((d) => ({ ...d, treasuryOps: [{ ...op, ...(op.kind==='spend' ? {monitorBurnFee:true} : {}), id: uid(), date: new Date().toISOString(), status: op.status ?? 'pending' }, ...d.treasuryOps] })),
       createPaymentIntent: (input) => {
         const env = getNetwork()
         const orgId = dataRef.current.ledger.orgId
@@ -2050,33 +2249,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }))
         return true
       },
-      verifyAndSettle: async (opId) => {
-        const op = data.treasuryOps.find((o) => o.id === opId)
-        if (!op) return { ok: false, error: 'not_found' as const }
-        // Estados terminais: idempotente, não re-verifica nem re-baixa.
-        if (op.status === 'confirmed' || op.status === 'failed') return { ok: true, status: op.status }
-        // Single-flight: evita verificações/baixas concorrentes para a mesma operação.
-        if (inflight.has(opId)) return { ok: true, status: op.status ?? 'pending' }
+      verifyAndSettle: async (opId, recheck = false) => {
+        const initial = dataRef.current
+        const op = initial.treasuryOps.find(o => o.id === opId)
+        if (!op) return { ok: false, error: 'not_found' }
+        if (inflight.has(opId)) return { ok: true, status: 'pending' }
+        if (!recheck && (op.status === 'failed' || (op.status === 'confirmed' && op.receiptEvidence?.gatewayProof))) return { ok: true, status: op.status }
         inflight.add(opId)
         try {
-          const { status } = await reconcileTreasuryOp(op)
-          const finalStatus: TreasuryOpStatus = status
-          apply((d) => {
-            const cur = d.treasuryOps.find((o) => o.id === opId)
-            if (!cur || cur.status === 'confirmed' || cur.status === 'failed') return d
-            if (finalStatus !== 'confirmed') {
-              return { ...d, treasuryOps: d.treasuryOps.map((o) => (o.id === opId ? { ...o, status: finalStatus, accountingStatus: 'unallocated' as const } : o)) }
+          const { status, verification } = await reconcileTreasuryOp(op)
+          const committed = await persistRecovery<TreasuryOpStatus>(initial.ledger.orgId, d => {
+            const cur = d.treasuryOps.find(o => o.id === opId)
+            if (!cur || d.ledger.orgId !== initial.ledger.orgId || ['txHash','recipient','accountId','wallet','kind','amount','destChain','chain'].some(k => cur[k as keyof TreasuryOp] !== op[k as keyof TreasuryOp])) {
+              return {next:d, value:'requires_review'}
             }
-            // Confirmado on-chain: aplica a alocação contábil (ou só confirma o crédito, para depósito).
-            return applyConfirmedAccounting(d, opId)
-          }, false)
-          return { ok: true, status: finalStatus }
-        } finally {
-          inflight.delete(opId)
-        }
+            const hash = op.txHash?.toLowerCase()
+            const reused = !!hash && (d.treasuryOps.some(o => o.id !== opId && o.txHash?.toLowerCase() === hash) ||
+              d.requests.some(r => r.txHash?.toLowerCase() === hash))
+            const outcome = reused ? 'requires_review' : status
+            const transfer = verification.transfers?.[0]
+            if (outcome !== 'confirmed' || !transfer || !verification.gatewayProof || verification.blockNumber === undefined) {
+              if (cur.status === 'confirmed' && !reused && verification.reason === 'rpc_unavailable') return {next:d, value:outcome}
+              const reason = reused ? 'evidence_reused' : verification.reason ?? verification.state
+              return { value:outcome, next:{ ...d, treasuryOps: d.treasuryOps.map(o => o.id !== opId ? o : { ...o,
+                status: cur.status === 'confirmed' ? cur.status : outcome, reviewReason: reason }) } }
+            }
+            const receiptEvidence = { txHash: verification.txHash, chainId: verification.chainId, blockNumber: verification.blockNumber.toString(),
+              to: transfer.to, amountMinor: transfer.amountMinor.toString(), accountId: op.accountId, gatewayProof: verification.gatewayProof }
+            let verified = { ...d, treasuryOps: d.treasuryOps.map(o => o.id === opId ? { ...o, receiptEvidence, reviewReason: undefined } : o) }
+            if (!op.accountId && d.ledger.flags.adapters.treasury &&
+                (op.kind === 'deposit' || ownDestination(op,gatewayDirectDepositor(d.settings,'mainnet')))) {
+              const draft = verifiedTreasuryEvent(d.ledger, { id: op.id, kind: op.kind === 'deposit' ? 'deposit' : 'transfer', amount: op.amount,
+                date: businessDate(op.date, d.settings.accountingTimeZone), txHash: verification.txHash, state: 'confirmed' })
+              if (draft.ok && !d.ledger.events.some(e => e.idempotencyKey === draft.draft.idempotencyKey && e.status === 'posted')) {
+                const posted = postVerifiedEvent(d.ledger, { ...draft.draft, environment: 'mainnet', payload: { ...draft.draft.payload, ...(op.kind === 'spend' ? {from:'usdc_gateway',to:'usdc_wallet'} : {}), opId, chain: op.chain } }, ledgerCtx(d))
+                verified = { ...verified, ledger: posted.ledger }
+              }
+            }
+            if (cur.payrollRecovery) return {value:outcome,next:{...verified,treasuryOps:verified.treasuryOps.map(o=>o.id===opId?{...o,reviewReason:cur.reviewReason}:o)}}
+            if (cur.settlementId || cur.accountingStatus === 'settled' || cur.accountingStatus === 'partially_settled')
+              return { value:outcome, next:finishSpendLedger(verified, { ...cur, receiptEvidence }, ledgerCtx(d)) }
+            return { value:outcome, next:applyConfirmedAccounting(verified, opId) }
+          })
+          return { ok: true, status: committed ?? 'requires_review' }
+        } finally { inflight.delete(opId) }
       },
       reconcileAccounting: (opId) => {
-        const op = data.treasuryOps.find((o) => o.id === opId)
+        const op = dataRef.current.treasuryOps.find((o) => o.id === opId)
         if (!op) return { ok: false, error: 'not_found' as const }
         if (op.status !== 'confirmed') return { ok: false, error: 'not_confirmed' as const }
         // Já liquidado (total ou parcial): idempotente, não realoca.
@@ -2084,16 +2303,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (inflight.has(opId)) return { ok: true, status: op.accountingStatus ?? 'requires_review' }
         inflight.add(opId)
         try {
-          // Resultado determinístico a partir do snapshot atual (nunca reenvia transação).
-          const preview = applyConfirmedAccounting(data, opId)
-          const outcome: AccountingStatus = preview.treasuryOps.find((o) => o.id === opId)?.accountingStatus ?? 'requires_review'
-          apply((d) => {
-            const cur = d.treasuryOps.find((o) => o.id === opId)
-            if (!cur || cur.status !== 'confirmed') return d
-            if (cur.accountingStatus === 'settled' || cur.accountingStatus === 'partially_settled') return d
-            return applyConfirmedAccounting(d, opId)
-          }, false)
-          return { ok: true, status: outcome }
+          const current = dataRef.current
+          const opNow = current.treasuryOps.find((o) => o.id === opId)
+          if (opNow?.status !== 'confirmed') return { ok: false, error: 'not_confirmed' as const }
+          if (opNow.settlementId || opNow.accountingStatus === 'settled' || opNow.accountingStatus === 'partially_settled') {
+            return { ok: true, status: opNow.accountingStatus ?? 'requires_review' }
+          }
+          const next = applyConfirmedAccounting(current, opId)
+          replace(next)
+          return { ok: true, status: next.treasuryOps.find((o) => o.id === opId)?.accountingStatus ?? 'requires_review' }
         } finally {
           inflight.delete(opId)
         }

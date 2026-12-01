@@ -1,3 +1,4 @@
+import { businessDate } from '@/lib/business-date'
 import { Download, Receipt } from 'lucide-react'
 import { Badge, Button, Empty } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
@@ -20,7 +21,7 @@ export function FreightReport({ shipments, from, periodText, onOpen }: { shipmen
   const exportCsv = () =>
     downloadCsv('logistics-costs.csv', [
       [t('Remessa', 'Shipment'), t('Transportadora', 'Carrier'), t('Moeda', 'Currency'), t('Frete', 'Freight'), t('Seguro', 'Insurance'), t('Taxas', 'Fees'), t('Total', 'Total'), t('Estimado', 'Estimated'), t('Variação', 'Variance'), t('Criada em', 'Created')],
-      ...rep.rows.map(({ shipment: s, total, variance }) => [s.id, s.carrier, s.currency, s.freightCost, s.freight?.insurance ?? 0, (s.freight?.fees ?? []).reduce((x, f) => x + f.amount, 0), total, s.freight?.estimated ?? '', variance ?? '', s.createdAt.slice(0, 10)]),
+      ...rep.rows.map(({ shipment: s, total, variance }) => [s.id, s.carrier, s.currency, s.freightCost, s.freight?.insurance ?? 0, (s.freight?.fees ?? []).reduce((x, f) => x + f.amount, 0), total, s.freight?.estimated ?? '', variance ?? '', businessDate(s.createdAt)]),
     ])
 
   if (rep.rows.length === 0)
@@ -93,7 +94,7 @@ export function FreightReport({ shipments, from, periodText, onOpen }: { shipmen
                 {variance !== null ? <span className={`num text-xs ${variance > 0 ? 'text-bad' : 'text-ok'}`}>{variance > 0 ? '+' : ''}{formatAmount(variance, s.currency)} {t('vs. estimado', 'vs. estimate')}</span> : null}
                 {isFreightPosted(data, s) ? <Badge tone="ok">{t('Lançado', 'Posted')}</Badge> : <Badge tone="neutral">{t('Não lançado', 'Not posted')}</Badge>}
                 <span className="num font-semibold">{formatAmount(total, s.currency)}</span>
-                <span className="text-xs text-subtle">{fmtDate(s.createdAt.slice(0, 10))}</span>
+                <span className="text-xs text-subtle">{fmtDate(businessDate(s.createdAt))}</span>
               </span>
             </li>
           ))}

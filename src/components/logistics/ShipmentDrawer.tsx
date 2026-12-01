@@ -1,3 +1,4 @@
+import { businessDate } from '@/lib/business-date'
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { AlertTriangle, CheckCircle2, FilePlus2, FileText, PackageCheck, PackageOpen, Pencil, PlusCircle, Receipt, RefreshCw, Trash2, Truck, X } from 'lucide-react'
@@ -262,7 +263,7 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                       </p>
                       {pending === 'delivered' ? (
                         <Field label={t('Data real de entrega', 'Actual delivery date')}>
-                          <DateField value={deliveredAt} min={s.createdAt.slice(0, 10)} max={today()} onChange={setDeliveredAt} />
+                          <DateField value={deliveredAt} min={businessDate(s.createdAt)} max={today()} onChange={setDeliveredAt} />
                         </Field>
                       ) : null}
                       <Field label={NOTE_REQUIRED.includes(pending) ? t('Motivo (obrigatório)', 'Reason (required)') : t('Observação (opcional)', 'Note (optional)')}>

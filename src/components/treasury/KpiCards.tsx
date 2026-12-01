@@ -23,15 +23,15 @@ interface Props {
 export function KpiCards({ connected, loading, failed, onRetry, balances, rate, appIsUsdc, activityCount, period }: Props) {
   const confirmed = balances?.total ?? 0
   const pending = balances?.pending ?? null
-  const unified = confirmed + (pending ?? 0)
-  const ready = connected && !loading && !failed
+  const unified = balances?.unified
+  const ready = connected && !loading && !!balances
   const dash = <span className="text-muted">—</span>
   const skeleton = <Skeleton className="h-7 w-24" />
-  const pick = (node: ReactNode) => (!connected ? dash : loading ? skeleton : failed ? dash : node)
+  const pick = (node: ReactNode) => (!connected ? dash : loading ? skeleton : !balances ? dash : node)
 
   const status = !connected ? t('Conecte a carteira', 'Connect your wallet') : failed ? (
     <button onClick={onRetry} className="font-semibold text-bad hover:underline">
-      {t('Falha ao consultar. Tentar de novo', 'Failed to load. Retry')}
+      {balances ? t('Último saldo conhecido', 'Last known balance') + ' · ' + new Date(balances.asOf).toLocaleTimeString() : t('Falha ao consultar. Tentar de novo', 'Failed to load. Retry')}
     </button>
   ) : null
 
@@ -42,10 +42,10 @@ export function KpiCards({ connected, loading, failed, onRetry, balances, rate, 
         icon={<Wallet size={20} />}
         label={t('Saldo unificado', 'Unified balance')}
         hint={t('Saldo confirmado somado aos depósitos ainda em confirmação, em todas as redes do Circle Gateway. Defina a cotação em Configurações para ver o equivalente em moeda local.', 'Confirmed balance plus deposits still confirming, across all Circle Gateway networks. Set the rate in Settings to see the local currency equivalent.')}
-        value={pick(usdcFmt(unified))}
+        value={pick(unified == null ? dash : usdcFmt(unified))}
         unit={ready ? 'USDC' : undefined}
         sub={
-          status ?? (ready && !appIsUsdc ? (rate ? `≈ ${money(unified * rate)}` : t('Defina a cotação', 'Set the rate')) : undefined)
+          status ?? (ready && unified != null && !appIsUsdc ? (rate ? `≈ ${money(Number(unified) * rate)}` : t('Defina a cotação', 'Set the rate')) : undefined)
         }
       />
       <Kpi
@@ -70,7 +70,7 @@ export function KpiCards({ connected, loading, failed, onRetry, balances, rate, 
         icon={<Activity size={20} />}
         label={t(`Atividade (${period} dias)`, `Activity (${period} days)`)}
         value={activityCount}
-        sub={t('Operações realizadas', 'Operations performed')}
+        sub={t('Movimentos registrados no período', 'Movements recorded in period')}
       />
     </div>
   )

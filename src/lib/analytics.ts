@@ -1,3 +1,4 @@
+import { remainingPurchaseAllocation } from './receiving'
 // Análises de logística (fase 1D). Módulo puro: só lê os registros e aplica regras simples e transparentes.
 // Nada aqui é "inteligência artificial" nem previsão garantida, e nada altera estoque, financeiro ou remessas.
 import type { AppData, Shipment } from './types'
@@ -197,8 +198,9 @@ export interface ReorderSuggestion {
 export function incomingByProduct(d: AppData): Map<string, number> {
   const incoming = new Map<string, number>()
   for (const p of d.purchases) {
-    if (p.stockPosted || p.receiptId) continue
-    for (const i of p.items) incoming.set(i.productId, (incoming.get(i.productId) ?? 0) + i.qty)
+    if ((p.stockPosted || p.receiptId) && !p.awaitsReceipt) continue
+    const remainder = remainingPurchaseAllocation(p, d.receipts)
+    for (const [id, lines] of remainder) incoming.set(id, (incoming.get(id) ?? 0) + lines.reduce((sum, l) => sum + l.qty, 0))
   }
   return incoming
 }

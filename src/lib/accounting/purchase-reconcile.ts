@@ -67,21 +67,28 @@ export function planPurchaseReconciliation(data: AppData): PurchaseReconItem[] {
       items.push({ ...base, status: 'requires_review', reason: existing.status === 'pending' ? 'event_pending' : 'event_rejected' })
       continue
     }
+    if (p.receiptId || data.receipts.some((r) => r.purchaseId === p.id && r.stockMode === 'posted')) {
+      items.push({ ...base, status: 'requires_review', reason: 'receipt_history' })
+      continue
+    }
     if (!p.stockPosted) {
       items.push({ ...base, status: 'awaiting_receipt' })
       continue
     }
 
-    const payable = data.accounts.find(
-      (a) => a.source === 'purchase' && a.kind === 'payable' && a.amount === p.total && a.contactName === p.supplierName && !claimedAccounts.has(a.id),
-    )
+    const candidates = data.accounts.filter((a) => a.source === 'purchase' && a.kind === 'payable' &&
+      a.amount === p.total && a.environment === p.environment && !claimedAccounts.has(a.id))
+    const explicit = candidates.filter((a) => a.sourceId === p.id)
+    const legacy = candidates.filter((a) => !a.sourceId && a.contactName === p.supplierName)
+    const uniquePurchase = data.purchases.filter((other) => other.supplierName === p.supplierName && other.total === p.total && other.environment === p.environment).length === 1
+    const payable = explicit.length === 1 ? explicit[0] : !explicit.length && uniquePurchase && legacy.length === 1 ? legacy[0] : undefined
     let cashEntryId: string | undefined
     let paidNow = false
     if (payable) {
       claimedAccounts.add(payable.id)
       paidNow = false
     } else {
-      cashEntryId = data.entries.find((e) => !claimedCash.has(e.id) && e.type === 'out' && e.category === CAT_PURCHASE && e.date === p.date && e.amount === p.total)?.id
+      cashEntryId = data.entries.find((e) => e.sourceKind === 'purchase' && e.sourceId === p.id && e.environment === p.environment && !claimedCash.has(e.id) && e.type === 'out' && e.category === CAT_PURCHASE && e.date === p.date && e.amount === p.total)?.id
       if (cashEntryId) {
         claimedCash.add(cashEntryId)
         paidNow = true
@@ -93,35 +100,39 @@ export function planPurchaseReconciliation(data: AppData): PurchaseReconItem[] {
       continue
     }
 
-    const res = purchaseEvent(ledger, { id: p.id, date: p.date, total: p.total, paidNow, stockPosted: true }, currency, { forceEnabled: true, imported: true })
+    const purchaseCurrency = payable?.currency ?? currency
+    const res = purchaseEvent(ledger, { id: p.id, date: p.date, total: p.total, paidNow, stockPosted: true }, purchaseCurrency, { forceEnabled: true, imported: true })
     if (!res.ok) {
       items.push({ ...base, status: 'requires_review', reason: res.reason })
       continue
     }
     const draft: EventDraft = {
       ...res.draft,
+      environment: payable?.environment ?? p.environment,
       payload: { ...res.draft.payload, purchaseId: p.id, ...(cashEntryId ? { cashEntryId } : {}), ...(payable ? { accountId: payable.id } : {}) },
     }
 
     // Compra a prazo JÁ paga: recupera também a liquidação (débito contas a pagar, crédito caixa),
     // para a obrigação não ficar com saldo residual no razão.
-    const settlementDraft = payable ? paidPayableSettlementDraft(ledger, payable, currency, p.date, data) : undefined
-    items.push({ ...base, status: 'ready', paidNow, payableAccountId: payable?.id, cashEntryId, draft, ...(settlementDraft ? { settlementDraft } : {}) })
+    const settlementDraft = payable ? paidPayableSettlementDraft(ledger, payable, purchaseCurrency, p.date, data) : undefined
+    items.push({ ...base, currency: purchaseCurrency, status: 'ready', paidNow, payableAccountId: payable?.id, cashEntryId, draft, ...(settlementDraft ? { settlementDraft } : {}) })
   }
   return items
 }
 
 /** Liquidação a recuperar de uma compra a prazo já paga (idempotente, sequência 1). */
 function paidPayableSettlementDraft(ledger: LedgerState, payable: Account, currency: CurrencyCode, purchaseDate: string, data: AppData): EventDraft | undefined {
+  if (payable.treasuryTx || payable.settlements?.some((s) => s.treasuryTx)) return undefined
   const paid = (payable.settlements ?? []).reduce((s, x) => s + x.amount, 0)
   const isPaid = payable.status === 'paid' || paid >= payable.amount - 1e-9
-  if (!isPaid) return undefined
+  if (!isPaid || (payable.settlements?.length ?? 0) > 1) return undefined
   const minor = fromNumber(payable.amount, currency)
   if (minor === null || minor <= 0n) return undefined
   const amountMinor = minor.toString()
   const date = payable.paidAt ?? purchaseDate
   // Vínculo da saída de caixa da liquidação (rastreabilidade), quando existir.
   const settleCash = data.entries.find((e) => e.type === 'out' && e.sourceKind === 'account' && e.sourceId === payable.id)?.id
+  if (!settleCash && !(payable.settlements?.length === 1 && paid === payable.amount)) return undefined
   return {
     orgId: ledger.orgId,
     idempotencyKey: `account:${payable.id}:settle:1`,

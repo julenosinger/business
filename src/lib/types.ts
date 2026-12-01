@@ -72,6 +72,10 @@ export interface StockMove {
   qty: number
   date: string
   note: string
+  openingCurrency?: CurrencyCode
+  openingDocument?: string
+  openingUnitCost?: string
+  openingOrigin?: 'opening' | 'unclassified'
   /** Ambiente da movimentação. Deve coincidir com o ambiente do produto. */
   environment?: Environment
 }
@@ -156,9 +160,11 @@ export interface AccountSettlement {
   treasuryTx?: string
   /** True quando a liquidação já foi verificada on-chain (não nasce pendente no razão). */
   verified?: boolean
+  rail?: 'usdc_wallet' | 'usdc_gateway'
 }
 
 export interface Account {
+  payrollBeneficiary?: string
   id: string
   kind: 'payable' | 'receivable'
   description: string
@@ -256,6 +262,9 @@ export interface Employee {
 }
 
 export interface TreasuryOp {
+  payrollAuthorization?: {orgId:string; employeeId:string; month:string; amountMinor:string; beneficiary:string}
+  fundingDocument?: {orgId:string; depositor:string; txHash:string; reference:string}
+  payrollRecovery?: {originalSettlementId:string; document:string; actor:string; at:string}
   id: string
   date: string
   kind: 'deposit' | 'spend'
@@ -271,8 +280,12 @@ export interface TreasuryOp {
   wallet?: string
   /** Identificador da transferência no Gateway (para consulta de status via provider). */
   transferId?: string
+  monitorBurnFee?: boolean
+  burnFee?: NonNullable<ReturnType<typeof import('./accounting/gateway-burn-fee').gatewayBurnFee>>
+  reportedFees?: { type:string; token:string; amount:string }[]
   /** Estado de liquidação. Ausente (registros antigos) = legado/desconhecido (tratar como pendente). */
   status?: TreasuryOpStatus
+  receiptEvidence?: { gatewayProof?: import('./accounting/verify').Verification['gatewayProof']; chainId: number; txHash: string; to: string; amountMinor: string; blockNumber: string; accountId?: string }
   /** Estado contábil (separado do on-chain): settled / partially_settled / requires_review / unallocated. */
   accountingStatus?: AccountingStatus
   /** Valor (na moeda da conta) efetivamente alocado a esta obrigação. */
@@ -291,6 +304,10 @@ export interface TreasuryOp {
 export type CurrencyCode = 'USDC' | 'BRL' | 'USD' | 'EUR'
 
 export interface PaymentRequest {
+  depositAccountingDate?: string
+  quotedUsdcMinor?: string
+  paymentTag?: ReturnType<typeof import('./payment-tag').newPaymentTag>
+  depositEvidence?: import('./gateway-deposit-proof').DepositEvidence
   id: string
   accountId: string
   description: string
@@ -445,6 +462,7 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
+  accountingTimeZone?: string
   company: string
   branch: string
   owner: string
@@ -635,6 +653,7 @@ export interface PurchaseRef {
   items: PurchaseRefItem[]
   total: number
   stockPosted: boolean
+  awaitsReceipt?: boolean
   /** Recebimento que somou o estoque (só quando a compra aguardava recebimento). */
   receiptId?: string
   /** Quantidade aceita acumulada (soma dos recebimentos parciais). Ausente = 0/legado. */
@@ -731,6 +750,9 @@ export interface GoodsReceipt {
   purchaseId?: string
   lines: ReceiptLine[]
   stockMode: ReceiptStockMode
+  acquisitionValue?: number
+  accountingDate?: string
+  operationId?: string
   notes: string
   receivedAt: string
   receivedBy: string

@@ -8,17 +8,24 @@ import { shortAddr, usdcFmt } from '@/lib/format'
 import { locale, t } from '@/lib/i18n'
 import { useStore } from '@/lib/store'
 import type { TreasuryOp } from '@/lib/types'
-import { sameAddress } from './shared'
+import type { Movement } from '@/lib/treasury-movement'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 
 const PAGE = 8
 
-function kindLabel(op: TreasuryOp, own?: string): string {
-  if (op.kind === 'deposit') return t('Depósito', 'Deposit')
-  return sameAddress(op.recipient, own) ? t('Transferência entre redes', 'Cross-chain transfer') : t('Pagamento', 'Payment')
+function kindLabel(kind: Movement['kind']): string {
+  switch (kind) {
+    case 'deposit': return t('Depósito', 'Deposit')
+    case 'receipt': return t('Recebimento comercial', 'Commercial receipt')
+    case 'payment': return t('Pagamento vinculado', 'Linked payment')
+    case 'linked_withdrawal': return t('Retirada vinculada · revisar beneficiário', 'Linked withdrawal · review beneficiary')
+    case 'withdrawal': return t('Retirada para carteira própria', 'Withdrawal to owned wallet')
+    case 'cross_chain': return t('Transferência entre redes', 'Cross-chain transfer')
+    case 'send': return t('Envio externo', 'External send')
+  }
 }
 
-function Route({ op }: { op: TreasuryOp }) {
+function Route({ op }: { op: Pick<TreasuryOp,'chain'|'destChain'> }) {
   const from = chainByKey(op.chain)?.label ?? op.chain
   const to = op.destChain ? (chainByKey(op.destChain)?.label ?? op.destChain) : null
   return (
@@ -34,9 +41,9 @@ function Route({ op }: { op: TreasuryOp }) {
   )
 }
 
-const whenDate = (iso: string) => new Date(iso).toLocaleDateString(locale())
-const whenTime = (iso: string) => new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
-const when = (iso: string) => new Date(iso).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })
+const whenDate = (iso: string, timeZone?: string) => new Date(iso).toLocaleDateString(locale(),{timeZone})
+const whenTime = (iso: string,timeZone?: string) => new Date(iso).toLocaleTimeString(locale(), { timeZone, hour: '2-digit', minute: '2-digit' })
+const when = (iso: string,timeZone?: string) => new Date(iso).toLocaleString(locale(), { timeZone, dateStyle: 'short', timeStyle: 'short' })
 
 /** Status real da liquidação (submissão ≠ liquidação; estado on-chain ≠ estado contábil). */
 function StatusBadge({ op }: { op: TreasuryOp }) {
@@ -100,20 +107,32 @@ function Actions({ op, onVerify, onReconcileAccounting }: { op: TreasuryOp; onVe
   )
 }
 
-export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string }) {
+export function ActivityTable({ rows, zone }: { rows: Movement[]; zone?: string }) {
   const { verifyAndSettle, reconcileAccounting } = useStore()
   const [shown, setShown] = useState(PAGE)
-  const list = ops.slice(0, shown)
+  const list = rows.slice(0, shown).map(row => {
+    const op = row.operation, req = row.request
+    return {row, id:row.id, date:row.date, operation:op, note:op?.note ?? req?.description,
+      recipient:op?.recipient ?? req?.depositor, amount:op?.amount ?? req?.amount ?? '', chain:op?.chain ?? req?.chainKey ?? '',
+      destChain:op?.destChain}
+  })
 
   const verify = async (op: TreasuryOp) => {
-    const r = await verifyAndSettle(op.id)
+    const r = await verifyAndSettle(op.id, true)
     if (!r.ok) toast.error(t('Operação não encontrada.', 'Operation not found.'))
-    else if (r.status === 'confirmed') toast.success(op.accountId ? t('Liquidação verificada e conta baixada.', 'Settlement verified and bill settled.') : t('Liquidação verificada.', 'Settlement verified.'))
+    else if (r.status === 'confirmed') toast.success(t('Transação verificada na rede.', 'Transaction verified on-chain.'))
     else if (r.status === 'failed') toast.error(t('Transação falhou na rede.', 'Transaction failed on-chain.'))
     else toast.warning(t('Ainda sem confirmação: mantida como pendente/revisão.', 'Not confirmed yet: kept pending/review.'))
   }
 
-  const reconcile = (op: TreasuryOp) => {
+  const reconcile = async (op: TreasuryOp) => {
+    if (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused') {
+      const proof = await verifyAndSettle(op.id, true)
+      if (!proof.ok || proof.status !== 'confirmed') {
+        toast.warning(t('Aguardando evidência da Gateway.', 'Awaiting Gateway evidence.'))
+        return
+      }
+    }
     const r = reconcileAccounting(op.id)
     if (!r.ok) toast.error(r.error === 'not_confirmed' ? t('A liquidação on-chain ainda não está confirmada.', 'On-chain settlement is not confirmed yet.') : t('Operação não encontrada.', 'Operation not found.'))
     else if (r.status === 'settled' || r.status === 'partially_settled') toast.success(t('Contabilidade reconciliada.', 'Accounting reconciled.'))
@@ -138,11 +157,11 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
           subtitle={t('Últimas operações da tesouraria', 'Latest treasury operations')}
           action={
             <button
-              disabled={ops.length <= PAGE}
-              onClick={() => setShown(shown >= ops.length ? PAGE : ops.length)}
+              disabled={rows.length <= PAGE}
+              onClick={() => setShown(shown >= rows.length ? PAGE : rows.length)}
               className="flex shrink-0 items-center gap-1 text-sm font-semibold text-sky hover:underline disabled:cursor-default disabled:no-underline disabled:opacity-70"
             >
-              {shown >= ops.length && ops.length > PAGE ? t('Ver menos', 'View less') : t('Ver todas', 'View all')} <ArrowRight size={14} />
+              {shown >= rows.length && rows.length > PAGE ? t('Ver menos', 'View less') : t('Ver todas', 'View all')} <ArrowRight size={14} />
             </button>
           }
         />
@@ -155,7 +174,7 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
             {list.map((op) => (
               <tr key={op.id}>
                 <td className="py-3 pl-5 pr-2">
-                  <div className="font-medium">{kindLabel(op, own)}</div>
+                  <div className="font-medium">{kindLabel(op.row.kind)}</div>
                   <div className="max-w-[150px] truncate text-xs text-subtle">
                     {op.note}
                     {op.recipient ? ` · ${shortAddr(op.recipient)}` : ''}
@@ -166,13 +185,13 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
                 </td>
                 <td className="num px-2 py-3 text-right font-semibold">{usdcFmt(op.amount)}</td>
                 <td className="num whitespace-nowrap px-2 py-3 text-xs text-muted">
-                  <div>{whenDate(op.date)}</div>
-                  <div className="text-subtle">{whenTime(op.date)}</div>
+                  <div>{whenDate(op.date,zone)}</div>
+                  <div className="text-subtle">{whenTime(op.date,zone)}</div>
                 </td>
                 <td className="py-3 pl-2 pr-5">
                   <div className="flex flex-wrap items-center gap-1">
-                    <StatusBadge op={op} />
-                    <Actions op={op} onVerify={verify} onReconcileAccounting={reconcile} />
+                    {op.operation ? <StatusBadge op={op.operation} /> : <Badge tone={op.row.confirmed ? 'ok':'warn'}>{op.row.confirmed ? t('Confirmada','Confirmed') : t('Requer revisão','Requires review')}</Badge>}
+                    {op.operation && <Actions op={op.operation} onVerify={verify} onReconcileAccounting={reconcile} />}
                   </div>
                 </td>
               </tr>
@@ -181,7 +200,7 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
         </table>
       </div>
 
-      {ops.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 py-10 text-center">
           <Layers size={38} className="mb-1 text-subtle" strokeWidth={1.3} />
           <p className="text-sm font-semibold">{t('Nenhuma operação registrada', 'No operations recorded')}</p>
@@ -195,17 +214,17 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
             <li key={op.id} className="space-y-1.5 p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold">{kindLabel(op, own)}</div>
+                  <div className="text-sm font-semibold">{kindLabel(op.row.kind)}</div>
                   <div className="truncate text-xs text-subtle">{op.note}</div>
                 </div>
                 <div className="num shrink-0 text-sm font-semibold">{usdcFmt(op.amount)} USDC</div>
               </div>
               <Route op={op} />
               <div className="flex items-center justify-between gap-2">
-                <span className="num text-xs text-muted">{when(op.date)}</span>
+                <span className="num text-xs text-muted">{when(op.date,zone)}</span>
                 <span className="flex items-center gap-1">
-                  <StatusBadge op={op} />
-                  <Actions op={op} onVerify={verify} onReconcileAccounting={reconcile} />
+                  {op.operation ? <StatusBadge op={op.operation} /> : <Badge tone={op.row.confirmed ? 'ok':'warn'}>{op.row.confirmed ? t('Confirmada','Confirmed') : t('Requer revisão','Requires review')}</Badge>}
+                  {op.operation && <Actions op={op.operation} onVerify={verify} onReconcileAccounting={reconcile} />}
                 </span>
               </div>
             </li>
@@ -213,10 +232,10 @@ export function ActivityTable({ ops, own }: { ops: TreasuryOp[]; own?: string })
         </ul>
       )}
 
-      {ops.length > shown ? (
+      {rows.length > shown ? (
         <div className="mt-auto border-t border-line p-3 text-center">
           <button onClick={() => setShown((n) => n + PAGE)} className="text-sm font-semibold text-sky hover:underline">
-            {t('Ver mais', 'View more')} ({ops.length - shown})
+            {t('Ver mais', 'View more')} ({rows.length - shown})
           </button>
         </div>
       ) : null}

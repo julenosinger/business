@@ -83,6 +83,7 @@ export interface SaleInput {
   cogs: number
   method: 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
   canceled?: boolean
+  immediateReceipt?: boolean
 }
 
 /** Venda: receita (e CMV). A baixa de contas a receber é outro evento, para nunca reconhecer a receita duas vezes. */
@@ -93,7 +94,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
   const amountMinor = minorOf(sale.total, currency)
   if (amountMinor === null) return { ok: false, reason: 'invalid_amount' }
   const cogsMinor = sale.cogs > 0 ? (minorOf(sale.cogs, currency) ?? '0') : '0'
-  const paidNow = sale.method !== 'prazo'
+  const paidNow = sale.immediateReceipt === true && sale.method !== 'prazo' && sale.method !== 'usdc'
   return {
     ok: true,
     draft: make(ledger, {
@@ -103,7 +104,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
       accountingDate: sale.date,
       currency,
       amountMinor,
-      payload: { paidNow, settleIn: sale.method === 'usdc' && currency === 'USDC' ? 'usdc_wallet' : 'cash', cogsMinor, ...(opts?.imported ? { imported: true } : {}) },
+      payload: { paidNow, settleIn: 'cash', cogsMinor, ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }
@@ -135,7 +136,7 @@ export function settlementEvent(ledger: LedgerState, s: SettlementInput, currenc
       accountingDate: s.date,
       currency,
       amountMinor,
-      payload: { settleIn: s.settleIn, ...(opts?.imported ? { imported: true } : {}) },
+      payload: { accountId: s.accountId, settleIn: s.settleIn, ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }

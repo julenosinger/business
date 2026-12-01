@@ -1,3 +1,5 @@
+import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
+import {treasuryReportKpis,treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
 import { AlertTriangle, ArrowLeftRight, BookOpen, Download, Pencil, PiggyBank, Plus, Receipt, Scale, Trash2, TrendingUp } from 'lucide-react'
 import { Badge, Button, Empty, Field, Modal, TableWrap, inputCls, td, th } from '@/components/ui'
@@ -16,7 +18,7 @@ import { useStore } from '@/lib/store'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { useUrlParam } from '@/lib/router'
-import { entriesForEnvironment, expensesByCategoryForEnvironment, inPeriod, kpisForEnvironment, monthPeriod, salesForEnvironment, type Period } from '@/lib/selectors'
+import { entriesForEnvironment, inPeriod, monthPeriod, salesForEnvironment, type Period } from '@/lib/selectors'
 import { fmtDate, downloadCsv, iso, money, parseNum, today } from '@/lib/format'
 import { cat, t } from '@/lib/i18n'
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, CAT_PURCHASE, CAT_SALES, type Entry } from '@/lib/types'
@@ -25,7 +27,7 @@ type Range = 'month' | 'prev' | 'year'
 
 export function periodFor(range: Range): Period {
   if (range === 'year') {
-    const y = new Date().getFullYear()
+    const y = Number(today().slice(0, 4))
     return { from: iso(new Date(y, 0, 1)), to: iso(new Date(y, 11, 31)), label: String(y) }
   }
   return monthPeriod(range === 'month' ? 0 : -1)
@@ -139,8 +141,8 @@ export function Accounting() {
   // Foco vindo do "Ver no razão" em outra tela: abre a aba do Razão Geral (sem setState em efeito).
   if (ledgerFocus && tab !== 'ledger') setTab('ledger')
   const period = periodFor(range)
-  const k = kpisForEnvironment(data, network, period)
-  const cats = expensesByCategoryForEnvironment(data, network, period).filter((c) => c.category !== CAT_PURCHASE && c.category !== CAT_SALES)
+  const k = treasuryReportKpis(data, network, period)
+  const cats = treasuryReportExpenses(data, network, period).filter((c) => c.category !== CAT_PURCHASE && c.category !== CAT_SALES)
   const salesRev = salesForEnvironment(data, network).filter((s) => !s.canceledAt && inPeriod(s.date, period)).reduce((s, x) => s + x.total, 0)
   const entries = entriesForEnvironment(data, network).filter((e) => inPeriod(e.date, period) && (filter === 'all' || e.type === filter))
   const shown = entries.slice(0, limit)
@@ -283,13 +285,14 @@ export function Accounting() {
         <KpiTile
           tone="sky"
           icon={<ArrowLeftRight size={20} />}
-          label={t('Fluxo de caixa', 'Cash flow')}
+          label={t('Fluxo de caixa comercial', 'Commercial cash flow')}
           value={money(net)}
           valueTone={net < 0 ? 'bad' : undefined}
           sub={`+${money(k.inflow)} / -${money(k.outflow)}`}
         />
       </div>
 
+      <CashFlowDetails data={data} period={period} />
       <div className="grid gap-4 sm:gap-5 lg:grid-cols-2">
           <TCard className="h-full p-4 sm:p-5">
             <PanelTitle icon={<Scale size={18} />} title={t('DRE', 'Income statement')} subtitle={period.label} />
@@ -302,6 +305,8 @@ export function Accounting() {
               {cats.map((c) => (
                 <DreRow key={c.category} label={`(-) ${cat(c.category)}`} value={-c.total} />
               ))}
+              {k.additionalIncome !== 0 && <DreRow label={t('Recebimentos adicionais classificados','Classified additional receipts')} value={k.additionalIncome} />}
+              {k.unconverted.map(({code, amount}) => <p key={code} className="text-xs text-muted">{t('Aguardando câmbio','Awaiting FX')} · {amount} {code}</p>)}
               <DreRow label={t('Lucro líquido', 'Net profit')} value={k.profit} strong tone={k.profit >= 0 ? 'ok' : 'bad'} />
             </div>
             <p className="mt-3 text-xs text-subtle text-pretty">
