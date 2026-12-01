@@ -1,17 +1,19 @@
+import { chargeBreakdown } from '../payment-tag'
 import type { AppData, CurrencyCode } from '../types'
 import { businessDate } from '../business-date'
 import { receiptCompletesShipment, transitionShipment } from '../logistics'
 import { can } from './auth'
 import { activeJournal, journalNet } from './obligations'
-import { isDateClosed, postEvent, reverseEntry, type Ctx } from './engine'
+import { isDateClosed, postEvent, reverseEntry, withAudit, type Ctx } from './engine'
 import { recoverOpening } from './opening-stock'
 import { depositDifference, receiptJournalMatches } from './direct-receipt'
 import { applyReconciliation, planReconciliation } from './reconcile-missing'
 import { fromNumber } from './money'
 import type { EventDraft } from './types'
 
-export const differenceCategories = ['revenue_other', 'tax_payable', 'equity'] as const
+export const differenceCategories = ['customer_refund', 'revenue_other', 'tax_payable', 'equity'] as const
 export type RecoveryAction =
+  | {kind:'tag_policy'; enable:boolean; document:string}
   | { kind: 'delivery'; id: string }
   | { kind: 'journal'; id: string }
   | { kind: 'opening'; id: string; cost: string; currency: CurrencyCode; document: string }
@@ -73,6 +75,14 @@ export function deliveryReady(d: AppData, ship: AppData['shipments'][number]): b
 
 export function recoverOperation(d: AppData, action: RecoveryAction, ctx: Ctx): AppData {
   if (ctx.actor.kind !== 'user') return d
+  if (action.kind === 'tag_policy') {
+    const document = action.document.trim()
+    if (!can(ctx.actor.role,'rules.manage') || document.length < 3) return d
+    const current = d.ledger.paymentTagPolicy
+    if (!action.enable && !current || action.enable && current?.document === document) return d
+    const paymentTagPolicy = action.enable ? {orgId:d.ledger.orgId,credit:'customer_refund' as const,authorizedBy:ctx.actor.id,effectiveAt:ctx.now,document} : undefined
+    return {...d,ledger:withAudit({...d.ledger,paymentTagPolicy},ctx,'flag.changed','payment_tag_refund=' + action.enable + ' · ' + document)}
+  }
   if (action.kind === 'journal') {
     if (!can(ctx.actor.role,'entry.post')) return d
     const plan = planReconciliation(d).find(i => i.key === action.id && i.status === 'ready')
@@ -110,10 +120,29 @@ export function recoverOperation(d: AppData, action: RecoveryAction, ctx: Ctx): 
   }
   const plan = differencePlan(d, action.id)
   if (!plan || plan.classified || !differenceCategories.includes(action.credit)) return d
+  const split = chargeBreakdown(plan.request)
+  if ((split.tag || split.historicalCandidate) && action.credit !== 'customer_refund' && action.credit !== 'revenue_other') return d
+  return postDifference(d,plan,action.credit,action.document,ctx)
+}
+
+function postDifference(d: AppData, plan: NonNullable<ReturnType<typeof differencePlan>>,
+  credit: typeof differenceCategories[number], document: string, ctx: Ctx, policyAt?: string) {
   const date = businessDate(ctx.now, d.settings.accountingTimeZone)
   const result = postEvent(d.ledger, { orgId: d.ledger.orgId, environment: 'mainnet', currency: 'USDC', type: 'adjustment',
     accountingDate: date, occurredAt: ctx.now, idempotencyKey: plan.key, amountMinor: plan.delta.toString(), confirmation: 'confirmed',
-    source: { module: 'adjustment', recordId: action.id }, payload: { debit: 'unallocated_receipt', credit: action.credit, reason: action.document,
-      correctsEntryId: plan.entry.id, requestId: action.id, txRef: plan.request.txHash! } }, ctx)
+    source: { module: 'adjustment', recordId: plan.request.id }, payload: { debit: 'unallocated_receipt', credit, reason: document, ...(policyAt ? {policyAt} : {}),
+      correctsEntryId: plan.entry.id, requestId: plan.request.id, txRef: plan.request.txHash! } }, ctx)
   return result.ok && !result.duplicate ? { ...d, ledger: result.ledger } : d
+}
+
+
+export function applyTagPolicy(d: AppData, r: AppData['requests'][number], ctx: Ctx): AppData {
+  const policy = d.ledger.paymentTagPolicy
+  if (!policy || policy.orgId !== d.ledger.orgId || policy.credit !== 'customer_refund' || !policy.authorizedBy || !policy.document?.trim() ||
+      !(Date.parse(r.createdAt) >= Date.parse(policy.effectiveAt))) return d
+  const split = chargeBreakdown(r)
+  if (!split.tag || split.unidentified !== 0n || split.requested !== split.received) return d
+  const plan = differencePlan(d,r.id)
+  if (!plan || plan.classified || plan.delta !== split.tag) return d
+  return postDifference(d,plan,policy.credit,policy.document,ctx,policy.effectiveAt)
 }

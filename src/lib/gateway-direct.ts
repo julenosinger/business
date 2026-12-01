@@ -71,7 +71,7 @@ export type GatewayDirectSettleReason = GatewayDirectRejection | 'not_found' | '
 export type GatewayDirectSettleResult = { ok: true } | { ok: false; reason: GatewayDirectSettleReason }
 
 /** Campos financeiros IMUTÁVEIS de uma cobrança `gateway_direct` (não podem mudar após a criação). */
-export const GATEWAY_DIRECT_IMMUTABLE_FIELDS = ['amount', 'recipient', 'depositor', 'paymentRail', 'chainId', 'chainKey', 'accountId', 'fiatAmount', 'quotedUsdcMinor', 'depositAccountingDate', 'depositEvidence', 'txHash', 'paidAt', 'payer', 'explorerUrl'] as const
+export const GATEWAY_DIRECT_IMMUTABLE_FIELDS = ['amount', 'recipient', 'depositor', 'paymentRail', 'chainId', 'chainKey', 'accountId', 'fiatAmount', 'quotedUsdcMinor', 'paymentTag', 'depositAccountingDate', 'depositEvidence', 'txHash', 'paidAt', 'payer', 'explorerUrl'] as const
 
 /**
  * Valida a integridade de uma cobrança `gateway_direct` contra a configuração institucional atual.

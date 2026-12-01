@@ -24,7 +24,7 @@ const SUBTYPE_CLASS: Record<AccountSubtype, AccountClass | 'any'> = {
   receivable: 'asset',
   inventory: 'asset',
   supplier_advance: 'asset',
-  unallocated_receipt: 'liability',
+  unallocated_receipt: 'liability', customer_refund: 'liability',
   payable: 'liability',
   payroll_payable: 'liability',
   tax_payable: 'liability',

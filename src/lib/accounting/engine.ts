@@ -89,7 +89,7 @@ export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, or
   const flags = raw.flags?.adapters ? { adapters: { ...base.flags.adapters, ...raw.flags.adapters } } : base.flags
   const chart = Array.isArray(raw.chart) && raw.chart.length > 0 && validateChart(raw.chart).length === 0 ? raw.chart : base.chart
   let migratedChart = chart
-  for (const subtype of ['supplier_advance', 'unallocated_receipt'] as const) {
+  for (const subtype of ['supplier_advance', 'unallocated_receipt', 'customer_refund'] as const) {
     const required = accountBySubtype(base, subtype)!
     if (!migratedChart.some((a) => a.subtype === subtype || a.code === required.code)) {
       const parent = migratedChart.some((a) => a.code === required.parent && a.class === required.class) ? required.parent : undefined
@@ -486,6 +486,8 @@ export function reverseEntry(ledger: LedgerState, entryId: string, reason: strin
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface FeeInput {
+  evidenceKind?: FeeRecord['evidenceKind']
+  environment?: Environment
   source: { module: SourceModule; recordId: string }
   kind: FeeKind
   status: 'estimated' | 'confirmed'
@@ -504,6 +506,7 @@ function postFeeEvent(ledger: LedgerState, fee: FeeRecord, accountingDate: strin
     orgId: ledger.orgId,
     idempotencyKey: `fee:${fee.dedupeKey}`,
     type: 'fee.confirmed',
+    environment:fee.environment,
     source: { module: 'fees', recordId: fee.id },
     occurredAt: ctx.now,
     accountingDate,
@@ -530,6 +533,8 @@ export function registerFee(ledger: LedgerState, input: FeeInput, ctx: Ctx): OpR
   }
   const fee: FeeRecord = {
     id: nextSeq(ledger.fees, 'FEE'),
+    ...(input.environment ? {environment:input.environment} : {}),
+    ...(input.evidenceKind ? {evidenceKind:input.evidenceKind} : {}),
     dedupeKey,
     source: input.source,
     kind: input.kind,

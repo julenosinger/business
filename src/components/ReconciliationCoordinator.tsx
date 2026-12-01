@@ -16,12 +16,14 @@ const MAX_CONCURRENT = 2
  * - Nunca reenvia transações: apenas verifica e baixa (via `verifyAndSettle`, que é single-flight).
  */
 export function ReconciliationCoordinator() {
-  const { data, verifyAndSettle } = useStore()
+  const { data, verifyAndSettle, checkBurnFee } = useStore()
+  const feeRef = useRef(checkBurnFee)
   const dataRef = useRef(data)
   const verifyRef = useRef(verifyAndSettle)
 
   // "Latest ref": mantém referências atualizadas sem reexecutar o coordenador.
   useEffect(() => {
+    feeRef.current = checkBurnFee
     dataRef.current = data
     verifyRef.current = verifyAndSettle
   })
@@ -40,6 +42,12 @@ export function ReconciliationCoordinator() {
           if (state.cancelled) break
           await Promise.allSettled(ids.slice(i, i + MAX_CONCURRENT).map((id) => verifyRef.current(id)))
         }
+        const fees = dataRef.current.treasuryOps.filter(o=>o.monitorBurnFee && !o.burnFee && o.status==='confirmed' &&
+          o.kind==='spend' && !!o.txHash && o.chain===(o.destChain ?? o.chain))
+        for (let i=0;i<fees.length && !state.cancelled;i+=MAX_CONCURRENT) {
+          await Promise.allSettled(fees.slice(i,i+MAX_CONCURRENT).map(op=>feeRef.current(op.id)))
+        }
+
       } finally {
         state.running = false
       }

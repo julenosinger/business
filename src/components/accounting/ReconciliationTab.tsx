@@ -1,3 +1,5 @@
+import { usdcFmt } from '@/lib/format'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { ReceiptEvidence, ReconciliationAction } from './ReconciliationAction'
 import { useMemo, useState } from 'react'
 import { useAccount } from 'wagmi'
@@ -75,13 +77,14 @@ function AutoPostingPanel() {
 function BalanceViews() {
   const { data } = useStore()
   const { address } = useAccount()
-  const gw = useGatewayBalances(address)
+  const balanceOwner = gatewayDirectDepositor(data.settings,'mainnet') ?? address
+  const gw = useGatewayBalances(balanceOwner)
   const tb = trialBalance(data.ledger, { currency: 'USDC' })[0]
   const bal = (code: string): string => {
     const v = tb?.rows.find((r) => r.code === code)?.balance ?? 0n
     return formatCurrency(Number(formatDecimal(v, 'USDC')), 'USDC')
   }
-  const onchain = !address ? t('Conecte a carteira', 'Connect wallet') : gw.isLoading ? t('Consultando…', 'Loading…') : gw.isError ? t('Indisponível', 'Unavailable') : formatCurrency(gw.data?.total ?? 0, 'USDC')
+  const onchain = !balanceOwner ? t('Conecte a carteira', 'Connect wallet') : gw.isLoading ? t('Consultando…', 'Loading…') : !gw.data ? t('Indisponível', 'Unavailable') : usdcFmt(gw.data.confirmed) + ' USDC' + (gw.isError ? ' · ' + t('Último conhecido','Last known') : '')
   const cards: [string, string, string][] = [
     [t('Saldo unificado no Gateway', 'Gateway unified balance'), onchain, t('Lido do Circle Gateway (confirmado)', 'Read from Circle Gateway (confirmed)')],
     [t('Contábil: Gateway (1020)', 'Accounting: Gateway (1020)'), bal('1020'), t('Só inclui operações já confirmadas por você', 'Only operations you confirmed')],

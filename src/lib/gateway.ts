@@ -66,48 +66,54 @@ export const gatewayChainsFor = (_network: NetworkId): GatewayChain[] => GATEWAY
 export interface GatewayBalances {
   /** Saldo confirmado (disponível para novas operações). */
   total: number
+  unified: string | null
+  confirmed: string
+  asOf: string
   /** Depósitos ainda em confirmação. null quando a consulta de pendentes não está disponível. */
   pending: number | null
   byChain: { key: string; label: string; amount: number; exact: Amount }[]
 }
 
-function toAmount(value: string): Amount {
-  try {
-    return Amount.parse(value, USDC_DECIMALS)
-  } catch {
-    return Amount.zero(USDC_DECIMALS)
+type BalanceResponse = Awaited<ReturnType<typeof appKit.unifiedBalance.getBalances>>
+
+function balanceAmount(value: string): Amount {
+  const amount = Amount.parse(value, USDC_DECIMALS)
+  if (amount.raw < 0n) throw Error('negative_gateway_balance')
+  return amount
+}
+
+export function normalizeGatewayBalance(res: BalanceResponse, address: string): GatewayBalances {
+  const confirmed = balanceAmount(res.totalConfirmedBalance)
+  const pending = res.totalPendingBalance === undefined ? null : balanceAmount(res.totalPendingBalance)
+  if (res.token !== 'USDC' || !Array.isArray(res.breakdown) || res.breakdown.length > 1) throw Error('invalid_gateway_scope')
+  const byChain: GatewayBalances['byChain'] = []
+  let sum = Amount.zero(USDC_DECIMALS)
+  for (const account of res.breakdown) {
+    if (account.depositor.toLowerCase() !== address.toLowerCase()) throw Error('wrong_gateway_depositor')
+    for (const row of account.breakdown) {
+      const key = String(row.chain)
+      if (byChain.some(b => b.key === key)) throw Error('duplicate_balance')
+      const exact = balanceAmount(row.confirmedBalance)
+      byChain.push({key,label:chainByKey(key)?.label ?? key,amount:Number(exact.toString()),exact})
+      sum = sum.add(exact)
+    }
   }
+  if (sum.raw !== confirmed.raw) throw Error('incomplete_gateway_balance')
+  return { total:Number(confirmed.toString()), confirmed:confirmed.toString(), pending:pending ? Number(pending.toString()) : null,
+    unified:pending ? confirmed.add(pending).toString() : null, byChain:byChain.sort((a,b)=>b.amount-a.amount),asOf:new Date().toISOString() }
 }
 
 export function useGatewayBalances(address: Address | undefined) {
   const network = useNetwork()
-  const networkType = network === 'mainnet' ? 'mainnet' : 'testnet'
   return useQuery<GatewayBalances>({
-    queryKey: ['gateway-balances', address, networkType],
-    enabled: Boolean(address),
-    refetchInterval: 30_000,
-    queryFn: async () => {
-      if (!address) return { total: 0, pending: 0, byChain: [] }
-      let pending: number | null = null
-      let res: Awaited<ReturnType<typeof appKit.unifiedBalance.getBalances>>
-      try {
-        res = await appKit.unifiedBalance.getBalances({ sources: { address }, networkType, includePending: true })
-        pending = Number(toAmount(String((res as { totalPendingBalance?: string }).totalPendingBalance ?? '0')).toString())
-      } catch {
-        // Se a consulta de pendentes falhar, mantém o saldo confirmado e marca pendentes como indisponível.
-        res = await appKit.unifiedBalance.getBalances({ sources: { address }, networkType })
-      }
-      const map = new Map<string, Amount>()
-      for (const account of res.breakdown) {
-        for (const row of account.breakdown) {
-          const key = String(row.chain)
-          map.set(key, (map.get(key) ?? Amount.zero(USDC_DECIMALS)).add(toAmount(String(row.confirmedBalance))))
-        }
-      }
-      const byChain = [...map.entries()]
-        .map(([key, exact]) => ({ key, label: chainByKey(key)?.label ?? key.replace(/_/g, ' '), amount: Number(exact.toString()), exact }))
-        .sort((a, b) => b.amount - a.amount)
-      return { total: Number(toAmount(String(res.totalConfirmedBalance)).toString()), pending, byChain }
+    queryKey:['gateway-balances',network,address?.toLowerCase()], enabled:!!address, refetchInterval:30_000,
+    queryFn:async () => {
+      if (!address) throw Error('missing_depositor')
+      const params = {sources:{address}, networkType:network}
+      let res: BalanceResponse
+      try { res = await appKit.unifiedBalance.getBalances({...params,includePending:true}) }
+      catch { res = await appKit.unifiedBalance.getBalances(params) }
+      return normalizeGatewayBalance(res,address)
     },
   })
 }
