@@ -19,7 +19,7 @@ import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { useUrlParam } from '@/lib/router'
 import { entriesForEnvironment, inPeriod, monthPeriod, salesForEnvironment, type Period } from '@/lib/selectors'
-import { fmtDate, downloadCsv, iso, money, parseNum, today } from '@/lib/format'
+import { marginPercent, fmtDate, downloadCsv, iso, money, parseNum, today } from '@/lib/format'
 import { cat, t } from '@/lib/i18n'
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, CAT_PURCHASE, CAT_SALES, type Entry } from '@/lib/types'
 
@@ -280,7 +280,7 @@ export function Accounting() {
           label={t('Lucro líquido', 'Net profit')}
           value={money(k.profit)}
           valueTone={k.profit < 0 ? 'bad' : undefined}
-          sub={margin === null ? t('Sem receita no período', 'No revenue in this period') : `${margin.toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}`}
+          sub={margin === null ? t('Sem receita no período', 'No revenue in this period') : `${marginPercent(margin)} ${t('de margem', 'margin')}`}
         />
         <KpiTile
           tone="sky"

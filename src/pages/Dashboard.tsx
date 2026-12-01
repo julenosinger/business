@@ -15,7 +15,7 @@ import { useNav } from '@/lib/nav'
 import { useGatewayBalances } from '@/lib/gateway'
 import { useNetwork } from '@/lib/network'
 import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, monthPeriod, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
-import { fmtDate, daysUntil, money, num, pct, usdcFmt } from '@/lib/format'
+import { marginPercent, fmtDate, daysUntil, money, pct, usdcFmt } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { daysSinceBackup, exportBackup } from '@/lib/backup'
 
@@ -156,7 +156,7 @@ export function Dashboard() {
           sub={
             <>
               <Delta value={delta(cur.profit, old.profit)} />
-              {margin !== null ? <span className="text-subtle">{t('margem', 'margin')} {num(margin)}%</span> : null}
+              {margin !== null ? <span className="text-subtle">{t('margem', 'margin')} {marginPercent(margin)}</span> : null}
             </>
           }
         />

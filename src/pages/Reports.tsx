@@ -12,7 +12,7 @@ import { periodFor, rangeTabs } from '@/pages/Accounting'
 import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, productsForEnvironment, salesForEnvironment, topProductsForEnvironment } from '@/lib/selectors'
-import { fmtDate, downloadCsv, money, num } from '@/lib/format'
+import { marginPercent, fmtDate, downloadCsv, money, num } from '@/lib/format'
 import { cat, t } from '@/lib/i18n'
 
 const COLORS = [C.accent, C.ok, C.warn, C.bad, '#8b7bd8', '#3aa6b0', '#d1679f']
@@ -93,7 +93,7 @@ export function Reports() {
         <KpiTile tone="ok" icon={<TrendingUp size={20} />} label={t('Receita', 'Revenue')} value={money(k.revenue)} sub={period.label} />
         <KpiTile tone="sky" icon={<Wallet size={20} />} label={t('Lucro bruto', 'Gross profit')} value={money(k.grossProfit)} valueTone={k.grossProfit < 0 ? 'bad' : undefined} sub={t('Receita menos custo das mercadorias', 'Revenue minus cost of goods')} />
         <KpiTile tone="violet" icon={<PiggyBank size={20} />} label={t('Lucro líquido', 'Net profit')} value={money(k.profit)} valueTone={k.profit < 0 ? 'bad' : undefined} sub={k.profit < 0 ? t('Resultado negativo no período', 'Negative result in the period') : t('Após custos e despesas', 'After costs and expenses')} />
-        <KpiTile tone="warn" icon={<Percent size={20} />} label={t('Margem líquida', 'Net margin')} value={`${num(margin)}%`} valueTone={margin < 0 ? 'bad' : undefined} sub={k.revenue > 0 ? t('Lucro líquido sobre a receita', 'Net profit over revenue') : t('Sem receita no período', 'No revenue in this period')} />
+        <KpiTile tone="warn" icon={<Percent size={20} />} label={t('Margem líquida', 'Net margin')} value={marginPercent(margin)} valueTone={margin < 0 ? 'bad' : undefined} sub={k.revenue > 0 ? t('Lucro líquido sobre a receita', 'Net profit over revenue') : t('Sem receita no período', 'No revenue in this period')} />
       </div>
 
       <div className="grid items-stretch gap-4 sm:gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">

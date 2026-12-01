@@ -99,3 +99,8 @@ test('an unassigned refund movement needs a uniquely linked cancellation in the 
   d.sales[0].environment='testnet'
   expect(openingCandidates(d)).toHaveLength(0)
 })
+
+test('net margin retains four financial decimal places in the active locale', async () => {
+  const {marginPercent}=await import('../src/lib/format')
+  expect(marginPercent(17.4321).replace(/[^0-9]/g,'')).toBe('174321')
+})
