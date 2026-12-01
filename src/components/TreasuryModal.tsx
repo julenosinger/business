@@ -1,3 +1,4 @@
+import { paymentPrefill } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { useAccount, useReadContract, useSwitchChain } from 'wagmi'
 import { erc20Abi, type EIP1193Provider } from 'viem'
@@ -59,7 +60,7 @@ function ChainSelect({ value, onChange, label, options }: { value: string; onCha
 export function TreasuryModal({ mode, account, balances, defaultRecipient, onClose }: Props) {
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
-  const { data, addTreasuryOp, preparePayment, updateContact, updateEmployee } = useStore()
+  const { data, addTreasuryOp, reserveSalary, submitSalary, preparePayment, updateContact, updateEmployee } = useStore()
   const network = useNetwork()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [amountText, setAmountText] = useState('')
@@ -77,7 +78,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
     setConfirmed(false)
     setSaveWallet(true)
     const rate = usdcRateOf(data.settings)
-    setAmountText(account && rate && rate > 0 ? toUsdc(account.amount, rate).toFixed(2) : '')
+    setAmountText(account ? paymentPrefill(data, account) ?? (rate && rate > 0 ? toUsdc(account.amount, rate).toFixed(2) : '') : '')
     setRecipient(defaultRecipient)
     const best = balances?.byChain[0]?.key
     setChainKey(mode === 'spend' && best ? best : arcGatewayKeyOf(network))
@@ -132,6 +133,9 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           return
         }
         const to = recipient.trim()
+        const reservation = account?.source === 'payroll' ? await reserveSalary({kind:'spend',accountId:account.id,chain:origin.key,
+          destChain:destChain.key,amount:amountStr,wallet:address,recipient:to,note:account.description}) : undefined
+        if (account?.source === 'payroll' && !reservation) throw Error(t('Confira o saldo da obrigação, beneficiário, câmbio e envios pendentes.', 'Check outstanding salary, beneficiary, FX and pending submissions.'))
         const res = await appKit.unifiedBalance.spend({
           from: { adapter, allocations: { amount: amountStr, chain: origin.key } },
           to: { chain: destChain.key, recipientAddress: to, useForwarder: true },
@@ -139,8 +143,8 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
         })
         // A resposta do SDK prova a SUBMISSÃO, não a liquidação final: registra como pendente.
         // A baixa da conta só ocorre após verificação independente (verifyAndSettle).
-        addTreasuryOp({
-          kind: 'spend',
+        const operation = {
+          kind: 'spend' as const,
           chain: origin.key,
           destChain: destChain.key,
           amount: amountStr,
@@ -148,12 +152,16 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           explorerUrl: res.explorerUrl,
           recipient: to,
           accountId: account?.id,
-          status: 'pending',
+          status: 'pending' as const,
           wallet: address,
           ...(res.transferId ? { transferId: res.transferId } : {}),
           ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
           note: account ? account.description : t('Envio de USDC', 'USDC transfer'),
-        })
+        }
+        if (reservation) {
+          if (!await submitSalary(reservation, {txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
+            throw Error(t('Submissão requer recuperação pelo comprovante.', 'Submission requires receipt recovery.'))
+        } else addTreasuryOp(operation)
         // Prepara (persiste o ambiente escolhido) a obrigação, mesmo que a baixa só ocorra após verificação.
         if (account) preparePayment(account.id, network)
         if (account && newWallet && saveWallet) {

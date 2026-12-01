@@ -2,7 +2,7 @@ import { createPublicClient, decodeEventLog, http, pad, parseAbiItem, type Hex }
 import { getChain, getUsdc } from '../../onchain-facts'
 import { gatewayChainIdOf } from '../network'
 import { gatewayConfigFor } from '../gateway-config'
-import { gatewayDirectDepositor } from '../gateway-direct'
+import { attributable } from '../payroll-payment'
 import { gatewayOperationProof, readDepositReceipt } from '../gateway-operation-proof'
 import type { DepositReceipt } from '../gateway-deposit-proof'
 import type { AppData, TreasuryOp } from '../types'
@@ -114,7 +114,7 @@ export function bookBurnFee(d: AppData, id: string, reads: FeeReceipts, ctx: Ctx
     !op ||
     op.status !== 'confirmed' ||
     op.reviewReason === 'evidence_reused' ||
-    !eq(op.wallet, gatewayDirectDepositor(d.settings, 'mainnet') ?? '')
+    !attributable(d,op)
   )
     return d
   const evidence = gatewayBurnFee(op, reads)

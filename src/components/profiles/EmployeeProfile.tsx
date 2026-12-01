@@ -1,3 +1,4 @@
+import { payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { ArrowLeft, Briefcase, ClipboardList, Coins, Copy, Info, Pencil, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
@@ -48,7 +49,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
   }
 
   const payroll = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.employeeId === employee.id && !a.canceledAt).sort((a, b) => b.dueDate.localeCompare(a.dueDate))
-  const paidGroups = groupMoneyByCurrency(payroll.filter((a) => a.status === 'paid').map((a) => ({ amount: a.amount, currency: a.currency })))
+  const paidGroups = groupMoneyByCurrency(payroll.filter((a) => a.status === 'paid' && !payrollNeedsProof(data,a)).map((a) => ({ amount: a.amount, currency: a.currency })))
   const openGroups = groupMoneyByCurrency(payroll.filter((a) => a.status === 'open').map((a) => ({ amount: accountOutstanding(a), currency: a.currency })))
 
   const copyWallet = () => {
@@ -193,7 +194,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
                       </div>
                       <div className="shrink-0 text-right">
                         <span className={`num text-sm font-semibold ${a.status === 'open' ? 'text-bad' : 'text-ok'}`}>{formatValue(a.amount, a.currency)}</span>
-                        <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>
+                        {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>}
                       </div>
                     </li>
                   ))}
@@ -233,7 +234,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
                   </div>
                   <div className="shrink-0 text-right">
                     <p className={`num text-sm font-semibold ${a.status === 'open' ? 'text-bad' : 'text-ok'}`}>{formatValue(a.amount, a.currency)}</p>
-                    <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>
+                    {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>}
                   </div>
                 </li>
               ))}

@@ -1,7 +1,7 @@
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
   request: Request
-  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
+  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; GBOS_A32_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
 }
 
 export async function forwardApi({ request, env }: ApiContext, send: typeof fetch = fetch): Promise<Response> {
@@ -14,7 +14,8 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
   let upstream: URL
   try {
     const isolated = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.1-persistent-backend'
-    upstream = new URL((isolated ? env.GBOS_A31_PREVIEW_ORIGIN : env.GBOS_BACKEND_ORIGIN) ?? '')
+    const payrollPreview = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.2-payroll-treasury-integrity'
+    upstream = new URL((payrollPreview ? env.GBOS_A32_PREVIEW_ORIGIN : isolated ? env.GBOS_A31_PREVIEW_ORIGIN : env.GBOS_BACKEND_ORIGIN) ?? '')
     if (upstream.protocol !== 'https:' || upstream.origin === incoming.origin || upstream.username || upstream.password ||
         upstream.search || upstream.hash || upstream.pathname !== '/') return fail(503, 'backend_not_configured')
   } catch { return fail(503, 'backend_not_configured') }

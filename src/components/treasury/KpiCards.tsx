@@ -70,7 +70,7 @@ export function KpiCards({ connected, loading, failed, onRetry, balances, rate, 
         icon={<Activity size={20} />}
         label={t(`Atividade (${period} dias)`, `Activity (${period} days)`)}
         value={activityCount}
-        sub={t('Movimentos confirmados da Gateway', 'Confirmed Gateway movements')}
+        sub={t('Movimentos registrados no período', 'Movements recorded in period')}
       />
     </div>
   )

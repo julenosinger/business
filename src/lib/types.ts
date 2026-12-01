@@ -163,6 +163,7 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  payrollBeneficiary?: string
   id: string
   kind: 'payable' | 'receivable'
   description: string
@@ -260,6 +261,9 @@ export interface Employee {
 }
 
 export interface TreasuryOp {
+  payrollAuthorization?: {orgId:string; employeeId:string; month:string; amountMinor:string; beneficiary:string}
+  fundingDocument?: {orgId:string; depositor:string; txHash:string; reference:string}
+  payrollRecovery?: {originalSettlementId:string; document:string; actor:string; at:string}
   id: string
   date: string
   kind: 'deposit' | 'spend'
