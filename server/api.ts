@@ -23,6 +23,8 @@ export interface ApiConfig {
   depositors?: Partial<Record<'mainnet' | 'testnet', string>>
 }
 
+export class ForbiddenError extends Error {}
+
 export class UnauthorizedError extends Error {
   constructor() {
     super('unauthorized')

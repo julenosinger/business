@@ -86,18 +86,19 @@ export default async function handler(req: Request) {
 }
 ```
 
-> ⚠️ Nesse modo, o cookie de sessão precisa de `SameSite=None; Secure` e o CORS configurado
-> (`GBOS_ALLOWED_ORIGIN`), porque frontend e backend ficam em origens distintas. A solução
-> recomendada (um único serviço) evita essa complexidade.
+Com um proxy de mesma origem, o navegador usa um cookie host-only do frontend. Acesso direto entre origens exige uma configuração específica de CORS e cookies.
 
-### Cloudflare Pages (alternativa de proxy estático)
+### Cloudflare Pages com Bun HTTPS isolado
 
-`public/_redirects`:
+A função `functions/api/[[path]].ts` encaminha as APIs. A origem configurada deve usar HTTPS e conter apenas o esquema e o host. O navegador chama a própria origem do Pages. O proxy encaminha o cookie de sessão e a defesa CSRF, filtra os demais cookies e rejeita redirecionamentos e respostas HTML. O cookie da aplicação é host-only, HttpOnly, Secure e SameSite=Lax no Preview hospedado.
 
-```text
-/api/*  https://seu-backend.up.railway.app/api/:splat  200
-/*      /index.html                                   200
-```
+Na branch `work/erp-2.0.1a.3.1-persistent-backend`, usar **GBOS_A31_PREVIEW_ORIGIN** apenas nas variáveis de Preview e republicar a branch. Esse nome impede que deployments anteriores, que consultam `GBOS_BACKEND_ORIGIN`, passem a usar o banco desta fase. Em outros deployments o contrato existente continua usando `GBOS_BACKEND_ORIGIN`. O SHA do Pages vem no header `x-gbos-pages-release` das respostas encaminhadas. A saúde real do Bun informa seu próprio SHA, configurado no servidor.
+
+No Bun de Preview, configurar `GBOS_DEPLOYMENT=preview`, `GBOS_RELEASE` com o SHA, `GBOS_ORG_ID` exclusivo, `GBOS_DB_PATH` em volume persistente, `GBOS_ACCOUNTING_TIME_ZONE` da empresa, `GBOS_DEPOSITOR_MAINNET` da instituição e credenciais próprias de Preview. O caminho SQLite deve estar em disco local ao servidor que mantém o WAL. O blueprint Render atual usa serviço pago e disco de 1 GB. Confirmar o provedor e a autorização de custos antes de provisionar. O teste de saúde usa `/api/health`.
+
+O login original usa `GBOS_LOGIN_SECRET`. Para acessos individuais opcionais, guardar `GBOS_LOGIN_USERS` **somente como secret do Bun**, com uma lista JSON de objetos com `id`, `secret` e `permissions`. Cada usuário tem credencial própria e permissões `chat:write` e/ou `payments:write`. O navegador mantém o mesmo formulário. Rotacionar as credenciais ou permissões invalida as sessões daquele conjunto. Cada empresa e ambiente hospedados precisam de um banco e secrets exclusivos. O token administrativo permanece restrito aos operadores do servidor.
+
+Verificar o Preview com `python scripts/check-backend-preview.py ORIGEM_HTTPS SHA_DO_PAGES --backend-sha SHA_DO_BUN`. O teste consulta saúde, estado anônimo do chat e a proteção do razão e dos jobs. Ele falha se o Bun estiver indisponível ou o release divergir. As provas de reinicialização e processamento durável exigem acesso ao serviço e ao volume.
 
 ## Testes
 
