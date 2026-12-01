@@ -99,7 +99,7 @@ export function Treasury() {
   )
   const rate = usdcRateOf(data.settings)
   const appIsUsdc = data.settings.currency === 'USDC'
-  const history = treasuryMovements(visibleOps, visibleRequests, scope || undefined,data.ledger)
+  const history = treasuryMovements(visibleOps, visibleRequests, scope || undefined,data.ledger,institution)
   const identities = [...new Set([...visibleOps.map(o=>o.wallet),...visibleRequests.map(r=>r.depositor),institution].filter((a):a is string=>!!a).map(a=>a.toLowerCase()))]
   const movement = movementPeriod(history,period,asOf,data.settings.accountingTimeZone)
 

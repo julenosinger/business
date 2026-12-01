@@ -140,6 +140,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
                         peer=page.context.new_page()
                         peer.route("**/*",route_static)
                         peer.goto(origin)
+                        peer.locator("[data-nav-item]:visible").filter(has_text=re.compile("^Accounting")).first.click()
                         peer.get_by_text("Reconciliation",exact=True).first.click()
                         account_text=modal.locator("p").first.inner_text()
                         peers=peer.get_by_role("button",name="Review payment",exact=True)

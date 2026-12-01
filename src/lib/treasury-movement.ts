@@ -32,6 +32,7 @@ export function treasuryMovements(
   requests: PaymentRequest[],
   depositor?: string | null,
   ledger?: LedgerState,
+  institutionalRecipient?: string | null,
 ): Movement[] {
   const cfg = gatewayConfigFor('mainnet')
   const rows: Movement[] = []
@@ -127,7 +128,7 @@ export function treasuryMovements(
       bookedFee,
       id: 'op:' + op.id,
       operation: op,
-      kind: movementKind(op, depositor),
+      kind: movementKind(op, institutionalRecipient ?? depositor),
       date: proof?.confirmedAt ?? op.settledAt ?? op.date,
       direction: deposit ? 'in' : 'out',
       minor,

@@ -53,10 +53,18 @@ export function salaryInFlight(d: AppData, id: string) {
   )
 }
 
+export function gatewaySalary(d: AppData, a: Account) {
+  if (a.source !== 'payroll') return false
+  const beneficiary =
+    a.payrollBeneficiary ??
+    d.employees.find((e) => e.id === a.employeeId && e.environment === a.environment)?.wallet
+  return !!a.paymentNetwork || salaryInFlight(d, a.id) || (a.currency === 'USDC' && !!beneficiary)
+}
+
 export function payrollNeedsProof(d: AppData, a: Account) {
   if (a.source !== 'payroll' || a.status !== 'paid') return false
   const ops = d.treasuryOps.filter((o) => o.accountId === a.id && o.kind === 'spend')
-  if (!ops.length && !a.paymentNetwork && !a.treasuryTx) return false
+  if (!ops.length && !gatewaySalary(d, a) && !a.treasuryTx) return false
   if (!a.settlements?.length) return true
   return a.settlements.some(
     (s) =>

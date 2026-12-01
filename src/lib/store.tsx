@@ -1,5 +1,5 @@
 import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
-import { sameAddress, salaryAuthorization, salaryInFlight, payrollMonth, attributable } from './payroll-payment'
+import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attributable } from './payroll-payment'
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
 import { bookArcGas, type GasSource } from './accounting/arc-fee'
 import { ownDestination } from './treasury-selectors'
@@ -788,7 +788,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         toast.info(t('Aguardando o comprovante da cobrança Gateway.', 'Awaiting proof of the Gateway charge.'))
         return d
       }
-      if (acc.source === 'payroll' && !verified && (acc.paymentNetwork === 'mainnet' || salaryInFlight(d,id) || treasuryTx)) {
+      if (acc.source === 'payroll' && !verified && (gatewaySalary(d,acc) || treasuryTx)) {
         toast.info(t('Pagamento salarial aguardando verificação da Tesouraria.', 'Payroll payment awaits Treasury verification.'))
         return d
       }

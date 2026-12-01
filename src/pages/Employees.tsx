@@ -312,7 +312,7 @@ export function Employees() {
           <PanelTitle
             icon={<Coins size={18} />}
             title={t('Salários pendentes', 'Pending salaries')}
-            subtitle={t(`${openPayroll.length} pagamento(s) em aberto. Pague em USDC aqui ou marque como pago em Contas a pagar e receber.`, `${openPayroll.length} payment(s) open. Pay in USDC here or mark them paid in Payables and receivables.`)}
+            subtitle={t(`${openPayroll.length} pagamento(s) em aberto. Pagamentos pela Gateway são baixados após verificação.`, `${openPayroll.length} payment(s) open. Gateway payments settle after verification.`)}
           />
           {payrollAccounts.length > 0 ? (
             <div className="mt-4">

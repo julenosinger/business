@@ -1,4 +1,4 @@
-import { payrollNeedsProof,salaryInFlight } from '@/lib/payroll-payment'
+import { payrollNeedsProof,gatewaySalary } from '@/lib/payroll-payment'
 import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Banknote, Check, ClipboardList, Clock, Coins, FileText, HandCoins, Pencil, Plus, Receipt, Repeat, Search, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -368,7 +368,6 @@ export function Finance() {
     setLimit(30)
   }
 
-  const cashBlocked=(a:Account)=>a.source==='payroll' && (a.paymentNetwork==='mainnet' || salaryInFlight(data,a.id))
   const statusBadge = (a: Account) => {
     if(payrollNeedsProof(data,a)) return <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge>
     const d = daysUntil(a.dueDate)
@@ -409,7 +408,7 @@ export function Finance() {
           <Coins size={14} /> {t('Pagar em USDC', 'Pay in USDC')}
         </Button>
       ) : null}
-      {a.status === 'open' && !cashBlocked(a) ? (
+      {a.status === 'open' && !gatewaySalary(data,a) ? (
         <Button
           small
           variant="ghost"
@@ -421,7 +420,7 @@ export function Finance() {
           <Check size={14} /> {a.kind === 'payable' ? t('Paguei', 'Mark paid') : t('Recebi', 'Mark received')}
         </Button>
       ) : null}
-      {a.status === 'open' && !cashBlocked(a) ? (
+      {a.status === 'open' && !gatewaySalary(data,a) ? (
         <Button small variant="ghost" onClick={() => setPartial(a)}>
           {t('Parcial', 'Partial')}
         </Button>
