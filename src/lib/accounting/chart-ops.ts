@@ -23,6 +23,7 @@ const SUBTYPE_CLASS: Record<AccountSubtype, AccountClass | 'any'> = {
   usdc_gateway: 'asset',
   receivable: 'asset',
   inventory: 'asset',
+  supplier_advance: 'asset',
   payable: 'liability',
   payroll_payable: 'liability',
   tax_payable: 'liability',

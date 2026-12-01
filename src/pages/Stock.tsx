@@ -91,12 +91,14 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
   const editing = product && product !== 'new' ? product : null
   const suppliers = contactsForEnvironment(data, network).filter((c) => c.kind === 'supplier')
   const [tab, setTab] = useState<Tab>('general')
+  const [classifyOpening, setClassifyOpening] = useState(false)
   const [form, setForm] = useState<Form>(blank)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const key = product === null ? null : editing ? editing.id : 'new'
   if (key !== loadedFor) {
     setLoadedFor(key)
     setTab('general')
+    setClassifyOpening(false)
     setForm(editing ? fromProduct(editing) : blank)
   }
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
@@ -153,7 +155,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
       if (updateProduct(editing.id, base)) onClose()
     } else {
       const stock = Math.max(0, parseNum(form.stock) || 0)
-      if (addProduct({ ...base, cost, stock })) onClose()
+      if (addProduct({ ...base, cost, stock }, classifyOpening)) onClose()
     }
   }
 
@@ -255,6 +257,12 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
           <Field label={t('Quantidade disponível', 'Available quantity')} hint={editing ? t('Alterações de quantidade usam movimentação/ajuste de estoque.', 'Quantity changes use stock movement/adjustment.') : t('Estoque inicial.', 'Opening stock.')}>
             <input className={inputCls} inputMode="decimal" value={form.stock} onChange={set('stock')} readOnly={!!editing} disabled={!!editing} />
           </Field>
+          {!editing && parseNum(form.stock) > 0 && cost > 0 ? (
+            <label className="col-span-2 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={classifyOpening} onChange={(e) => setClassifyOpening(e.target.checked)} />
+              {t('Contabilizar como saldo de abertura comprovado', 'Post as a documented opening balance')}
+            </label>
+          ) : null}
           <Field label={t('Estoque mínimo', 'Minimum stock')}>
             <input className={inputCls} inputMode="decimal" value={form.minStock} onChange={set('minStock')} />
           </Field>

@@ -12,6 +12,7 @@ export type AccountSubtype =
   | 'usdc_gateway'
   | 'receivable'
   | 'inventory'
+  | 'supplier_advance'
   | 'payable'
   | 'payroll_payable'
   | 'tax_payable'
@@ -276,6 +277,8 @@ export interface AccountingPeriod {
 }
 
 export interface LedgerState {
+  /** Commercial orders awaiting delivery. These are limits on advances, not journal balances. */
+  purchaseOrders?: { purchaseId: string; accountId: string; orgId: string; environment: Environment; currency: CurrencyCode; amountMinor: string }[]
   orgId: string
   version: 1
   flags: LedgerFlags
@@ -297,6 +300,7 @@ export interface LedgerState {
 export type PostErrorCode =
   | 'org_mismatch'
   | 'agent_cannot_post'
+  | 'invalid_obligation_balance'
   | 'invalid_amount'
   | 'invalid_currency'
   | 'invalid_date'

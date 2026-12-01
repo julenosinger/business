@@ -1,3 +1,4 @@
+import { saleRepairPlans } from '@/lib/accounting/sale-repair'
 import { useMemo } from 'react'
 import { FileSearch, PackageCheck } from 'lucide-react'
 import { toast } from 'sonner'
@@ -34,12 +35,13 @@ const reasonText = (reason?: string): string => {
  * (que lançam automaticamente) não aparecem aqui.
  */
 export function RecoveryPanel() {
-  const { data, reconcileMissing } = useStore()
+  const { data, reconcileMissing, correctSaleRecognition } = useStore()
   const plan = useMemo(() => planReconciliation(data), [data])
   const ready = plan.filter((i) => i.status === 'ready')
   const review = plan.filter((i) => i.status === 'requires_review')
 
-  if (plan.length === 0) return null
+  const repairs = useMemo(() => saleRepairPlans(data), [data])
+  if (plan.length === 0 && !repairs.length) return null
 
   const apply = () => {
     if (ready.length === 0) return
@@ -58,6 +60,19 @@ export function RecoveryPanel() {
 
   return (
     <TCard className="overflow-hidden">
+      {repairs.map(({ entry, account, sale, closed }) => (
+        <div className="space-y-2 border-b border-line p-4 text-sm" key={entry.id}>
+          <strong>{t('Corrigir venda USDC contabilizada na carteira', 'Correct USDC sale recorded in wallet')}</strong>
+          <p>{entry.id} · {sale.id} · {account.id} · {entry.accountingDate}</p>
+          <p>{t('Débito original → corrigido', 'Original → corrected debit')}: 1010 → 1100 · {sale.total} USDC</p>
+          <p>{t('Evidência comercial', 'Commercial evidence')}: {account.description} · {account.amount} USDC</p>
+          <p>{t('Receita e CMV preservados', 'Revenue and COGS preserved')}: {sale.total} / {sale.cogs} USDC</p>
+          <Button small disabled={closed} onClick={() => {
+            if (!window.confirm(t('Autorizar estorno e novo lançamento desta venda?', 'Authorize reversal and replacement for this sale?'))) return
+            if (!correctSaleRecognition(entry.id)) toast.error(t('Revise a prévia atualizada.', 'Review the updated preview.'))
+          }}>{closed ? t('Período encerrado', 'Closed period') : t('Autorizar correção', 'Authorize correction')}</Button>
+        </div>
+      ))}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:px-5">
         <PanelTitle
           icon={<FileSearch size={18} />}

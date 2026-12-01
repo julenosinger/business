@@ -217,7 +217,8 @@ describe('tesouraria: pendente até revisão humana', () => {
     expect(all.find((i) => i.key === 'cashbook:g1')).toMatchObject({ state: 'pending', reason: 'pending_confirmation' }) // caixa aguarda o evento pendente
     const item = all.find((i) => i.state === 'pending' && i.key.startsWith('event:'))!
     expect(item.reason).toBe('pending_confirmation')
-    const ok = recordReview(settled.ledger, { itemKey: item.key, decision: 'confirmed', note: '', evidence: { txHash: '0xdef' } }, ctx)
+    expect(recordReview(settled.ledger, { itemKey: item.key, decision: 'confirmed', note: '', evidence: { txHash: '0xdef' } }, ctx).ok).toBe(false)
+    const ok = recordReview(settled.ledger, { itemKey: item.key, decision: 'confirmed', note: 'Valor, destino e crédito conferidos', evidence: { txHash: '0xdef' } }, ctx)
     expect(ok.ok).toBe(true)
     if (!ok.ok) return
     expect(trialBalance(ok.ledger, { currency: 'USDC' })[0]!.rows.find((r) => r.code === '2000')!.balance).toBe(0n)
@@ -502,7 +503,8 @@ describe('conciliação histórica de compras', () => {
     const d = base({})
     const purchase: PurchaseRef = { id: 'PUR-0012', date: '2026-10-05', supplierName: 'Forn', items: [], total: 200, stockPosted: true, createdAt: NOW }
     const entry = cashIn({ id: 'pc1', type: 'out', category: 'Compra de mercadorias', description: 'Compra', amount: 200, date: '2026-10-05' })
-    const data = { ...d, purchases: [purchase], entries: [entry] }
+    expect(planPurchaseReconciliation({ ...d, purchases: [purchase], entries: [entry] })[0]?.status).toBe('requires_review')
+    const data = { ...d, purchases: [purchase], entries: [{ ...entry, sourceKind: 'purchase' as const, sourceId: purchase.id }] }
     const plan = planPurchaseReconciliation(data)
     expect(plan[0]!.status).toBe('ready')
     expect(plan[0]!.paidNow).toBe(true)

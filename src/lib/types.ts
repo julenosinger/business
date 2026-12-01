@@ -72,6 +72,7 @@ export interface StockMove {
   qty: number
   date: string
   note: string
+  openingCurrency?: CurrencyCode
   /** Ambiente da movimentação. Deve coincidir com o ambiente do produto. */
   environment?: Environment
 }
@@ -156,6 +157,7 @@ export interface AccountSettlement {
   treasuryTx?: string
   /** True quando a liquidação já foi verificada on-chain (não nasce pendente no razão). */
   verified?: boolean
+  rail?: 'usdc_wallet' | 'usdc_gateway'
 }
 
 export interface Account {
@@ -273,6 +275,7 @@ export interface TreasuryOp {
   transferId?: string
   /** Estado de liquidação. Ausente (registros antigos) = legado/desconhecido (tratar como pendente). */
   status?: TreasuryOpStatus
+  receiptEvidence?: { chainId: number; txHash: string; to: string; amountMinor: string; blockNumber: string; accountId?: string }
   /** Estado contábil (separado do on-chain): settled / partially_settled / requires_review / unallocated. */
   accountingStatus?: AccountingStatus
   /** Valor (na moeda da conta) efetivamente alocado a esta obrigação. */
@@ -635,6 +638,7 @@ export interface PurchaseRef {
   items: PurchaseRefItem[]
   total: number
   stockPosted: boolean
+  awaitsReceipt?: boolean
   /** Recebimento que somou o estoque (só quando a compra aguardava recebimento). */
   receiptId?: string
   /** Quantidade aceita acumulada (soma dos recebimentos parciais). Ausente = 0/legado. */
@@ -731,6 +735,7 @@ export interface GoodsReceipt {
   purchaseId?: string
   lines: ReceiptLine[]
   stockMode: ReceiptStockMode
+  acquisitionValue?: number
   notes: string
   receivedAt: string
   receivedBy: string

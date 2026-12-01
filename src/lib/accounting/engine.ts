@@ -1,3 +1,4 @@
+import { commercialOrder, isObligationSettlement, purchasePosition, settlementCapacity } from './obligations'
 /**
  * Motor contábil central (funcional e imutável).
  *
@@ -86,13 +87,19 @@ export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, or
   const base = emptyLedger(orgId)
   if (!raw || typeof raw !== 'object') return base
   const flags = raw.flags?.adapters ? { adapters: { ...base.flags.adapters, ...raw.flags.adapters } } : base.flags
+  const chart = Array.isArray(raw.chart) && raw.chart.length > 0 && validateChart(raw.chart).length === 0 ? raw.chart : base.chart
+  const advance = accountBySubtype(base, 'supplier_advance')!
+  const migratedChart = !chart.some((account) => account.subtype === advance.subtype || account.code === advance.code)
+    ? [...chart, { ...advance, parent: chart.some((account) => account.code === advance.parent && account.class === 'asset') ? advance.parent : undefined }]
+    : chart
   return {
     ...base,
     ...raw,
     orgId: typeof raw.orgId === 'string' && raw.orgId ? raw.orgId : base.orgId,
     version: 1,
+    purchaseOrders: Array.isArray(raw.purchaseOrders) ? raw.purchaseOrders : [],
     flags: { adapters: migrateSafeAdapters(flags.adapters, Array.isArray(raw.audit) ? raw.audit : undefined) },
-    chart: Array.isArray(raw.chart) && raw.chart.length > 0 && validateChart(raw.chart).length === 0 ? raw.chart : base.chart,
+    chart: migratedChart,
     // Migração aditiva e idempotente: os mapeamentos padrão (incluindo categorias novas) são mesclados com o que
     // já estava salvo; personalizações válidas do usuário têm precedência. Nunca remove mapeamentos existentes.
     categoryMap: { ...base.categoryMap, ...(raw.categoryMap && typeof raw.categoryMap === 'object' ? raw.categoryMap : {}) },
@@ -282,7 +289,7 @@ function buildEntry(ledger: LedgerState, event: FinancialEvent): { entry: Journa
   if (errors.length > 0) return { errors }
   const links: Record<string, string> = { sourceModule: event.source.module, sourceRecord: event.source.recordId }
   // Vínculos com registros do app (rastreabilidade): só copia chaves conhecidas e textuais.
-  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain'] as const) {
+  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId'] as const) {
     const v = event.payload[key]
     if (typeof v === 'string' && v) links[key] = v
   }
@@ -323,6 +330,11 @@ export function postEvent(ledger: LedgerState, draft: EventDraft, ctx: Ctx): Pos
   // Identidade da operação = chave de idempotência + ambiente: a mesma chave em ambientes diferentes
   // são operações distintas e não podem colidir; a repetição no MESMO ambiente continua sendo duplicata.
   const existing = ledger.events.find((e) => e.idempotencyKey === draft.idempotencyKey && e.environment === draft.environment)
+  if (existing && isObligationSettlement(draft) && (existing.type !== draft.type || existing.currency !== draft.currency ||
+      existing.amountMinor !== draft.amountMinor || existing.source.recordId !== draft.source.recordId ||
+      ['accountId', 'txRef', 'settleIn', 'settlementId'].some((key) => existing.payload[key] !== draft.payload[key]))) {
+    return { ok: false, ledger: withAudit(ledger, ctx, 'event.rejected', 'Conflicting settlement identity'), errors: ['invalid_obligation_balance'] }
+  }
   if (existing && existing.status === 'posted') {
     const audited = withAudit(ledger, ctx, 'event.duplicate', `duplicate:${draft.idempotencyKey}`, { eventId: existing.id, ...(existing.journalEntryId ? { entryId: existing.journalEntryId } : {}) })
     return { ok: true, ledger: audited, eventId: existing.id, entryId: existing.journalEntryId ?? null, status: 'posted', duplicate: true }
@@ -336,7 +348,7 @@ export function postEvent(ledger: LedgerState, draft: EventDraft, ctx: Ctx): Pos
     ? { ...existing, ...draft, actor: ctx.actor, updatedAt: ctx.now, attempts: existing.attempts + 1, status: 'pending' }
     : { ...draft, id: nextSeq(ledger.events, 'EV'), status: 'pending', actor: ctx.actor, createdAt: ctx.now, updatedAt: ctx.now, attempts: 1 }
   const { error: _dropped, ...withoutError } = base
-  const event: FinancialEvent = withoutError
+  let event: FinancialEvent = withoutError
 
   const store = (l: LedgerState, ev: FinancialEvent): LedgerState => ({ ...l, events: existing ? replaceEvent(l.events, ev) : [...l.events, ev] })
 
@@ -356,7 +368,29 @@ export function postEvent(ledger: LedgerState, draft: EventDraft, ctx: Ctx): Pos
     return { ok: true, ledger: next, eventId: event.id, entryId: null, status: 'pending', duplicate: false }
   }
 
-  const built = buildEntry(ledger, event)
+  if (isObligationSettlement(draft)) {
+    if (typeof draft.payload.txRef === 'string' && ledger.events.some((prior) => prior.orgId === ledger.orgId &&
+        prior.environment === draft.environment && prior.status === 'posted' && prior.payload.txRef === draft.payload.txRef &&
+        prior.journalEntryId && !isReversed(ledger, prior.journalEntryId))) early.push('invalid_obligation_balance')
+    const capacity = settlementCapacity(ledger, draft)
+    const amount = minorFromString(draft.amountMinor)
+    const commitment = commercialOrder(ledger, draft)
+    const order = commitment ? minorFromString(commitment.amountMinor) : null
+    const position = order !== null ? purchasePosition(ledger, draft) : null
+    if (capacity === null || capacity < 0n || amount === null ||
+        (order === null ? amount > capacity : !position || position.payments + amount > order)) {
+      early.push('invalid_obligation_balance')
+    } else {
+      event = { ...event, payload: { ...event.payload, advanceMinor: (amount > capacity ? amount - capacity : 0n).toString() } }
+    }
+  }
+  if (draft.type === 'purchase.recorded' && typeof draft.payload.accountId === 'string' && typeof draft.payload.purchaseId === 'string') {
+    const position = purchasePosition(ledger, draft)
+    const amount = minorFromString(draft.amountMinor)!
+    if (!position) early.push('invalid_obligation_balance')
+    else event = { ...event, payload: { ...event.payload, advanceMinor: (position.advances < amount ? position.advances : amount).toString() } }
+  }
+  const built = early.length ? { errors: early } : buildEntry(ledger, event)
   if ('errors' in built) {
     const rejected: FinancialEvent = { ...event, status: 'rejected', error: built.errors.join(',') }
     const next = withAudit(store(ledger, rejected), ctx, 'event.rejected', `rejected:${built.errors.join(',')}`, { eventId: rejected.id })

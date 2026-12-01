@@ -227,6 +227,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   let products = d.products
   const moves: StockMove[] = []
   let hasExcess = false
+  let acquisitionValue = 0
   // Alocação determinística: fila RESTANTE após consumir os recebimentos anteriores (histórico imutável).
   const allocQueue = purchase ? remainingPurchaseAllocation(purchase, d.receipts) : new Map<string, { cost: number; qty: number }[]>()
   if (stockMode === 'posted') {
@@ -238,6 +239,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       let value: number
       if (allocQueue.has(l.productId)) {
         const r = allocatePurchaseValue(allocQueue.get(l.productId) ?? [], l.acceptedQty)
+        acquisitionValue += r.value
         value = r.value + r.excess * product.cost
         if (r.excess > 0) hasExcess = true
       } else {
@@ -260,6 +262,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     purchaseId: purchase?.id,
     lines,
     stockMode,
+    ...(purchase && stockMode === 'posted' ? { acquisitionValue } : {}),
     notes,
     receivedAt: now,
     receivedBy: clean(actor, 60),

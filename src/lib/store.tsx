@@ -29,7 +29,7 @@ import {
 import { addDays, round2, setCurrency, today } from './format'
 import { weightedAverageFromValue } from './costing'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
-import { accountOutstanding, accountPaidAmount } from './selectors'
+import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
 import * as logistics from './logistics'
 import * as fulfillment from './fulfillment'
 import * as receiving from './receiving'
@@ -39,6 +39,7 @@ import * as international from './international'
 import * as returns from './returns'
 import { buildDemoData } from './demo'
 import { emptyLedger, normalizeLedger, setAdapterFlag, closePeriod, reopenPeriod, setPeriodReview, isDateClosed, withAudit, type AdapterFlagName, type Ctx, type OpResult } from './accounting/engine'
+import { repairSale } from './accounting/sale-repair'
 import { autoPost } from './accounting/autopost'
 import * as chartOps from './accounting/chart-ops'
 import * as reviewOps from './accounting/reviews'
@@ -46,10 +47,10 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
-import { fromNumber, toDisplayNumber, EXPONENT, parseRate } from './accounting/money'
+import { fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
 import { addContactTransition, addEmployeeTransition, updateContactTransition, updateEmployeeTransition, type SaveCode } from './save-transitions'
-import { gatewayChainEnv, getNetwork, type NetworkId } from './network'
+import { gatewayChainEnv, gatewayChainIdOf, getNetwork, type NetworkId } from './network'
 import { categoryById, isUnsupportedCategory } from './financial-categories'
 import { gatewayConfigFor, treasuryRecipientFor, validateBeneficiary, resolveInstitutionalGatewayContext, settingsIdentityRepository } from './gateway-config'
 import {
@@ -271,20 +272,6 @@ export function migrateLedgerEnvironments(data: AppData): AppData {
     return { ...j, environment: env }
   })
   return changed ? { ...data, ledger: { ...data.ledger, events, journal } } : data
-}
-
-/** Saldo em aberto de uma conta em unidades menores (bigint); null se a moeda for desconhecida. */
-function accountOutstandingMinor(acc: Account): bigint | null {
-  const currency = acc.currency
-  if (!currency) return null
-  const amountMinor = fromNumber(acc.amount, currency)
-  if (amountMinor === null) return null
-  let paidMinor = 0n
-  for (const s of acc.settlements ?? []) {
-    const m = fromNumber(s.amount, currency)
-    if (m !== null) paidMinor += m
-  }
-  return amountMinor - paidMinor
 }
 
 function cancelReasonText(reason: string): string {
@@ -529,7 +516,7 @@ export type LogisticsResult<T> = { ok: true; value: T } | { ok: false; errors: l
 
 export interface Store {
   data: AppData
-  addProduct: (p: Omit<Product, 'id'>) => string
+  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean) => string
   updateProduct: (id: string, patch: Partial<Product>) => boolean
   removeProduct: (id: string) => void
   moveStock: (productId: string, kind: 'in' | 'out' | 'adjust', qty: number, note: string) => void
@@ -557,6 +544,7 @@ export interface Store {
   /** Reconciliação histórica de compras: aplica os lançamentos propostos (dry-run), com aprovação humana. */
   reconcilePurchases: (ids: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   /** Reconciliação unificada (compras + vendas + liquidações): aplica apenas itens seguros selecionados. */
+  correctSaleRecognition: (entryId: string) => boolean
   reconcileMissing: (keys: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   updateEntry: (id: string, patch: Partial<Entry>) => EntryResult
   removeEntry: (id: string) => EntryResult
@@ -725,22 +713,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ok: true, value: out.value }
     }
 
-    const settle = (d: AppData, id: string, amount: number, treasuryTx?: string, verified?: boolean): AppData => {
+    const settle = (d: AppData, id: string, amount: number, treasuryTx?: string, verified?: boolean, rail?: 'usdc_wallet' | 'usdc_gateway'): AppData => {
       const acc = d.accounts.find((a) => a.id === id)
-      if (!acc || acc.status === 'paid') return d
+      if (!acc || acc.status === 'paid' || acc.canceledAt || !Number.isFinite(amount)) return d
+      const currency = acc.currency ?? d.settings.currency
+      const minor = fromNumber(amount, currency)
+      const outstanding = fromNumber(accountOutstanding(acc), currency)
+      if (minor === null || outstanding === null || minor <= 0n || minor > outstanding || toDisplayNumber(minor, currency) !== amount) return d
       const date = today()
-      const seq = (acc.settlements?.length ?? 0) + 1
-      const settlement = { id: uid(), sequence: seq, amount: round2(amount), date, ...(treasuryTx ? { treasuryTx } : {}), ...(verified ? { verified } : {}) }
+      const seq = (acc.settlements ?? []).reduce((n, s) => Math.max(n, s.sequence), 0) + 1
+      const settlement = { id: uid(), sequence: seq, amount, date, ...(rail ? { rail } : {}), ...(treasuryTx ? { treasuryTx } : {}), ...(verified ? { verified } : {}) }
       const settlements = [...(acc.settlements ?? []), settlement]
-      const paid = round2(settlements.reduce((s, x) => s + x.amount, 0))
-      const fullyPaid = paid >= acc.amount - 1e-9
+      const fullyPaid = minor === outstanding
       const entry: Entry = {
         id: uid(),
         date,
         type: acc.kind === 'payable' ? 'out' : 'in',
         category: acc.category,
         description: acc.description,
-        amount: round2(amount),
+        amount,
         environment: acc.environment ?? 'unassigned',
         sourceKind: 'account',
         sourceId: acc.id,
@@ -770,6 +761,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!cur.accountId) return patch({}) // depósito: sem obrigação.
       const acc = d.accounts.find((a) => a.id === cur.accountId)
       if (!acc) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'obligation_missing' })
+      const evidence = cur.receiptEvidence
+      if (cur.settlementId || !evidence || !cur.txHash || cur.kind !== 'spend' || acc.kind !== 'payable' ||
+          evidence.accountId !== cur.accountId || evidence.txHash.toLowerCase() !== cur.txHash.toLowerCase() ||
+          !cur.recipient || evidence.to.toLowerCase() !== cur.recipient.toLowerCase() ||
+          evidence.chainId !== gatewayChainIdOf(cur.destChain ?? cur.chain) ||
+          evidence.amountMinor !== parseMinor(cur.amount.trim(), 'USDC')?.toString()) {
+        return patch({ accountingStatus: 'requires_review', reviewReason: cur.settlementId ? 'allocation_recorded' : 'no_evidence' })
+      }
       const alloc = allocationMinor(d.ledger, acc.currency, cur.amount, cur.date.slice(0, 10))
       if (!alloc.ok) return patch({ accountingStatus: 'requires_review' as const, reviewReason: alloc.reason })
       if (acc.status !== 'open') {
@@ -780,7 +779,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (outstandingMinor === null) return patch({ accountingStatus: 'requires_review' as const, reviewReason: 'unknown_currency' })
       const plan = planAllocationMinor(alloc.amountMinor, outstandingMinor)
       let next = d
-      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl, true)
+      if (plan.amountMinor > 0n) next = settle(next, cur.accountId, toDisplayNumber(plan.amountMinor, alloc.currency), cur.explorerUrl ?? cur.txHash, true)
+      if (next === d) return patch({ accountingStatus: 'requires_review', reviewReason: 'allocation_unposted' })
+      next = autoPost(d, next, { today: today(), actorId: d.settings.owner || 'local-user', now: new Date().toISOString() })
+      const settlements = next.accounts.find((a) => a.id === acc.id)?.settlements ?? []
+      const settlement = settlements[settlements.length - 1]
+      const journalPosted = !!settlement && next.ledger.events.some((e) => e.payload.settlementId === settlement.id && e.status === 'posted')
       const hasExcess = plan.excessMinor > 0n
       return {
         ...next,
@@ -790,7 +794,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...o,
                 status: 'confirmed' as const,
                 settledAt: new Date().toISOString(),
-                accountingStatus: hasExcess ? ('requires_review' as const) : plan.accountingStatus,
+                accountingStatus: hasExcess || !journalPosted ? ('requires_review' as const) : plan.accountingStatus,
+                settlementId: settlement?.id,
+                ...(!journalPosted ? { reviewReason: 'allocation_unposted' } : {}),
                 allocatedAmount: toDisplayNumber(plan.amountMinor, alloc.currency),
                 ...(hasExcess ? { unallocatedAmount: toDisplayNumber(plan.excessMinor, alloc.currency), reviewReason: 'excess_unallocated' as const } : {}),
               }
@@ -801,7 +807,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     return {
       data,
-      addProduct: (p) => {
+      addProduct: (p, classifyOpening) => {
         const env = getNetwork()
         const sku = p.sku.trim()
         const skuTaken = dataRef.current.products.some((x) => sku !== '' && x.sku === sku && x.environment === env)
@@ -822,7 +828,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const id = uid()
         set((d) => {
           const envNow = getNetwork()
-          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow }] : []
+          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, ...(classifyOpening ? { openingCurrency: d.settings.currency } : {}) }] : []
           return { ...d, products: [{ ...p, sku, id, environment: envNow }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
@@ -936,6 +942,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...d, ledger: applyPurchaseReconciliation(d.ledger, again, mk(d)).ledger }
         }, false)
         return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
+      },
+      correctSaleRecognition: (entryId) => {
+        const d = dataRef.current
+        const ledger = repairSale(d, entryId, ledgerCtx(d))
+        if (ledger === d.ledger) return false
+        replace({ ...d, ledger })
+        return true
       },
       reconcileMissing: (keys) => {
         const wanted = new Set(keys)
@@ -1401,6 +1414,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 items: purchaseItems,
                 total,
                 stockPosted: !awaiting,
+                awaitsReceipt: awaiting,
                 createdAt: now,
                 environment: env,
                 ...(input.intentId ? { intentId: input.intentId } : {}),
@@ -1492,7 +1506,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Liquida exatamente o valor recebido (r.fiatAmount), nunca o saldo em aberto inteiro.
           const acc = d.accounts.find((a) => a.id === r.accountId && a.status === 'open')
           if (acc) {
-            next = settle(next, r.accountId, r.fiatAmount, explorerUrl)
+            next = settle(next, r.accountId, r.fiatAmount, explorerUrl, false, 'usdc_wallet')
           }
           // Sem obrigação aberta: o recebimento fica preservado na cobrança (paga) e vai para a conciliação
           // — nenhuma entrada de caixa genérica é fabricada.
@@ -2059,7 +2073,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (inflight.has(opId)) return { ok: true, status: op.status ?? 'pending' }
         inflight.add(opId)
         try {
-          const { status } = await reconcileTreasuryOp(op)
+          const { status, verification } = await reconcileTreasuryOp(op)
           const finalStatus: TreasuryOpStatus = status
           apply((d) => {
             const cur = d.treasuryOps.find((o) => o.id === opId)
@@ -2068,7 +2082,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               return { ...d, treasuryOps: d.treasuryOps.map((o) => (o.id === opId ? { ...o, status: finalStatus, accountingStatus: 'unallocated' as const } : o)) }
             }
             // Confirmado on-chain: aplica a alocação contábil (ou só confirma o crédito, para depósito).
-            return applyConfirmedAccounting(d, opId)
+            const transfer = verification.transfers?.[0]
+            const receiptEvidence = transfer && verification.blockNumber !== undefined ? {
+              txHash: verification.txHash, chainId: verification.chainId, blockNumber: verification.blockNumber.toString(),
+              to: transfer.to, amountMinor: transfer.amountMinor.toString(), accountId: op.accountId,
+            } : undefined
+            const verified = { ...d, treasuryOps: d.treasuryOps.map((o) => o.id === opId ? { ...o, receiptEvidence } : o) }
+            return applyConfirmedAccounting(verified, opId)
           }, false)
           return { ok: true, status: finalStatus }
         } finally {
@@ -2084,16 +2104,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (inflight.has(opId)) return { ok: true, status: op.accountingStatus ?? 'requires_review' }
         inflight.add(opId)
         try {
-          // Resultado determinístico a partir do snapshot atual (nunca reenvia transação).
-          const preview = applyConfirmedAccounting(data, opId)
-          const outcome: AccountingStatus = preview.treasuryOps.find((o) => o.id === opId)?.accountingStatus ?? 'requires_review'
-          apply((d) => {
-            const cur = d.treasuryOps.find((o) => o.id === opId)
-            if (!cur || cur.status !== 'confirmed') return d
-            if (cur.accountingStatus === 'settled' || cur.accountingStatus === 'partially_settled') return d
-            return applyConfirmedAccounting(d, opId)
-          }, false)
-          return { ok: true, status: outcome }
+          const current = dataRef.current
+          const opNow = current.treasuryOps.find((o) => o.id === opId)
+          if (opNow?.status !== 'confirmed') return { ok: false, error: 'not_confirmed' as const }
+          if (opNow.settlementId || opNow.accountingStatus === 'settled' || opNow.accountingStatus === 'partially_settled') {
+            return { ok: true, status: opNow.accountingStatus ?? 'requires_review' }
+          }
+          const next = applyConfirmedAccounting(current, opId)
+          replace(next)
+          return { ok: true, status: next.treasuryOps.find((o) => o.id === opId)?.accountingStatus ?? 'requires_review' }
         } finally {
           inflight.delete(opId)
         }

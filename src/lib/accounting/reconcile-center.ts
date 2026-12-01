@@ -10,7 +10,7 @@
 import type { AppData, CurrencyCode } from '../types'
 import { accountByCode } from './chart'
 import { fromNumber } from './money'
-import { hasActiveObligation } from './autopost'
+import { activeJournal, activeObligations, journalNet } from './obligations'
 import { isReversed } from './engine'
 import { EVENT_ITEM_PREFIX, latestReview } from './reviews'
 import type { FinancialEvent, JournalEntry, ReviewRecord } from './types'
@@ -25,6 +25,9 @@ export type ReconReason =
   | 'duplicate_candidate'
   | 'removed_record'
   | 'sale_canceled_unreversed'
+  | 'economic_mismatch'
+  | 'corrected'
+  | 'inventory_difference'
   | 'sale_missing'
   | 'purchase_missing'
   | 'obligation_missing'
@@ -83,7 +86,7 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     let net = 0n
     for (const j of js) {
       for (const l of j.lines) {
-        if (accountByCode(ledger, l.accountCode)?.subtype === 'cash') net += l.side === 'debit' ? BigInt(l.amountMinor) : -BigInt(l.amountMinor)
+        if (['cash', 'usdc_gateway', 'usdc_wallet'].includes(accountByCode(ledger, l.accountCode)?.subtype ?? '')) net += l.side === 'debit' ? BigInt(l.amountMinor) : -BigInt(l.amountMinor)
       }
     }
     return net
@@ -123,7 +126,9 @@ export function buildReconciliation(data: AppData): ReconItem[] {
   // ----- Vendas ------------------------------------------------------------------------------------------------------
   if (flags.sales) {
     for (const s of data.sales) {
-      const ev = eventFor(ledger.events, `sale:${s.id}:recorded`)
+      const original = eventFor(ledger.events, `sale:${s.id}:recorded`)
+      const candidates = ledger.events.filter((e) => e.type === 'sale.recorded' && e.source.recordId === s.id && activeJournal(ledger, e))
+      const ev = candidates[0] ?? original
       const base = { key: `sale:${s.id}`, group: 'sales' as const, label: s.customerName, date: s.date, amount: s.total, refs: { saleId: s.id } }
       if (!ev) {
         add({ ...base, state: 'review', reason: 'sale_missing' })
@@ -131,10 +136,22 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       }
       const refs = { ...base.refs, journalId: ev.journalEntryId }
       const currency = ev.currency
-      if (ev.status === 'rejected' || ev.status === 'failed') add({ ...base, currency, refs, state: 'review', reason: 'event_rejected' })
-      else if (s.canceledAt && ev.journalEntryId && !isReversed(ledger, ev.journalEntryId)) add({ ...base, currency, refs, state: 'review', reason: 'sale_canceled_unreversed' })
-      else if (!s.canceledAt && BigInt(ev.amountMinor) !== (fromNumber(s.total, currency) ?? -1n)) add({ ...base, currency, refs, state: 'mismatch', reason: 'amount_mismatch' })
-      else add({ ...base, currency, refs, state: 'matched', reason: 'ok' })
+      const entry = activeJournal(ledger, ev)
+      const amount = fromNumber(s.total, currency)
+      const cost = fromNumber(s.cogs, currency)
+      const account = data.accounts.find((a) => a.id === s.accountId)
+      const onAccount = !!s.accountId || s.method === 'usdc' || s.method === 'prazo'
+      const cash = data.entries.find((e) => e.id === entry?.links.cashEntryId && e.sourceId === s.id && e.sourceKind === 'sale' && e.amount === s.total && e.type === 'in')
+      if (candidates.length > 1) add({ ...base, currency, refs, state: 'mismatch', reason: 'duplicate_posting' })
+      else if (s.canceledAt && entry) add({ ...base, currency, refs, state: 'review', reason: 'sale_canceled_unreversed' })
+      else if (s.canceledAt && original?.journalEntryId && isReversed(ledger, original.journalEntryId)) add({ ...base, currency, refs, state: 'matched', reason: 'corrected' })
+      else if (!entry) add({ ...base, currency, refs, state: 'review', reason: 'event_rejected' })
+      else if (amount === null || cost === null || ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
+        (onAccount ? !account || account.kind !== 'receivable' || account.amount !== s.total || (account.currency && account.currency !== currency) || entry.links.accountId !== account.id : !cash) ||
+        journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== -amount ||
+        journalNet(ledger, entry, 'cogs') !== cost || journalNet(ledger, entry, 'inventory') !== -cost) {
+        add({ ...base, currency, refs, state: 'mismatch', reason: 'economic_mismatch' })
+      } else add({ ...base, currency, refs, state: 'matched', reason: ev.payload.correctsEntryId ? 'corrected' : 'ok' })
     }
   }
 
@@ -145,7 +162,28 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     if (!p.stockPosted) add({ ...base, state: 'pending', reason: 'pending_confirmation' }) // aguarda o recebimento da mercadoria
     else if (!ev) add({ ...base, state: 'review', reason: 'purchase_missing' })
     else if (ev.status !== 'posted') add({ ...base, currency: ev.currency, state: 'review', reason: 'event_rejected', refs: base.refs })
-    else add({ ...base, currency: ev.currency, state: BigInt(ev.amountMinor) === (fromNumber(p.total, ev.currency) ?? -1n) ? 'matched' : 'mismatch', reason: BigInt(ev.amountMinor) === (fromNumber(p.total, ev.currency) ?? -1n) ? 'ok' : 'amount_mismatch', refs: { ...base.refs, journalId: ev.journalEntryId } })
+    else {
+      const records = ledger.events.filter((e) => e.type === 'purchase.recorded' && e.source.recordId === p.id && e.environment === p.environment)
+      const receipts = data.receipts.filter((r) => r.purchaseId === p.id && r.stockMode === 'posted')
+      const expected = receipts.length ? receipts.reduce((n, r) => n + (r.acquisitionValue ?? NaN), 0) : p.total
+      const account = data.accounts.find((a) => a.sourceId === p.id && a.source === 'purchase')
+      let value = 0n
+      const valid = records.length > 0 && records.every((r) => {
+        const entry = activeJournal(ledger, r)
+        if (!entry || entry.currency !== ev.currency || (account?.currency && account.currency !== entry.currency)) return false
+        const inventory = journalNet(ledger, entry, 'inventory')
+        const payable = journalNet(ledger, entry, 'payable')
+        const advance = journalNet(ledger, entry, 'supplier_advance')
+        const cash = journalNet(ledger, entry, 'cash')
+        if (inventory === null || payable === null || advance === null || cash === null || inventory.toString() !== r.amountMinor ||
+          (account ? entry.links.accountId !== account.id || payable + advance !== -inventory : !entry.links.cashEntryId || cash !== -inventory)) return false
+        value += inventory
+        return true
+      })
+      const matches = valid && value === fromNumber(expected, ev.currency)
+      add({ ...base, currency: ev.currency, state: matches ? 'matched' : Number.isFinite(expected) ? 'mismatch' : 'review',
+        reason: matches ? 'ok' : 'economic_mismatch', refs: { ...base.refs, journalId: ev.journalEntryId } })
+    }
   }
 
   // ----- Contas a pagar/receber ----------------------------------------------------------------------------------------
@@ -155,14 +193,22 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     const paid = (a.settlements ?? []).reduce((s, x) => s + x.amount, 0)
     const outstanding = Math.round((a.amount - paid) * 100) / 100
     const base = { key: `account:${a.id}`, group: 'obligations' as const, label: a.description, date: a.paidAt ?? a.dueDate, amount: outstanding, refs: { accountId: a.id } }
-    if (!hasActiveObligation(ledger, a.id)) {
-      add({ ...base, state: 'review', reason: 'obligation_missing' })
+    const origins = activeObligations(ledger, a.id).filter((o) => o.subtype === (a.source === 'payroll' ? 'payroll_payable' : a.kind) &&
+      (!a.currency || o.event.currency === a.currency) && (!a.environment || o.event.environment === a.environment) &&
+      (!a.sourceId || o.event.source.recordId === a.sourceId))
+    const currency = a.currency ?? origins[0]?.event.currency
+    const order = a.source === 'purchase' && data.purchases.find((p) => p.id === a.sourceId && p.awaitsReceipt)
+    const constituted = origins.reduce((sum, o) => sum + BigInt(o.event.amountMinor), 0n)
+    if (!origins.length || !currency) {
+      add({ ...base, state: order && !order.stockPosted ? 'pending' : 'review', reason: order && !order.stockPosted ? 'pending_confirmation' : 'obligation_missing' })
       continue
     }
-    const creation = ledger.events.find((e) => e.status === 'posted' && e.payload.accountId === a.id && !!e.journalEntryId && !isReversed(ledger, e.journalEntryId))
-    const currency = creation?.currency
-    if (creation && BigInt(creation.amountMinor) !== (fromNumber(a.amount, creation.currency) ?? -1n)) {
-      add({ ...base, ...(currency ? { currency } : {}), state: 'mismatch', reason: 'amount_mismatch' })
+    if (order && constituted < (fromNumber(a.amount, currency) ?? 0n)) {
+      add({ ...base, currency, state: 'pending', reason: 'partial_payment' })
+      continue
+    }
+    if (constituted !== fromNumber(a.amount, currency)) {
+      add({ ...base, currency, state: 'mismatch', reason: 'amount_mismatch' })
       continue
     }
     const settlements = a.settlements ?? []
@@ -176,11 +222,21 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       const settle = eventFor(ledger.events, `account:${a.id}:settle:1`)
       if (!settle) add({ ...base, ...(currency ? { currency } : {}), state: 'review', reason: 'settlement_missing' })
       else if (settle.status === 'pending') add({ ...base, key: `${EVENT_ITEM_PREFIX}${settle.idempotencyKey}`, ...(currency ? { currency } : {}), refs: { ...base.refs, eventKey: settle.idempotencyKey, ...evidence }, state: 'pending', reason: 'pending_confirmation' })
-      else if (settle.status === 'posted') add({ ...base, ...(currency ? { currency } : {}), refs: { ...base.refs, journalId: settle.journalEntryId, ...evidence }, state: 'matched', reason: 'ok' })
+      else if (settle.status === 'posted') {
+        const entry = activeJournal(ledger, settle)
+        const value = fromNumber(a.amount, currency)
+        const review = latestReview(ledger, `${EVENT_ITEM_PREFIX}${settle.idempotencyKey}`)
+        const valid = entry && entry.currency === currency && entry.links.accountId === a.id && value !== null &&
+          journalNet(ledger, entry, a.treasuryTx ? 'usdc_gateway' : 'cash') === (a.kind === 'receivable' ? value : -value) &&
+          (!a.treasuryTx || (review?.decision === 'confirmed' && review.note.length >= 3))
+        add({ ...base, currency, refs: { ...base.refs, journalId: settle.journalEntryId, ...evidence },
+          state: valid ? 'matched' : 'review', reason: valid ? 'ok' : 'economic_mismatch' })
+      }
       else add({ ...base, ...(currency ? { currency } : {}), state: 'review', reason: 'event_rejected' })
       continue
     }
     // Liquidações (parciais ou totais): cada uma deve ter um evento correspondente.
+    let invalid = false
     let missing = 0
     let pending = 0
     const firstPending = settlements.map((s) => eventFor(ledger.events, `account:${a.id}:settle:${s.sequence}`)).find((e) => e?.status === 'pending')
@@ -188,8 +244,19 @@ export function buildReconciliation(data: AppData): ReconItem[] {
       const ev = eventFor(ledger.events, `account:${a.id}:settle:${s.sequence}`)
       if (!ev) missing += 1
       else if (ev.status === 'pending') pending += 1
+      else {
+        const entry = activeJournal(ledger, ev)
+        const amount = fromNumber(s.amount, currency)
+        const rail = s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')
+        const expected = amount === null ? null : a.kind === 'receivable' ? amount : -amount
+        const reviewed = latestReview(ledger, `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`)
+        if (!entry || entry.currency !== currency || entry.links.accountId !== a.id || ev.amountMinor !== amount?.toString() ||
+            journalNet(ledger, entry, rail) !== expected ||
+            (s.treasuryTx && !s.verified && !(reviewed?.decision === 'confirmed' && reviewed.note.length >= 3))) invalid = true
+      }
     }
-    if (missing > 0) add({ ...base, ...(currency ? { currency } : {}), state: 'review', reason: 'settlement_missing' })
+    if (invalid) add({ ...base, currency, state: 'mismatch', reason: 'economic_mismatch' })
+    else if (missing > 0) add({ ...base, ...(currency ? { currency } : {}), state: 'review', reason: 'settlement_missing' })
     else if (pending > 0 && firstPending) add({ ...base, key: `${EVENT_ITEM_PREFIX}${firstPending.idempotencyKey}`, ...(currency ? { currency } : {}), refs: { ...base.refs, eventKey: firstPending.idempotencyKey, ...evidence }, state: 'pending', reason: 'pending_confirmation' })
     else if (a.status === 'open') add({ ...base, ...(currency ? { currency } : {}), state: 'pending', reason: 'partial_payment' })
     else add({ ...base, ...(currency ? { currency } : {}), state: 'matched', reason: 'ok' })
@@ -215,7 +282,15 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     const ev = ledger.events.find((e) => e.payload.opId === op.id)
     if (!ev) add({ ...base, state: 'review', reason: 'legacy_unledgered' })
     else if (ev.status === 'pending') add({ ...base, key: `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`, refs: { ...refs, eventKey: ev.idempotencyKey }, state: 'pending', reason: 'pending_confirmation' })
-    else if (ev.status === 'posted') add({ ...base, refs: { ...refs, journalId: ev.journalEntryId }, state: 'matched', reason: 'ok' })
+    else if (ev.status === 'posted') {
+      const entry = activeJournal(ledger, ev)
+      const amount = fromNumber(Number(op.amount), 'USDC')
+      const review = latestReview(ledger, `${EVENT_ITEM_PREFIX}${ev.idempotencyKey}`)
+      const valid = entry && amount !== null && amount > 0n && entry.currency === 'USDC' && ev.payload.txHash === op.txHash &&
+        journalNet(ledger, entry, 'usdc_gateway') === amount && journalNet(ledger, entry, 'usdc_wallet') === -amount &&
+        (op.status === 'confirmed' || (review?.decision === 'confirmed' && review.note.length >= 3))
+      add({ ...base, refs: { ...refs, journalId: ev.journalEntryId }, state: valid ? 'matched' : 'review', reason: valid ? 'ok' : 'economic_mismatch' })
+    }
     else add({ ...base, state: 'review', reason: 'event_rejected' })
   }
 
@@ -225,6 +300,21 @@ export function buildReconciliation(data: AppData): ReconItem[] {
     const amount = Number(f.amountMinor) / 10 ** (f.currency === 'USDC' ? 6 : 2)
     const common = { key, group: 'fees' as const, label: `${f.kind} · ${f.source.module}`, date: f.confirmedAt?.slice(0, 10) ?? f.createdAt.slice(0, 10), amount, currency: f.currency, refs: { ...(f.relatedRef ? { txHash: f.relatedRef } : {}) } }
     add({ ...common, state: f.status === 'estimated' ? 'pending' : 'matched', reason: f.status === 'estimated' ? 'fee_estimated' : 'ok' })
+  }
+
+  // Historical product costs have no currency snapshot. Compare only a single ledger currency.
+  const stockEntries = ledger.journal.filter((j) => j.orgId === ledger.orgId && j.environment === 'mainnet' &&
+    j.lines.some((l) => accountByCode(ledger, l.accountCode)?.subtype === 'inventory'))
+  const currencies = new Set(stockEntries.map((j) => j.currency))
+  const products = data.products.filter((p) => p.environment === 'mainnet')
+  if (products.length) {
+    const cur = data.settings.currency
+    const value = products.reduce((n, p) => n + p.stock * p.cost, 0)
+    const accounted = stockEntries.reduce((n, j) => n + (journalNet(ledger, j, 'inventory') ?? 0n), 0n)
+    if (currencies.size > 1 || (currencies.size === 1 && !currencies.has(cur)) || fromNumber(value, cur) !== accounted) {
+      add({ key: 'inventory:mainnet', group: 'integrity', state: 'review', reason: 'inventory_difference',
+        label: '1200', amount: value, currency: cur, refs: {} })
+    }
   }
 
   // ----- Integridade -----------------------------------------------------------------------------------------------------
