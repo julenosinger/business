@@ -45,6 +45,16 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     }
 
     try {
+      if (url.pathname === '/api/health') {
+        if (method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' })
+        const release = process.env.GBOS_RELEASE || process.env.RENDER_GIT_COMMIT || null
+        try {
+          cfg.db.db.query('SELECT 1').get()
+          return json({ service: 'gbos-bun', release, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
+        } catch {
+          return json({ service: 'gbos-bun', release, error: 'database_unavailable' }, 503)
+        }
+      }
       if (method === 'POST' && url.pathname === '/api/auth/login') {
         const body = (await req.json()) as { secret?: string }
         if (!cfg.loginSecret) return json({ error: 'login_disabled' }, 403, cors())
@@ -154,7 +164,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       }
 
       // SPA (same-origin): serve o frontend compilado quando staticDir estiver configurado.
-      if (cfg.staticDir) {
+      if (cfg.staticDir && !url.pathname.startsWith('/api/')) {
         const staticResponse = await serveStatic(req, cfg.staticDir)
         if (staticResponse) return staticResponse
       }
@@ -162,7 +172,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       return json({ error: 'not_found' }, 404)
     } catch (err) {
       if (err instanceof UnauthorizedError) return json({ error: 'unauthorized' }, 401, cors())
-      return json({ error: err instanceof Error ? err.message : 'internal_error' }, 400, cors())
+      if (err instanceof SyntaxError) return json({ error: 'invalid_json' }, 400, cors())
+      return json({ error: 'internal_error' }, 500, cors())
     }
   }
 }
