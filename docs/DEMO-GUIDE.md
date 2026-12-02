@@ -1,6 +1,6 @@
 # eStockMerge demo guide
 
-Open by introducing eStockMerge as **The Onchain Business Operating System**, powered by Arc and Circle Gateway. Use the published or isolated preview URL for the session. The domain `estockmerge.com` is intended for a separate rollout.
+Open by introducing eStockMerge as **The Onchain Business Operating System**, powered by Arc and Circle Gateway. Use [estockmerge.com](https://estockmerge.com/) for the live workspace or an isolated Preview for a rehearsal. The [domain validation guide](DOMAIN-VALIDATION.md) documents origin-specific data and the hosted API limitation.
 
 Use a fresh demonstration profile. Prepare a fictional merchant, two fictional counterparties, a product with an opening schedule, and a disposable set of previously verified or clearly labeled regression records. Leave the wallet disconnected during a public walkthrough. Keep private backups, staff names, personal addresses, secrets and real transfer identifiers out of the recording. When reviewing a recorded payment, identify it as recorded evidence. New transfers require a separate operator decision and signature.
 
