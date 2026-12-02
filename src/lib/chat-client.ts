@@ -5,12 +5,14 @@
  * (`credentials: 'include'`). O cabeçalho `X-GBOS-CSRF` é enviado para a defesa CSRF do servidor.
  */
 
+import type { ExecutionReceipt } from './ai-contract'
+
 export interface ChatClientConfig {
   url: string
 }
 
 export type ChatClientResult =
-  | { ok: true; text: string }
+  | { ok: true; text: string; receipt?: ExecutionReceipt }
   | { ok: true; unavailable: true; reason: string; instructions: string }
   | { ok: false; error: string }
 

@@ -3,6 +3,7 @@ import { ArrowRight, BarChart3, Bot, CalendarClock, Layers, ShoppingCart, Sparkl
 import { getLang, t } from '@/lib/i18n'
 
 interface Props {
+  agent?: { name: string; description: string; prompt: string }
   /** Preenche o campo de mensagem (nunca envia). Texto vazio apenas foca o campo. */
   onSuggestion: (text: string) => void
 }
@@ -17,16 +18,52 @@ interface Suggestion {
 }
 
 const SUGGESTIONS: Suggestion[] = [
-  { icon: <BarChart3 size={17} />, pt: 'Analisar minhas finanças', en: 'Analyze my finances', promptPt: 'Analise minhas finanças.', promptEn: 'Analyze my finances.' },
-  { icon: <CalendarClock size={17} />, pt: 'Mostrar pagamentos a vencer', en: 'Show upcoming payments', promptPt: 'Mostre os pagamentos a vencer.', promptEn: 'Show upcoming payments.' },
-  { icon: <ShoppingCart size={17} />, pt: 'Revisar o desempenho de vendas', en: 'Review sales performance', promptPt: 'Revise o desempenho de vendas.', promptEn: 'Review sales performance.' },
-  { icon: <Layers size={17} />, pt: 'Verificar o estoque', en: 'Check inventory', promptPt: 'Verifique o estoque.', promptEn: 'Check inventory.' },
-  { icon: <TrendingUp size={17} />, pt: 'Explicar meu fluxo de caixa', en: 'Explain my cash flow', promptPt: 'Explique meu fluxo de caixa.', promptEn: 'Explain my cash flow.' },
-  { icon: <Sparkles size={17} />, pt: 'Outros assuntos da empresa', en: 'Other business topics', promptPt: '', promptEn: '' },
+  {
+    icon: <BarChart3 size={17} />,
+    pt: 'Analisar minhas finanças',
+    en: 'Analyze my finances',
+    promptPt: 'Analise minhas finanças.',
+    promptEn: 'Analyze my finances.',
+  },
+  {
+    icon: <CalendarClock size={17} />,
+    pt: 'Mostrar pagamentos a vencer',
+    en: 'Show upcoming payments',
+    promptPt: 'Mostre os pagamentos a vencer.',
+    promptEn: 'Show upcoming payments.',
+  },
+  {
+    icon: <ShoppingCart size={17} />,
+    pt: 'Revisar o desempenho de vendas',
+    en: 'Review sales performance',
+    promptPt: 'Revise o desempenho de vendas.',
+    promptEn: 'Review sales performance.',
+  },
+  {
+    icon: <Layers size={17} />,
+    pt: 'Verificar o estoque',
+    en: 'Check inventory',
+    promptPt: 'Verifique o estoque.',
+    promptEn: 'Check inventory.',
+  },
+  {
+    icon: <TrendingUp size={17} />,
+    pt: 'Explicar meu fluxo de caixa',
+    en: 'Explain my cash flow',
+    promptPt: 'Explique meu fluxo de caixa.',
+    promptEn: 'Explain my cash flow.',
+  },
+  {
+    icon: <Sparkles size={17} />,
+    pt: 'Outros assuntos da empresa',
+    en: 'Other business topics',
+    promptPt: '',
+    promptEn: '',
+  },
 ]
 
 /** Estado inicial centralizado: boas-vindas e atalhos que só preenchem o campo (sem respostas fictícias). */
-export function ChatEmptyState({ onSuggestion }: Props) {
+export function ChatEmptyState({ onSuggestion, agent }: Props) {
   const pt = getLang() === 'pt'
   return (
     <div className="flex min-h-full flex-col items-center px-4 py-8 text-center sm:px-6">
@@ -39,17 +76,33 @@ export function ChatEmptyState({ onSuggestion }: Props) {
           </span>
         </div>
         <div className="max-w-xl">
-          <h2 className="display text-3xl font-semibold text-balance sm:text-4xl">{t('Assistente de IA', 'AI assistant')}</h2>
-          <p className="mt-1.5 text-base font-medium text-muted">{t('O seu copiloto empresarial', 'Your business copilot')}</p>
+          <h2 className="display text-3xl font-semibold text-balance sm:text-4xl">
+            {agent?.name ?? t('Como posso ajudar?', 'How can I help?')}
+          </h2>
+          <p className="mt-1.5 text-base font-medium text-muted">
+            {t('Copiloto empresarial eStockMerge', 'eStockMerge Business Copilot')}
+          </p>
           <p className="mt-3 text-sm text-subtle text-pretty">
-            {t(
-              'Escreva perguntas sobre finanças, vendas, estoque e tesouraria. Nesta fase a interface está pronta, mas o assistente ainda não está conectado.',
-              'Write questions about finances, sales, inventory and treasury. In this phase the interface is ready, but the assistant is not connected yet.',
-            )}
+            {agent?.description ??
+              t(
+                'Escreva perguntas sobre finanças, vendas, estoque e tesouraria. Escolha um ponto de partida para a análise.',
+                'Write questions about finances, sales, inventory and treasury. Choose a starting point for your analysis.',
+              )}
           </p>
         </div>
         <div className="grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {SUGGESTIONS.map((s) => (
+          {(agent
+            ? [
+                {
+                  icon: <Bot size={17} />,
+                  pt: agent.prompt,
+                  en: agent.prompt,
+                  promptPt: agent.prompt,
+                  promptEn: agent.prompt,
+                },
+              ]
+            : SUGGESTIONS
+          ).map((s) => (
             <button
               key={s.en}
               type="button"
@@ -58,7 +111,10 @@ export function ChatEmptyState({ onSuggestion }: Props) {
             >
               <span className="shrink-0 text-violet">{s.icon}</span>
               <span className="min-w-0 flex-1 text-pretty">{pt ? s.pt : s.en}</span>
-              <ArrowRight size={15} className="shrink-0 text-subtle transition group-hover:translate-x-0.5 group-hover:text-ink motion-reduce:transition-none" />
+              <ArrowRight
+                size={15}
+                className="shrink-0 text-subtle transition group-hover:translate-x-0.5 group-hover:text-ink motion-reduce:transition-none"
+              />
             </button>
           ))}
         </div>
