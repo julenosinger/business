@@ -12,7 +12,9 @@ import { isSandbox } from '@/lib/environment-policy'
 import { EnvironmentReview } from '@/components/EnvironmentReview'
 import { deviceTimeZone, validTimeZone } from '@/lib/business-date'
 import { num, parseNum } from '@/lib/format'
-import { locale, t } from '@/lib/i18n'
+import { getLang, locale, t } from '@/lib/i18n'
+import { BRAND_COPY, BRAND_NAME } from '@/lib/brand'
+import { Brand } from '@/components/Brand'
 import { exportBackup, lastBackupAt, parseBackup } from '@/lib/backup'
 import type { CurrencyCode } from '@/lib/types'
 
@@ -326,6 +328,16 @@ export function SettingsPage() {
         </div>
 
         <div className="space-y-4 sm:space-y-5">
+          <TCard className="p-4 sm:p-5">
+            <h2 className="sr-only">{t(`Sobre o ${BRAND_NAME}`, `About ${BRAND_NAME}`)}</h2>
+            <Brand className="text-lg" />
+            <p className="mt-3 text-sm font-semibold">{BRAND_COPY[getLang()].tagline}</p>
+            <p className="mt-1 text-sm text-muted">{BRAND_COPY[getLang()].secondary}</p>
+            <p className="mt-3 text-xs text-muted">{BRAND_COPY[getLang()].attribution}</p>
+            <a href="https://studio.arc.io/" target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-xs text-muted underline underline-offset-2">
+              {t('Criado com Arc Studio', 'Built with Arc Studio')}
+            </a>
+          </TCard>
           <TCard className="p-4 sm:p-5">
             <PanelTitle icon={<Archive size={18} />} title={t('Backup', 'Backup')} subtitle={t('Proteja e leve seus dados', 'Protect and move your data')} />
             <p className="mt-4 text-sm text-muted text-pretty">

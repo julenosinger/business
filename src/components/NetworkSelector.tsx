@@ -54,7 +54,7 @@ export function NetworkSelector() {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={t('Rede ativa', 'Active network')}
-        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-3 text-sm font-semibold text-ink hover:bg-surface-strong"
+        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-3 text-sm font-semibold text-ink hover:bg-surface-strong max-[359px]:gap-1 max-[359px]:px-1.5"
       >
         {busy ? <Loader2 size={15} className="animate-spin text-subtle" /> : <NetworkDot env={info.env} />}
         <span className="hidden sm:inline">{info.label}</span>

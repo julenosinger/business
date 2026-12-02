@@ -4,6 +4,7 @@ import { NavContext, type Intent, type Nav, type PageId, type ProfileIntent } fr
 import { DEFAULT_PAGE, pageFromPath, routeFor } from '@/lib/router'
 import { StoreProvider } from '@/lib/store'
 import { I18nProvider, useLang } from '@/lib/i18n'
+import { BRAND_COPY } from '@/lib/brand'
 import { readInvoiceFromLocation } from '@/lib/invoice'
 import { InvalidInvoice, PayPage } from '@/pages/PayPage'
 import { readCheckoutFromLocation } from '@/lib/payment-api'
@@ -63,7 +64,11 @@ function Router({ page }: { page: PageId }) {
 /** Link público de cobrança: mostra só a página de pagamento do cliente. */
 export default function App() {
   // Inscreve o app inteiro no idioma: ao trocar PT/EN, tudo é redesenhado sem remontar (formulários mantêm o que foi digitado).
-  useLang()
+  const { lang } = useLang()
+  useEffect(() => {
+    document.querySelector('meta[name="description"]')?.setAttribute('content', BRAND_COPY[lang].description)
+    document.querySelector('meta[property="og:description"]')?.setAttribute('content', BRAND_COPY[lang].tagline)
+  }, [lang])
   const [link] = useState(readInvoiceFromLocation)
   const [checkoutToken] = useState(readCheckoutFromLocation)
   if (checkoutToken) {

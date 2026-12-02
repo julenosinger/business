@@ -1,8 +1,16 @@
-# Global Business OS
+# eStockMerge
 
-Global Business OS connects inventory, sales, purchasing, payroll and double-entry accounting to a USDC treasury. A merchant can follow a sale from checkout to an independently evidenced Gateway credit, then trace its allocation to the receivable and journal. Buyers can follow a supplier payment separately from the warehouse receipt.
+**The Onchain Business Operating System**
+
+Unified Business. Intelligent Finance. Global Operations.
+
+Powered by Arc & Circle Gateway.
+
+eStockMerge is an integrated enterprise platform connecting business operations, global treasury, payroll, inventory, logistics and automated accounting through Arc and Circle Gateway. A merchant can follow a sale from checkout to an independently evidenced Gateway credit, then trace its allocation to the receivable and journal. Buyers can follow a supplier payment separately from the warehouse receipt.
 
 **Demonstration scope.** The browser workspace supports inventory, logistics, the ledger, reconciliation and reports in English and Portuguese. Light and dark themes support desktop and mobile. Hosted checkout, authenticated server APIs and monitoring with the browser closed require an HTTPS Bun service with a persistent SQLite volume. The Pages frontend alone does not provide those services.
+
+The intended domain is `estockmerge.com`. The current Cloudflare Pages project and deployment URLs are documented in the repository. [Current application](https://global-business-os-746.pages.dev/)
 
 ## Run locally
 

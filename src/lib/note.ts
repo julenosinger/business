@@ -13,7 +13,8 @@
  */
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
 import { formatCurrency, fmtDate, num, round2 } from './format'
-import { locale, t } from './i18n'
+import { getLang, locale, t } from './i18n'
+import { BRAND_NAME } from './brand'
 
 const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string)
@@ -134,12 +135,12 @@ function renderNote(settings: Settings, p: NotePayload): string {
     : ''
 
   return `<!doctype html>
-<html lang="pt">
-<head><meta charset="utf-8"><title>${esc(p.kindLabel)} ${esc(p.number)}</title><style>${CSS}</style></head>
+<html lang="${getLang() === 'pt' ? 'pt-BR' : 'en'}">
+<head><meta charset="utf-8"><title>${esc(p.kindLabel)} ${esc(p.number)} · ${BRAND_NAME}</title><style>${CSS}</style></head>
 <body>
   <header>
     <div>
-      <h1>${esc(settings.company || t('Global Business OS', 'Global Business OS'))}</h1>
+      <h1>${esc(settings.company || BRAND_NAME)}</h1>
       ${settings.branch ? `<div class="co">${esc(settings.branch)}</div>` : ''}
       ${settings.owner ? `<div class="co">${esc(settings.owner)}</div>` : ''}
     </div>
@@ -167,7 +168,7 @@ function renderNote(settings: Settings, p: NotePayload): string {
 
   ${divergence}
 
-  <div class="foot">${t('Comprovante interno — não é documento fiscal.', 'Internal receipt — not a fiscal document.')}</div>
+  <div class="foot">${BRAND_NAME} · ${t('Comprovante interno — não é documento fiscal.', 'Internal receipt — not a fiscal document.')}</div>
   <button class="print-btn" onclick="window.print()">${t('Imprimir / Salvar PDF', 'Print / Save PDF')}</button>
   <script>setTimeout(function(){ window.focus(); window.print(); }, 250);</script>
 </body>

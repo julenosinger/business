@@ -16,7 +16,8 @@ import { useGatewayBalances } from '@/lib/gateway'
 import { useNetwork } from '@/lib/network'
 import { accountTotalsForEnvironment, accountsForEnvironment, delta, entriesForEnvironment, monthPeriod, productsForEnvironment, salesForEnvironment, stockValueForEnvironment, upcomingForEnvironment } from '@/lib/selectors'
 import { marginPercent, fmtDate, daysUntil, money, pct, usdcFmt } from '@/lib/format'
-import { t } from '@/lib/i18n'
+import { getLang, t } from '@/lib/i18n'
+import { BRAND_COPY, BRAND_NAME } from '@/lib/brand'
 import { daysSinceBackup, exportBackup } from '@/lib/backup'
 
 function Delta({ value }: { value: number | null }) {
@@ -56,7 +57,8 @@ export function Dashboard() {
     <div className="space-y-4 sm:space-y-5">
       <PageTop
         title={t(`Olá, ${data.settings.owner}!`, `Hello, ${data.settings.owner}!`)}
-        subtitle={t(`Visão geral de ${data.settings.company} em ${now.label}.`, `Overview of ${data.settings.company} for ${now.label}.`)}
+        badge={<Badge tone="accent">{BRAND_NAME}</Badge>}
+        subtitle={`${BRAND_COPY[getLang()].tagline} · ${t(`Visão geral de ${data.settings.company} em ${now.label}.`, `Overview of ${data.settings.company} for ${now.label}.`)}`}
         actions={
           !hasData && network === 'testnet' ? (
             <Button variant="ghost" onClick={loadSandboxDemo}>

@@ -1,3 +1,4 @@
+import { BRAND_NAME } from '@/lib/brand'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis, treasuryReportSeries, treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
@@ -74,7 +75,7 @@ export function Reports() {
     <div className="space-y-4 sm:space-y-5">
       <PageTop
         title={t('Relatórios e BI', 'Reports and BI')}
-        subtitle={t(`Indicadores de ${period.label}.`, `Indicators for ${period.label}.`)}
+        subtitle={t(`Indicadores de ${period.label} no ${BRAND_NAME}.`, `Indicators for ${period.label} in ${BRAND_NAME}.`)}
         actions={<PillTabs label={t('Período', 'Period')} value={range} onChange={setRange} items={rangeTabs()} />}
       />
 
