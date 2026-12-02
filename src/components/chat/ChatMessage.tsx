@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { Copy } from 'lucide-react'
+import { Markdown } from './Markdown'
 import { clsx } from 'clsx'
 import { Bot, Loader2, RefreshCw, User } from 'lucide-react'
 import { t } from '@/lib/i18n'
@@ -5,6 +8,7 @@ import type { ChatMessage as Msg } from '@/lib/chat'
 
 /** Mensagem do chat. `system` é um aviso do app (ex.: indisponibilidade), não uma resposta de IA. */
 export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () => void }) {
+  const [copied, setCopied] = useState(false)
   const isUser = message.role === 'user'
   const isSystem = message.role === 'system'
   const responding = message.status === 'responding'
@@ -13,7 +17,12 @@ export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () =
   return (
     <div className={clsx('flex w-full min-w-0 gap-3', isUser ? 'justify-end' : 'justify-start')}>
       {!isUser ? (
-        <span className={clsx('flex size-8 shrink-0 items-center justify-center rounded-lg', isSystem || isFailure ? 'bg-warn/15 text-warn' : 'bg-violet/15 text-violet')}>
+        <span
+          className={clsx(
+            'flex size-8 shrink-0 items-center justify-center rounded-lg',
+            isSystem || isFailure ? 'bg-warn/15 text-warn' : 'bg-violet/15 text-violet',
+          )}
+        >
           <Bot size={16} />
         </span>
       ) : null}
@@ -33,11 +42,27 @@ export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () =
               <Loader2 size={14} className="animate-spin" />
               {t('Pensando…', 'Thinking…')}
             </span>
+          ) : message.role === 'assistant' && message.status === 'done' ? (
+            <Markdown text={message.text} />
           ) : (
             message.text
           )}
         </div>
-        {message.status === 'error' && onRetry ? (
+        {message.role === 'assistant' && message.status === 'done' && (
+          <button
+            className="flex items-center gap-1 text-xs text-muted"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(message.text)
+                .then(() => setCopied(true))
+                .catch(() => setCopied(false))
+            }
+          >
+            <Copy size={12} />
+            {copied ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+          </button>
+        )}
+        {onRetry ? (
           <button
             type="button"
             onClick={onRetry}

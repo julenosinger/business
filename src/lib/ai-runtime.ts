@@ -7,12 +7,15 @@
  * A autenticação é por sessão: o dono faz login com `GBOS_LOGIN_SECRET` (servidor) via `login()`, e o
  * servidor define um cookie HttpOnly de sessão. O transporte usa `credentials: 'include'`.
  */
+import { capabilityKeys, type Capability } from './ai-contract'
 import { createChatTransport, CSRF_HEADER } from './chat-client'
 import { configureChatTransport, chatTransportConfigured } from './chat'
 
 // Acesso defensivo: em build Vite `import.meta.env` existe; em testes Bun pode ser ausente.
-const env = import.meta.env as unknown as Record<string, string> | undefined
-const url = env?.VITE_AI_BACKEND_URL?.trim()
+const env = import.meta.env as unknown as { VITE_AI_BACKEND_URL?: string; MODE?: string } | undefined
+const origin = env?.MODE && typeof location !== 'undefined' ? location.origin : undefined
+const isolatedPages = origin && location.hostname.endsWith('.global-business-os-746.pages.dev')
+const url = isolatedPages ? origin : env?.VITE_AI_BACKEND_URL?.trim() || origin
 
 let initialized = false
 
@@ -40,18 +43,42 @@ export type AiStatus =
   | { kind: 'unavailable' }
   | { kind: 'unauthenticated' }
   | { kind: 'no_provider' }
-  | { kind: 'ready'; provider: string }
+  | { kind: 'ready'; provider: string; model: string; org: string; capabilities: Capability[]; verifiedAt: string | null }
 
 export async function fetchChatStatus(): Promise<AiStatus> {
   if (!chatTransportConfigured()) return { kind: 'not_configured' }
   const base = baseUrl()
   if (!base) return { kind: 'not_configured' }
   try {
-    const res = await fetch(`${base}/api/chat/status`, { credentials: 'include' })
+    const res = await fetch(`${base}/api/chat/status?workspace=2`, {
+      credentials: 'include',
+      signal: AbortSignal.timeout(8000),
+      cache: 'no-store',
+    })
     if (!res.ok) return { kind: 'unavailable' }
-    const body = (await res.json()) as { provider?: string | null; authenticated?: boolean }
+    const body = (await res.json()) as {
+      provider?: string | null
+      authenticated?: boolean
+      workspace?: {
+        organizationId: string
+        model: string
+        capabilities: Capability[]
+        verifiedAt: string | null
+        canChat: boolean
+      }
+    }
     if (!body?.authenticated) return { kind: 'unauthenticated' }
-    return body.provider ? { kind: 'ready', provider: body.provider } : { kind: 'no_provider' }
+    if (!body.provider) return { kind: 'no_provider' }
+    const w = body.workspace
+    if (!w?.canChat || !w.organizationId || !w.model || !Array.isArray(w.capabilities)) return { kind: 'unavailable' }
+    return {
+      kind: 'ready',
+      provider: body.provider,
+      model: w.model,
+      org: w.organizationId,
+      capabilities: w.capabilities.filter((c) => capabilityKeys.includes(c)),
+      verifiedAt: w.verifiedAt,
+    }
   } catch {
     return { kind: 'unavailable' }
   }

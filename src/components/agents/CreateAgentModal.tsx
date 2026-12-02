@@ -1,69 +1,157 @@
 import { useState } from 'react'
 import { Button, Field, Modal, inputCls } from '@/components/ui'
-import { addAgent, SPECIALTIES, specialtyLabel, type AgentSpecialty } from '@/lib/agents'
+import { providers, scopes, specialties, type Specialty } from '@/lib/ai-contract'
+import { type AgentConfig } from '@/lib/agent-workspace'
+import type { AiStatus } from '@/lib/ai-runtime'
 import { t } from '@/lib/i18n'
+import { capabilityLabel, specialtyName } from './catalog'
 
-/** Modal de criação de agente: configuração PRELIMINAR (sem execução de IA nesta fase). */
-export function CreateAgentModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [specialty, setSpecialty] = useState<AgentSpecialty>('finance')
-  const [loaded, setLoaded] = useState(false)
-  if (open && !loaded) {
-    setLoaded(true)
-    setName('')
-    setDescription('')
-    setSpecialty('finance')
-  } else if (!open && loaded) {
-    setLoaded(false)
-  }
-
-  const valid = name.trim().length > 0 && description.trim().length > 0
-
-  const submit = () => {
-    if (!valid) return
-    addAgent({ name: name.trim(), description: description.trim(), specialty })
-    onClose()
-  }
-
+export function CreateAgentModal({
+  initial,
+  editing,
+  status,
+  onSave,
+  onClose,
+}: {
+  initial: AgentConfig
+  editing: boolean
+  status: AiStatus
+  onSave: (a: AgentConfig) => void
+  onClose: () => void
+}) {
+  const [v, set] = useState(initial)
+  const title = editing ? t('Editar agente', 'Edit agent') : t('Criar agente', 'Create agent')
   return (
-    <Modal open={open} onClose={onClose} title={t('Criar agente', 'Create agent')}>
-      <div className="space-y-3">
-        <Field label={t('Nome', 'Name')}>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('Ex.: Finance Agent', 'e.g. Finance Agent')} />
-        </Field>
+    <Modal open title={title} onClose={onClose} size="form">
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSave({ ...v, name: v.name.trim() })
+        }}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label={t('Nome', 'Name')}>
+            <input
+              autoFocus
+              required
+              maxLength={150}
+              className={inputCls}
+              value={v.name}
+              onChange={(e) => set({ ...v, name: e.target.value })}
+            />
+          </Field>
+          <Field label={t('Especialidade', 'Specialty')}>
+            <select
+              className={inputCls}
+              value={v.specialty}
+              onChange={(e) => {
+                const specialty = e.target.value as Specialty
+                set({ ...v, specialty, capabilities: [...scopes[specialty]] })
+              }}
+            >
+              {specialties.map((s) => (
+                <option key={s} value={s}>
+                  {specialtyName(s)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <Field label={t('Descrição', 'Description')}>
-          <textarea
-            className={`${inputCls} min-h-24 resize-y py-2.5`}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t('O que este agente deve observar?', 'What should this agent monitor?')}
+          <input
+            className={inputCls}
+            value={v.description}
+            maxLength={2000}
+            onChange={(e) => set({ ...v, description: e.target.value })}
           />
         </Field>
-        <Field label={t('Especialidade', 'Specialty')}>
-          <select className={inputCls} value={specialty} onChange={(e) => setSpecialty(e.target.value as AgentSpecialty)}>
-            {SPECIALTIES.map((s) => (
-              <option key={s} value={s}>
-                {specialtyLabel(s)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <p className="rounded-xl bg-warn/10 p-3 text-xs text-warn text-pretty">
-          {t(
-            'Configuração preliminar: este agente é salvo localmente e não executa nenhuma ação de IA nesta fase.',
-            'Preliminary configuration: this agent is saved locally and does not run any AI actions in this phase.',
+        <Field
+          label={t('Instruções para análise', 'Analysis instructions')}
+          hint={t(
+            'Use preferências de análise. Evite dados pessoais ou segredos.',
+            'Use analysis preferences. Omit personal data and secrets.',
           )}
-        </p>
-        <div className="flex justify-end gap-2 pt-1">
-          <Button variant="ghost" onClick={onClose}>
+        >
+          <textarea
+            className={inputCls + ' py-2'}
+            maxLength={1000}
+            value={v.instructions}
+            onChange={(e) => set({ ...v, instructions: e.target.value })}
+          />
+        </Field>
+        <fieldset>
+          <legend className="label mb-2">{t('Permissões de leitura', 'Read permissions')}</legend>
+          <div className="flex flex-wrap gap-2">
+            {scopes[v.specialty].map((c) => (
+              <label className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm" key={c}>
+                <input
+                  type="checkbox"
+                  checked={v.capabilities.includes(c)}
+                  onChange={(e) =>
+                    set({
+                      ...v,
+                      capabilities: e.target.checked ? [...v.capabilities, c] : v.capabilities.filter((k) => k !== c),
+                    })
+                  }
+                />
+                {capabilityLabel(c)}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label={t('Provedor preferido', 'Preferred provider')}>
+            <select
+              className={inputCls}
+              value={v.provider}
+              onChange={(e) => set({ ...v, provider: e.target.value as AgentConfig['provider'], model: '' })}
+            >
+              <option value="default">{t('Padrão do servidor', 'Server default')}</option>
+              {Object.entries(providers)
+                .filter(([, state]) => state === 'supported')
+                .map(([id]) => (
+                  <option key={id} value={id}>
+                    {id === 'openai' ? 'OpenAI' : 'Anthropic'}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label={t('Modelo', 'Model')}>
+            <select className={inputCls} value={v.model} onChange={(e) => set({ ...v, model: e.target.value })}>
+              <option value="">{t('Padrão do servidor', 'Server default')}</option>
+              {[
+                ...new Set(
+                  [
+                    v.model,
+                    status.kind === 'ready' && (v.provider === 'default' || v.provider === status.provider)
+                      ? status.model
+                      : '',
+                  ].filter(Boolean),
+                ),
+              ].map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={v.status === 'active'}
+            onChange={(e) => set({ ...v, status: e.target.checked ? 'active' : 'paused' })}
+          />
+          {t('Habilitar configuração', 'Enable configuration')}
+        </label>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" type="button" onClick={onClose}>
             {t('Cancelar', 'Cancel')}
           </Button>
-          <Button disabled={!valid} onClick={submit}>
-            {t('Criar', 'Create')}
+          <Button disabled={!v.name.trim()} type="submit">
+            {t('Salvar agente', 'Save agent')}
           </Button>
         </div>
-      </div>
+      </form>
     </Modal>
   )
 }

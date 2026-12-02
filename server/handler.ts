@@ -89,7 +89,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         return json(await cfg.chat.chat(sessionId(req), (await req.json()) as ChatRequest), 200, cors())
       }
       if (method === 'GET' && url.pathname === '/api/chat/status') {
-        return json(cfg.chat.status(sessionId(req)), 200, cors())
+        return json(cfg.chat.status(sessionId(req), url.searchParams.get('workspace')==='2'), 200, cors())
       }
 
       const auth = req.headers.get('authorization') ?? undefined
