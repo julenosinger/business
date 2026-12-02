@@ -42,8 +42,17 @@ export type AiStatus =
   | { kind: 'not_configured' }
   | { kind: 'unavailable' }
   | { kind: 'unauthenticated' }
-  | { kind: 'no_provider' }
-  | { kind: 'ready'; provider: string; model: string; org: string; capabilities: Capability[]; verifiedAt: string | null }
+  | { kind: 'no_provider'; workspaceId?: string; sessionView?: string; org?: string; capabilities?: Capability[] }
+  | {
+      kind: 'ready'
+      workspaceId?: string
+      sessionView?: string
+      provider: string
+      model: string
+      org: string
+      capabilities: Capability[]
+      verifiedAt: string | null
+    }
 
 export async function fetchChatStatus(): Promise<AiStatus> {
   if (!chatTransportConfigured()) return { kind: 'not_configured' }
@@ -60,6 +69,8 @@ export async function fetchChatStatus(): Promise<AiStatus> {
       provider?: string | null
       authenticated?: boolean
       workspace?: {
+        workspaceId?: string
+        sessionView?: string
         organizationId: string
         model: string
         capabilities: Capability[]
@@ -68,7 +79,14 @@ export async function fetchChatStatus(): Promise<AiStatus> {
       }
     }
     if (!body?.authenticated) return { kind: 'unauthenticated' }
-    if (!body.provider) return { kind: 'no_provider' }
+    if (!body.provider)
+      return {
+        kind: 'no_provider',
+        org: body.workspace?.organizationId,
+        workspaceId: body.workspace?.workspaceId,
+        sessionView: body.workspace?.sessionView,
+        capabilities: body.workspace?.canChat ? body.workspace.capabilities : [],
+      }
     const w = body.workspace
     if (!w?.canChat || !w.organizationId || !w.model || !Array.isArray(w.capabilities)) return { kind: 'unavailable' }
     return {
@@ -76,6 +94,8 @@ export async function fetchChatStatus(): Promise<AiStatus> {
       provider: body.provider,
       model: w.model,
       org: w.organizationId,
+      workspaceId: w.workspaceId,
+      sessionView: w.sessionView,
       capabilities: w.capabilities.filter((c) => capabilityKeys.includes(c)),
       verifiedAt: w.verifiedAt,
     }

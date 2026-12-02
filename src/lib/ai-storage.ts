@@ -1,8 +1,11 @@
 import { record, validId } from './ai-contract'
 
-type Kind = 'agents' | 'chat'
+export const validProfileId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+type Kind = 'agents' | 'chat' | 'tools'
 /** Historical ERP backups can share the generic ledger ID "local". Keep named profiles apart. */
-export function aiWorkspaceScope(organizationId: string, company: string): string {
+export function aiWorkspaceScope(organizationId: string, company: string, profile?: unknown): string {
+  if (organizationId === 'local' && validProfileId(profile)) return '~' + profile
   return organizationId === 'local' ? JSON.stringify(['local', company]) : organizationId
 }
 export const workspaceKey = (org: string) => 'gbos:ai:v2:' + encodeURIComponent(org) + ':'
@@ -66,7 +69,7 @@ export function captureLegacyOwner() {
         validId(erp.ledger.orgId) &&
         record(erp.settings) &&
         typeof erp.settings.company === 'string'
-        ? aiWorkspaceScope(erp.ledger.orgId, erp.settings.company)
+        ? aiWorkspaceScope(erp.ledger.orgId, erp.settings.company, erp.settings.aiWorkspaceId)
         : '',
     )
   } catch {
@@ -79,7 +82,9 @@ export function unattributedHistory() {
 }
 export function legacyAvailable(org: string, kind: Kind) {
   return (
-    localStorage.getItem(ownerKey) === org &&
+    (localStorage.getItem(ownerKey) === org ||
+      (!!localStorage.getItem(workspaceKey(org) + 'legacy-owner') &&
+        localStorage.getItem(ownerKey) === localStorage.getItem(workspaceKey(org) + 'legacy-owner'))) &&
     !!org &&
     localStorage.getItem('gbos:' + kind) !== null &&
     !localStorage.getItem(workspaceKey(org) + 'imported:' + kind)

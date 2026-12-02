@@ -55,6 +55,7 @@ export const allowedScopes = (mode: ExecutionMode): readonly Capability[] =>
 
 export interface AnalysisRequest {
   version: 2
+  workspace?: string
   org: string
   source: 'browser_snapshot'
   environment: 'mainnet'
@@ -89,6 +90,8 @@ export function validAnalysis(v: unknown): v is AnalysisRequest {
     !record(v) ||
     v.version !== 2 ||
     !validId(v.org) ||
+    (v.workspace !== undefined &&
+      (v.org !== 'local' || typeof v.workspace !== 'string' || !/^~[0-9a-f-]{36}$/i.test(v.workspace))) ||
     !validId(v.agent) ||
     v.source !== 'browser_snapshot' ||
     v.environment !== 'mainnet' ||
@@ -111,6 +114,7 @@ export function validAnalysis(v: unknown): v is AnalysisRequest {
       (k) =>
         ![
           'version',
+          'workspace',
           'org',
           'agent',
           'mode',

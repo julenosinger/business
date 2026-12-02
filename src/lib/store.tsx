@@ -3,6 +3,7 @@ import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attribut
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
 import { bookArcGas, type GasSource } from './accounting/arc-fee'
 import { ownDestination } from './treasury-selectors'
+import { validProfileId } from './ai-storage'
 import { finishSpendLedger } from './accounting/verified-spend'
 import { treasuryEvent as verifiedTreasuryEvent } from './accounting/adapters'
 import { postEvent as postVerifiedEvent } from './accounting/engine'
@@ -430,14 +431,20 @@ function setEntityRecord(d: AppData, kind: EntityKind, id: string, environment: 
   }
 }
 
+// An archive without a profile ID starts a distinct AI history, even for an identically named company.
+function withAiProfile(data:AppData):AppData {
+  if(data.ledger.orgId!=='local'||validProfileId(data.settings.aiWorkspaceId))return data
+  // An unavailable secure RNG must never prevent loading existing ERP data.
+  try {return {...data,settings:{...data.settings,aiWorkspaceId:crypto.randomUUID()}}}catch{return data}
+}
 function load(): AppData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return emptyData()
+    if (!raw) return withAiProfile(emptyData())
     const parsed = JSON.parse(raw) as Partial<AppData>
     const base = emptyData()
     const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...(parsed.settings ?? {}) } }
-    return migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))
+    return withAiProfile(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data))))))
   } catch {
     return emptyData()
   }
@@ -2331,8 +2338,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       updateSettings: (patch) => set((d) => ({ ...d, settings: { ...d.settings, ...patch } })),
-      importData: (next) => undoable(() => next, t('Backup restaurado.', 'Backup restored.'), false),
-      resetAll: () => undoable(() => emptyData(), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
+      importData: (next) => undoable(() => withAiProfile(next), t('Backup restaurado.', 'Backup restored.'), false),
+      resetAll: () => undoable(() => withAiProfile(emptyData()), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
       clearSandboxData: () => {
         if (getNetwork() !== 'testnet') {
           toast.error(t('A limpeza de dados de teste só está disponível na Testnet (Sandbox).', 'Test data clearing is only available on Testnet (Sandbox).'))

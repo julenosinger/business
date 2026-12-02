@@ -124,10 +124,12 @@ export function canAnalyze(
   status: AiStatus,
   org: string,
   config?: Pick<AgentConfig, 'status' | 'provider' | 'model' | 'capabilities'>,
+  workspace?: string,
 ) {
   return (
     status.kind === 'ready' &&
     org === status.org &&
+    (org !== 'local' || !workspace || workspace === status.workspaceId) &&
     (!config ||
       (config.status === 'active' &&
         (config.provider === 'default' || status.provider === config.provider) &&

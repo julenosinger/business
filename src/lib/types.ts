@@ -462,6 +462,8 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
+  /** Browser AI workspace identity, carried by explicit backup export/restore. */
+  aiWorkspaceId?: string
   accountingTimeZone?: string
   company: string
   branch: string

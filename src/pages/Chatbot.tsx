@@ -1,4 +1,5 @@
-import { aiWorkspaceScope } from '@/lib/ai-storage'
+import { BusinessToolsPanel } from '@/components/chat/BusinessToolsPanel'
+import { currentScope } from '@/lib/ai-profile'
 import { useEffect, useRef, useState } from 'react'
 import { useWorkspaceDialog } from '@/components/agents/useWorkspaceDialog'
 import { Brand } from '@/components/Brand'
@@ -25,12 +26,18 @@ import { t } from '@/lib/i18n'
  */
 export function Chatbot() {
   const { data } = useStore()
-  return <Copilot key={aiWorkspaceScope(data.ledger.orgId, data.settings.company)} />
+  if (data.ledger.orgId === 'local' && !data.settings.aiWorkspaceId)
+    return (
+      <p role="alert">
+        {t('Abra uma conexão segura para identificar a empresa.', 'Open a secure connection to identify the company.')}
+      </p>
+    )
+  return <Copilot key={currentScope(data)} />
 }
 function Copilot() {
   const { data } = useStore()
   const org = data.ledger.orgId
-  const scope = aiWorkspaceScope(org, data.settings.company)
+  const scope = currentScope(data)
   const chat = useChat(scope, org)
   const { agents, error } = useAgentWorkspace(scope)
   const [auto, setAuto] = useRoutingPreference(scope)
@@ -59,6 +66,7 @@ function Copilot() {
   const vp = useViewport()
   // Desktop: histórico fixo ao lado (recolhível). Tablet e celular: gaveta sobreposta.
   const inline = vp === 'desktop'
+  const [reports, setReports] = useState(() => new URLSearchParams(location.search).get('mode') === 'tools')
   const [composer, setComposer] = useState('')
   const [focusTick, setFocusTick] = useState(0)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -74,7 +82,7 @@ function Copilot() {
   const active = chat.active
   const count = active?.messages.length ?? 0
   const responding = chat.responding
-  const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent)
+  const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
   const caps = agent?.capabilities ?? (status.kind === 'ready' ? status.capabilities : allowedScopes('general'))
   const [checkedAt, setCheckedAt] = useState(Date.now)
   const [contextError, setContextError] = useState(false)
@@ -318,7 +326,16 @@ function Copilot() {
               ))}
             </optgroup>
           </select>
-          <Badge tone="accent">{t('Somente leitura', 'Read only')}</Badge>
+          <button
+            aria-pressed={reports}
+            className="shrink-0 rounded-lg border border-line px-2 py-1 text-xs text-accent"
+            onClick={() => setReports((v) => !v)}
+          >
+            {reports ? t('Conversa', 'Conversation') : t('Relatórios', 'Reports')}
+          </button>
+          <span className="hidden sm:inline-flex">
+            <Badge tone="accent">{t('Somente leitura', 'Read only')}</Badge>
+          </span>
         </div>
         {(chat.storageError ||
           error ||
@@ -392,60 +409,88 @@ function Copilot() {
           </div>
         ) : null}
 
-        <div
-          ref={scrollRef}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-          role="log"
-          aria-live="polite"
-          aria-label={t('Mensagens', 'Messages')}
-        >
-          {active && active.messages.length > 0 ? (
-            <div className="mx-auto w-full max-w-5xl space-y-4 px-3 py-5 sm:px-5">
-              {active.messages.map((m, i) => {
-                const interrupted =
-                  m.status === 'responding' && !responding && (!m.at.includes('T') || checkedAt - Date.parse(m.at) > 60_000)
-                const previous = active.messages[i - 1]
-                const retryable =
-                  interrupted || m.status === 'error' || m.status === 'unavailable' || m.status === 'cancelled'
-                return (
-                  <ChatMessage
-                    key={m.id}
-                    message={
-                      interrupted ? { ...m, status: 'error', text: t('Resposta interrompida.', 'Response interrupted.') } : m
-                    }
-                    onRetry={
-                      retryable && permitted && !responding && previous?.role === 'user'
-                        ? () => send(previous.text, m.id)
-                        : undefined
-                    }
-                  />
-                )
-              })}
+        {reports ? (
+          <BusinessToolsPanel
+            key={[
+              scope,
+              selection,
+              agent?.status,
+              agent?.capabilities.join(','),
+              status.kind,
+              'sessionView' in status ? status.sessionView : '',
+              'org' in status ? status.org : '',
+              'capabilities' in status ? status.capabilities?.join(',') : '',
+            ].join('|')}
+            data={data}
+            scope={scope}
+            selection={selection}
+            specialty={agent?.specialty}
+            caps={caps}
+            status={status}
+            disabled={missing || !!error || chat.storageError || agent?.status === 'paused'}
+          />
+        ) : (
+          <>
+            <div
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+              role="log"
+              aria-live="polite"
+              aria-label={t('Mensagens', 'Messages')}
+            >
+              {active && active.messages.length > 0 ? (
+                <div className="mx-auto w-full max-w-5xl space-y-4 px-3 py-5 sm:px-5">
+                  {active.messages.map((m, i) => {
+                    const interrupted =
+                      m.status === 'responding' &&
+                      !responding &&
+                      (!m.at.includes('T') || checkedAt - Date.parse(m.at) > 60_000)
+                    const previous = active.messages[i - 1]
+                    const retryable =
+                      interrupted || m.status === 'error' || m.status === 'unavailable' || m.status === 'cancelled'
+                    return (
+                      <ChatMessage
+                        key={m.id}
+                        message={
+                          interrupted
+                            ? { ...m, status: 'error', text: t('Resposta interrompida.', 'Response interrupted.') }
+                            : m
+                        }
+                        onRetry={
+                          retryable && permitted && !responding && previous?.role === 'user'
+                            ? () => send(previous.text, m.id)
+                            : undefined
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              ) : (
+                <ChatEmptyState
+                  onSuggestion={suggest}
+                  agent={
+                    agent
+                      ? {
+                          name: agent.name,
+                          description: agent.description,
+                          prompt: t('Resuma', 'Summarize') + ' ' + agent.capabilities.map(capabilityLabel).join(', '),
+                        }
+                      : undefined
+                  }
+                />
+              )}
             </div>
-          ) : (
-            <ChatEmptyState
-              onSuggestion={suggest}
-              agent={
-                agent
-                  ? {
-                      name: agent.name,
-                      description: agent.description,
-                      prompt: t('Resuma', 'Summarize') + ' ' + agent.capabilities.map(capabilityLabel).join(', '),
-                    }
-                  : undefined
-              }
-            />
-          )}
-        </div>
 
-        <ChatComposer
-          value={composer}
-          onChange={setComposer}
-          onSend={send}
-          focusTick={focusTick}
-          disabled={responding}
-          sendAvailable={permitted}
-        />
+            <ChatComposer
+              value={composer}
+              onChange={setComposer}
+              onSend={send}
+              focusTick={focusTick}
+              disabled={responding}
+              sendAvailable={permitted}
+            />
+          </>
+        )}
       </section>
 
       {/* Gaveta de histórico (tablet e celular). */}

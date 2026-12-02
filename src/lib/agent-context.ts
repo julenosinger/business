@@ -160,6 +160,7 @@ export function analysisContext(
   return {
     ...selection,
     version: 2,
+    ...(org === 'local' && data.settings.aiWorkspaceId ? { workspace: '~' + data.settings.aiWorkspaceId } : {}),
     org,
     source: 'browser_snapshot',
     environment: network,

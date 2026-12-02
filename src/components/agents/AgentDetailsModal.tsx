@@ -13,6 +13,7 @@ export function AgentDetailsModal({
   model,
   onClose,
   onChat,
+  onReport,
   onEdit,
   onDuplicate,
   onDelete,
@@ -25,6 +26,7 @@ export function AgentDetailsModal({
   available: boolean
   model: string
   onClose: () => void
+  onReport?: () => void
   onChat: () => void
   onEdit: () => void
   onDuplicate: () => void
@@ -92,6 +94,11 @@ export function AgentDetailsModal({
           <MessageSquare size={15} />
           {t('Abrir conversa', 'Open chat')}
         </Button>
+        {onReport && (
+          <Button small variant="ghost" onClick={onReport}>
+            {t('Relatório determinístico', 'Deterministic report')}
+          </Button>
+        )}
         <Button small variant="ghost" onClick={onEdit}>
           {configured ? <Pencil size={15} /> : <Plus size={15} />}{' '}
           {configured ? t('Editar agente', 'Edit agent') : t('Usar modelo', 'Use template')}
