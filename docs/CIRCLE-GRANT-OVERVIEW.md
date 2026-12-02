@@ -1,8 +1,14 @@
-# Global Business OS for Circle technical reviewers
+# eStockMerge for Circle technical reviewers
+
+**The Onchain Business Operating System**
+
+Unified Business. Intelligent Finance. Global Operations.
+
+Powered by Arc & Circle Gateway.
 
 A merchant receiving USDC has to answer two distinct questions. Did the funds reach the company's Gateway identity? Which sale, receivable or salary does the transfer settle? A bank-style transaction list cannot answer the second question by itself.
 
-Global Business OS links an invoice, obligation, stock movement, payment evidence and balanced journal entry. Staff can inspect the remaining obligation and the original posting after refresh. A shortage at receiving can leave a supplier advance open even after the transfer is final. This makes the product relevant to merchants that collect in one currency, purchase across borders and report in a local accounting currency.
+eStockMerge is an integrated enterprise platform connecting business operations, global treasury, payroll, inventory, logistics and automated accounting through Arc and Circle Gateway. It links an invoice, obligation, stock movement, payment evidence and balanced journal entry. Staff can inspect the remaining obligation and the original posting after refresh. A shortage at receiving can leave a supplier advance open even after the transfer is final. This makes the product relevant to merchants that collect in one currency, purchase across borders and report in a local accounting currency.
 
 | Workflow | What a reviewer can inspect |
 | --- | --- |

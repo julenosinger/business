@@ -1,4 +1,6 @@
-# Security and financial integrity
+# eStockMerge security and financial integrity
+
+eStockMerge uses the existing application storage, session and settlement identifiers. Historical exports use the `global-business-os` backup marker. The commercial name is independent of those compatibility identifiers.
 
 ## Trust boundaries
 

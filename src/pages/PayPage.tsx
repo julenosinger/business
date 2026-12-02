@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { Button, Card } from '@/components/ui'
 import { ChainIcon } from '@/components/ChainIcon'
 import { Toggles } from '@/components/Layout'
+import { Brand } from '@/components/Brand'
 import { appKit, chainByKey, explainError } from '@/lib/gateway'
 import type { Invoice } from '@/lib/invoice'
 import { t } from '@/lib/i18n'
@@ -18,8 +19,8 @@ import { USDC_DECIMALS, buildTxExplorerUrl, getUsdc } from '@/onchain-facts'
 function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-dvh px-4 py-6">
-      <div className="mx-auto flex max-w-md items-center justify-between pb-4">
-        <span className="display text-sm font-semibold text-muted">Global Business OS</span>
+      <div className="mx-auto flex max-w-md items-center justify-between gap-3 pb-4">
+        <Brand className="text-sm" />
         <Toggles />
       </div>
       <div className="mx-auto max-w-md">{children}</div>

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { Brand } from '@/components/Brand'
+import { BRAND_NAME } from '@/lib/brand'
 import { Bot, History, Info, LogIn, LogOut, PanelLeftOpen, Square } from 'lucide-react'
 import { Badge, Button } from '@/components/ui'
 import { ConversationSidebar } from '@/components/chat/ConversationSidebar'
@@ -116,7 +118,7 @@ export function Chatbot() {
         : status.kind === 'no_provider'
           ? t('Provedor de IA não configurado', 'AI provider not configured')
           : status.kind === 'unauthenticated'
-            ? t('Faça login para conversar', 'Sign in to chat')
+            ? t(`Entre no ${BRAND_NAME} para conversar`, `Sign in to ${BRAND_NAME} to chat`)
             : t('Backend não configurado', 'Backend not configured')
 
   const suggest = (text: string) => {
@@ -216,11 +218,13 @@ export function Chatbot() {
         {loginOpen ? (
           <form
             className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2.5 sm:px-5"
+            aria-label={t(`Acesso ao ${BRAND_NAME}`, `${BRAND_NAME} sign-in`)}
             onSubmit={(e) => {
               e.preventDefault()
               void doLogin()
             }}
           >
+            <Brand className="text-sm max-sm:[&_span]:sr-only" />
             <input
               type="password"
               value={secret}

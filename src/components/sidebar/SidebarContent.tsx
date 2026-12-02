@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { Building2, ChevronDown } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
+import { Brand } from '@/components/Brand'
 import { useNav } from '@/lib/nav'
 import { useStore } from '@/lib/store'
 import { sidebar, useSidebar } from '@/lib/sidebar'
@@ -14,22 +15,6 @@ interface Props {
   /** Botão de recolher (desktop) ou de fechar (gaveta). */
   headerAction: ReactNode
   onNavigate?: () => void
-}
-
-function Brand({ collapsed }: { collapsed: boolean }) {
-  return (
-    <div className={clsx('flex min-w-0 items-center gap-3', collapsed && 'justify-center')}>
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-ink">
-        <Building2 size={20} />
-      </span>
-      {collapsed ? null : (
-        <span className="min-w-0 leading-tight">
-          <span className="display block truncate text-[15px] font-semibold">Global Business OS</span>
-          <span className="block truncate text-[11px] text-subtle">Enterprise Workspace</span>
-        </span>
-      )}
-    </div>
-  )
 }
 
 function Company({ collapsed }: { collapsed: boolean }) {
@@ -137,7 +122,7 @@ export function SidebarContent({ collapsed, headerAction, onNavigate }: Props) {
   return (
     <div className="flex min-h-full flex-col px-3 py-4">
       <div className={clsx('flex gap-2', collapsed ? 'flex-col items-center' : 'items-center justify-between')}>
-        <Brand collapsed={collapsed} />
+        <Brand compact={collapsed} className="text-[15px]" />
         {headerAction}
       </div>
 

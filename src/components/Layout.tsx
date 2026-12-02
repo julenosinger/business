@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { ConnectKitButton } from 'connectkit'
 import { clsx } from 'clsx'
 import { Menu, Moon, Sun, Wallet } from 'lucide-react'
+import { Brand } from '@/components/Brand'
 import { MobileDrawer, Sidebar, useSidebarWidth } from '@/components/sidebar/Sidebar'
 import { BottomNav } from '@/components/BottomNav'
 import { NetworkSelector } from '@/components/NetworkSelector'
@@ -17,14 +18,14 @@ export function Toggles() {
   const { lang, setLang } = useLang()
   const theme = useTheme()
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 max-[359px]:gap-1">
       <div className="inline-flex rounded-xl border border-line p-0.5" role="group" aria-label={t('Idioma', 'Language')}>
         {(['pt', 'en'] as const).map((l) => (
           <button
             key={l}
             onClick={() => setLang(l)}
             aria-pressed={lang === l}
-            className={clsx('min-h-9 rounded-lg px-2.5 text-xs font-bold uppercase', lang === l ? 'bg-accent text-accent-ink' : 'text-muted hover:text-ink')}
+            className={clsx('min-h-9 rounded-lg px-2.5 text-xs font-bold uppercase max-[359px]:px-1.5', lang === l ? 'bg-accent text-accent-ink' : 'text-muted hover:text-ink')}
           >
             {l}
           </button>
@@ -56,7 +57,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <BottomNav />
 
       <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col')} style={{ paddingLeft: width }}>
-        <header className="sticky top-0 z-30 flex shrink-0 items-center gap-1.5 border-b border-line bg-bg/80 px-2 py-3 backdrop-blur sm:gap-3 sm:px-6">
+        <header className="sticky top-0 z-30 flex shrink-0 items-center gap-1.5 border-b border-line bg-bg/80 px-2 py-3 backdrop-blur max-[479px]:flex-wrap sm:gap-3 sm:px-6">
           <button
             type="button"
             aria-label={t('Abrir menu', 'Open menu')}
@@ -64,12 +65,15 @@ export function Layout({ children }: { children: ReactNode }) {
             aria-expanded={mobileOpen}
             aria-controls="mobile-nav"
             onClick={() => sidebar.setMobileOpen(true)}
-            className="flex size-10 items-center justify-center rounded-xl border border-line text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 md:hidden"
+            className="flex size-10 items-center justify-center rounded-xl border border-line text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 max-[479px]:mr-auto md:hidden"
           >
             <Menu size={18} />
           </button>
-          <div className="min-w-0 flex-1">
-            <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+          <div className="min-w-0 flex-1 max-[479px]:order-last max-[479px]:basis-full max-[479px]:px-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Brand compact className="md:hidden [&_img]:size-5" />
+              <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+            </div>
             <div className="truncate text-xs text-subtle">
               {data.settings.company} · {data.settings.branch} · {data.settings.currency}
             </div>
