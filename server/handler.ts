@@ -40,6 +40,9 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const url = new URL(req.url)
     const method = req.method
 
+    const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
+    const expectedDeployment = req.headers.get('x-gbos-expected-deployment')
+    if (expectedDeployment && expectedDeployment !== deployment) return json({error:'deployment_mismatch'}, 403)
     const origin = req.headers.get('origin')
     if (!['GET', 'HEAD'].includes(method) && origin && origin !== url.origin && origin !== cfg.allowedOrigin)
       return json({ error: 'origin_mismatch' }, 403)
@@ -61,7 +64,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         const release = process.env.GBOS_RELEASE || process.env.RENDER_GIT_COMMIT || null
         try {
           cfg.db.db.query('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()
-          return json({ service: 'gbos-bun', release, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
+          return json({ service: 'gbos-bun', release, deployment, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
         } catch {
           return json({ service: 'gbos-bun', release, error: 'database_unavailable' }, 503)
         }
