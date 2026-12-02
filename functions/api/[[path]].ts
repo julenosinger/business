@@ -1,7 +1,7 @@
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
   request: Request
-  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; GBOS_A32_PREVIEW_ORIGIN?: string; GBOS_A33_PREVIEW_ORIGIN?: string; GBOS_A51_PREVIEW_ORIGIN?: string; GBOS_AI2_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
+  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; GBOS_A32_PREVIEW_ORIGIN?: string; GBOS_A33_PREVIEW_ORIGIN?: string; GBOS_A51_PREVIEW_ORIGIN?: string; GBOS_AI2_PREVIEW_ORIGIN?: string; GBOS_AI21_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
 }
 
 export async function forwardApi({ request, env }: ApiContext, send: typeof fetch = fetch): Promise<Response> {
@@ -12,7 +12,7 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
   const origin = request.headers.get('origin')
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && origin && origin !== incoming.origin) return fail(403, 'origin_mismatch')
   const activationBranch = 'work/erp-2.0.1a.5.1-backend-activation'
-  const activationPreview = env.CF_PAGES_BRANCH === activationBranch || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.0'
+  const activationPreview = env.CF_PAGES_BRANCH === activationBranch || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.0' || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.1-verified-business-tools'
   let upstream: URL
   try {
     const previewBindings: Record<string, string | undefined> = {
@@ -21,6 +21,7 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
       'work/erp-2.0.1a.3.3-grant-readiness': env.GBOS_A33_PREVIEW_ORIGIN,
       'work/erp-2.0.1a.3.3-public-demo': env.GBOS_A33_PREVIEW_ORIGIN,
       'work/ai-intelligence-2.0': env.GBOS_AI2_PREVIEW_ORIGIN,
+      'work/ai-intelligence-2.1-verified-business-tools': env.GBOS_AI21_PREVIEW_ORIGIN,
       [activationBranch]: env.GBOS_A51_PREVIEW_ORIGIN,
     }
     const branch = env.CF_PAGES_BRANCH ?? ''

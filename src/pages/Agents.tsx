@@ -1,4 +1,8 @@
-import { useEffect, useState } from 'react'
+import { currentScope, canAdopt, adoptPrevious } from '@/lib/ai-profile'
+import { readRuns } from '@/lib/business-runs'
+import { subscribeWorkspace } from '@/lib/ai-storage'
+import { specialtyName } from '@/components/agents/catalog'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   Activity,
   ArrowRight,
@@ -31,7 +35,7 @@ import {
 } from '@/lib/agent-workspace'
 import { analysisContext } from '@/lib/agent-context'
 import { chatWorkspace, migrateChats, useChat } from '@/lib/chat'
-import { aiWorkspaceScope, legacyAvailable, unattributedHistory } from '@/lib/ai-storage'
+import { legacyAvailable, unattributedHistory } from '@/lib/ai-storage'
 import { fetchChatStatus, type AiStatus } from '@/lib/ai-runtime'
 import { useNav } from '@/lib/nav'
 import { useStore } from '@/lib/store'
@@ -44,12 +48,18 @@ const recentVerification = (s: AiStatus) =>
 
 export function Agents() {
   const { data } = useStore()
-  return <Center key={aiWorkspaceScope(data.ledger.orgId, data.settings.company)} />
+  if (data.ledger.orgId === 'local' && !data.settings.aiWorkspaceId)
+    return (
+      <p role="alert">
+        {t('Abra uma conexão segura para identificar a empresa.', 'Open a secure connection to identify the company.')}
+      </p>
+    )
+  return <Center key={currentScope(data)} />
 }
 function Center() {
   const { data } = useStore()
   const org = data.ledger.orgId
-  const scope = aiWorkspaceScope(org, data.settings.company)
+  const scope = currentScope(data)
   const { agents, error } = useAgentWorkspace(scope)
   const chat = useChat(scope, org)
   const { go } = useNav()
@@ -85,6 +95,14 @@ function Center() {
   const messages = chat.conversations
     .flatMap((c) => c.messages.filter((m) => m.role === 'assistant').map((m) => ({ c, m })))
     .sort((a, b) => b.m.at.localeCompare(a.m.at))
+  const receiptJson = useSyncExternalStore(subscribeWorkspace, () => {
+    try {
+      return JSON.stringify(readRuns(scope))
+    } catch {
+      return 'null'
+    }
+  })
+  const toolRuns = JSON.parse(receiptJson) as ReturnType<typeof readRuns> | null
   const done = messages.filter(({ m }) => m.status === 'done' && m.receipt?.org === org)
   const review = messages.filter(({ m }) => m.status === 'error')
   const verified = recentVerification(status)
@@ -100,9 +118,21 @@ function Center() {
             : t('Backend indisponível', 'Backend unavailable')
   const kpis = [
     [Layers, agents.length, t('Configurados', 'Configured agents')],
-    [Cpu, agents.filter((a) => verified && canAnalyze(status, org, a)).length, t('Operacionais', 'Operational agents')],
-    [CheckCheck, done.length, t('Tarefas concluídas', 'Completed tasks')],
-    [ClipboardList, review.length, t('Revisões pendentes', 'Pending reviews')],
+    [
+      Cpu,
+      agents.filter((a) => verified && canAnalyze(status, org, a, scope)).length,
+      t('Operacionais', 'Operational agents'),
+    ],
+    [
+      CheckCheck,
+      done.length + (toolRuns?.filter((r) => r.outcome === 'completed').length ?? 0),
+      t('Tarefas concluídas', 'Completed tasks'),
+    ],
+    [
+      ClipboardList,
+      review.length + (toolRuns?.filter((r) => r.outcome === 'review').length ?? 0),
+      t('Revisões pendentes', 'Pending reviews'),
+    ],
   ] as const
   function act(fn: () => void) {
     try {
@@ -120,12 +150,12 @@ function Center() {
   const selected = view && (agents.find((a) => a.id === view.id) ?? (view.id.startsWith('template:') ? view : null))
   useWorkspaceDialog(!!selected || !!editor || !!remove)
   const configured = !!selected && agents.some((a) => a.id === selected.id)
-  const openChat = (a: AgentConfig, run = false) => {
+  const openChat = (a: AgentConfig, run = false, tools = false) => {
     const store = chatWorkspace(scope, org)
     const existing = store.snapshot().conversations.find((c) => c.agent === a.id)
     if (existing) store.actions.select(existing.id)
     else store.actions.newConversation()
-    if (run && verified && canAnalyze(status, org, a) && !store.responding())
+    if (run && verified && canAnalyze(status, org, a, scope) && !store.responding())
       store.actions.send(
         t(
           'Resuma os indicadores disponíveis e identifique os itens que exigem revisão.',
@@ -138,7 +168,7 @@ function Center() {
         ),
       )
     go('chatbot')
-    window.history.replaceState(null, '', '/chatbot?agent=' + encodeURIComponent(a.id))
+    window.history.replaceState(null, '', '/chatbot?agent=' + encodeURIComponent(a.id) + (tools ? '&mode=tools' : ''))
   }
   const section = (title: string, action?: () => void) => (
     <div className="mb-3 flex items-center justify-between gap-2">
@@ -226,6 +256,13 @@ function Center() {
               {t('Ver conexão', 'Connection details')}
             </button>
           </div>
+          <a
+            className="tcard flex items-center justify-between gap-3 p-4 text-sm font-semibold text-accent"
+            href="/chatbot?mode=tools"
+          >
+            <span>{t('Relatórios empresariais determinísticos', 'Deterministic business reports')}</span>
+            <ArrowRight size={16} />
+          </a>
           <section>
             {section(labels[2], () => setTab('catalog'))}
             {catalogCards(6)}
@@ -273,6 +310,22 @@ function Center() {
         <section>
           {section(labels[3])}
           <div className="tcard divide-y divide-line px-4">
+            {toolRuns === null && (
+              <p role="alert">{t('Histórico de ferramentas ilegível.', 'Tool history could not be read.')}</p>
+            )}
+            {toolRuns?.map((r) => (
+              <div key={r.id} className="py-3 text-sm">
+                {specialtyName(r.tool)} · {t('Relatório determinístico', 'Deterministic report')}
+                <small className="block break-all text-muted">
+                  {r.at} · {r.id} ·{' '}
+                  {r.outcome === 'completed'
+                    ? t('Concluído', 'Completed')
+                    : r.outcome === 'review'
+                      ? t('Revisar', 'Review')
+                      : t('Indisponível', 'Unavailable')}
+                </small>
+              </div>
+            ))}
             {messages.length ? (
               messages.map(({ c, m }) => (
                 <button
@@ -300,7 +353,7 @@ function Center() {
                   </Badge>
                 </button>
               ))
-            ) : (
+            ) : toolRuns?.length ? null : (
               <p className="py-5 text-sm text-muted">
                 {t(
                   'O histórico aparecerá após uma solicitação no Copiloto.',
@@ -338,6 +391,34 @@ function Center() {
               'Agent selection is currently manual. DeepSeek and Gemini are planned.',
             )}
           </p>
+          {canAdopt(data) && (
+            <Button
+              small
+              variant="ghost"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    t(
+                      'Confirmar que o histórico anterior pertence a esta empresa?',
+                      'Confirm the previous workspace belongs to this company?',
+                    ),
+                  )
+                )
+                  void adoptPrevious(data)
+                    .then(() => window.location.reload())
+                    .catch(() =>
+                      setProblem(
+                        t(
+                          'Importação pendente. Verifique a empresa e os conflitos de registros.',
+                          'Import pending. Check company ownership and record conflicts.',
+                        ),
+                      ),
+                    )
+              }}
+            >
+              {t('Vincular histórico anterior da empresa', 'Link previous company workspace')}
+            </Button>
+          )}
           {unattributedHistory() && (
             <p className="text-sm text-warn">
               {t(
@@ -382,9 +463,10 @@ function Center() {
           configured={configured}
           model={status.kind === 'ready' ? status.model : ''}
           history={messages.filter((x) => x.c.agent === selected.id).map((x) => x.m)}
-          available={verified && canAnalyze(status, org, selected) && !chat.responding}
+          available={verified && canAnalyze(status, org, selected, scope) && !chat.responding}
           onClose={() => setView(null)}
           onChat={() => openChat(selected)}
+          onReport={() => openChat(selected, false, true)}
           onRun={() => act(() => openChat(selected, true))}
           onEdit={() =>
             setEditor(

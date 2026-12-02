@@ -86,6 +86,25 @@ with sync_playwright() as pw:
                 check_view("copilot")
                 page.get_by_role("textbox",name="Type your message" if lang=="en" else "Escreva sua mensagem").fill("Synthetic question")
                 expect(page.get_by_role("button",name="Send" if lang=="en" else "Enviar",exact=True)).to_be_disabled()
+                # Disposable browser context. Exercise the normal ERP snapshot read path with synthetic revenue and captured COGS.
+                page.evaluate("""() => {
+                    const data=JSON.parse(localStorage.getItem('gbos:v1')), day=new Date().toISOString().slice(0,10);
+                    data.settings.currency='USDC';data.settings.accountingTimeZone='UTC';
+                    data.sales=[{id:'demo-sale',date:day,customerName:'Demo',items:[],total:1.12,cogs:.70,method:'usdc',environment:'mainnet'}];
+                    localStorage.setItem('gbos:v1',JSON.stringify(data));
+                }""")
+                page.reload(wait_until="domcontentloaded")
+                page.get_by_role("main").get_by_role("button",name="Reports" if lang=="en" else "Relatórios",exact=True).click()
+                page.get_by_label("Report" if lang=="en" else "Relatório",exact=True).select_option("intelligence")
+                page.get_by_role("button",name="Run report" if lang=="en" else "Executar relatório").click()
+                result=page.get_by_role("region",name="Report result" if lang=="en" else "Resultado do relatório")
+                expect(result.get_by_role("table")).to_be_visible()
+                expect(result.get_by_text("Browser snapshot" if lang=="en" else "Dados do navegador",exact=False).first).to_be_visible()
+                expect(result.get_by_text("0.420000 USDC",exact=True).first).to_be_visible()
+                check_view("business-report")
+                open_page("/agents")
+                page.get_by_role("button",name="Activity" if lang=="en" else "Atividade",exact=True).click()
+                expect(page.get_by_text("Deterministic report" if lang=="en" else "Relatório determinístico",exact=False).first).to_be_visible()
                 open_page("/agents")
                 if width==390 and lang=="en" and theme=="light":
                     page.get_by_role("button",name="Create agent",exact=True).click()
@@ -130,6 +149,24 @@ with sync_playwright() as pw:
                     page.get_by_role("button",name="Conversation history").click()
                     page.get_by_text("Archived question",exact=True).click()
                     expect(page.get_by_text("Earlier question",exact=True)).to_be_visible()
+                    # Same company label and generic ledger ID, two independent profiles.
+                    original_profile=page.evaluate("JSON.parse(localStorage.getItem('gbos:v1')).settings.aiWorkspaceId")
+                    page.evaluate("""() => {
+                        const d=JSON.parse(localStorage.getItem('gbos:v1'));d.settings.aiWorkspaceId=crypto.randomUUID();
+                        localStorage.setItem('gbos:v1',JSON.stringify(d));
+                    }""")
+                    second=ctx.new_page()
+                    second.goto(origin+"/agents",wait_until="domcontentloaded")
+                    second.get_by_role("button",name="My agents",exact=True).click()
+                    expect(second.locator("main article")).to_have_count(0)
+                    second.evaluate("""id => {
+                        const d=JSON.parse(localStorage.getItem('gbos:v1'));d.settings.aiWorkspaceId=id;
+                        localStorage.setItem('gbos:v1',JSON.stringify(d));
+                    }""",original_profile)
+                    second.reload(wait_until="domcontentloaded")
+                    second.get_by_role("button",name="My agents",exact=True).click()
+                    expect(second.get_by_role("heading",name="Imported planner")).to_be_visible()
+                    second.close()
                     page.evaluate("""() => {
                         const data=JSON.parse(localStorage.getItem('gbos:v1'));data.ledger.orgId='another-workspace';
                         localStorage.setItem('gbos:v1',JSON.stringify(data));

@@ -26,7 +26,7 @@ export interface Conversation {
   messages: ChatMessage[]
 }
 
-function validConversation(v: unknown): v is Conversation {
+export function validConversation(v: unknown): v is Conversation {
   return (
     record(v) &&
     validId(v.id) &&

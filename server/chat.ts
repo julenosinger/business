@@ -8,7 +8,7 @@
  * - O `context` (dados empresariais minimizados enviados pelo navegador) é tratado como DADOS OPACOS e NÃO CONFIÁVEIS:
  *   o servidor valida apenas a estrutura e o tamanho, nunca interpreta os valores como autoritativos.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   capabilityKeys,
   record,
@@ -36,6 +36,8 @@ export interface ChatStatus {
   authenticated: boolean
   workspace?: {
     organizationId: string
+    workspaceId?: string
+    sessionView?: string
     capabilities: Capability[]
     model: string | null
     verifiedAt: string | null
@@ -147,6 +149,10 @@ function serializeContext(context: unknown): { ok: true; bytes: number } | { ok:
 export function createChatApi(cfg: ChatConfig): ChatApi {
   const limiter = new RateLimiter(cfg.rateLimit?.max ?? 30, cfg.rateLimit?.windowMs ?? 60_000)
   const verified = new Map<string, string>()
+  const verificationKey = (id: string) =>
+    createHash('sha256')
+      .update(JSON.stringify([id, cfg.provider?.id, cfg.provider?.model]))
+      .digest('hex')
   const grants = (session: { userId: string; permissions: string[] }) =>
     capabilityKeys.filter(
       (cap) =>
@@ -162,6 +168,8 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
           authenticated: true,
           workspace: {
             organizationId: session.organizationId,
+            workspaceId: session.organizationId === 'local' ? process.env.GBOS_AI_WORKSPACE_ID : session.organizationId,
+            sessionView: verificationKey(session.id).slice(0, 24),
             capabilities: grants(session),
             model: cfg.provider?.model ?? null,
             features: {
@@ -171,7 +179,7 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
               routing: 'explicit',
               collaboration: 'single',
             },
-            verifiedAt: verified.get(session.organizationId) ?? null,
+            verifiedAt: verified.get(verificationKey(session.id)) ?? null,
             canChat: session.permissions.includes('chat:write'),
           },
         }
@@ -198,6 +206,7 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
       if (
         analysis &&
         (analysis.org !== session.organizationId ||
+          (analysis.org === 'local' && (!analysis.workspace || analysis.workspace !== process.env.GBOS_AI_WORKSPACE_ID)) ||
           Object.keys(analysis.data).some((k) => !grants(session).includes(k as Capability)))
       )
         throw new ForbiddenError()
@@ -235,7 +244,9 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
           { role: 'user', content: message },
         ])
         const at = new Date().toISOString()
-        verified.set(session.organizationId, at)
+        if (!cfg.sessions.validate(sessionId)) throw new UnauthorizedError()
+        for (const [k, date] of verified) if (Date.now() - Date.parse(date) > 300_000) verified.delete(k)
+        verified.set(verificationKey(session.id), at)
         if (analysis)
           return {
             ok: true,
@@ -252,7 +263,7 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
           }
         return { ok: true, text }
       } catch {
-        verified.delete(session.organizationId)
+        verified.delete(verificationKey(session.id))
         return { ok: false, error: 'provider_error' }
       }
     },

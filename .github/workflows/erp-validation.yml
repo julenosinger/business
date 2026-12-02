@@ -1,7 +1,7 @@
 name: ERP validation
 on:
   pull_request:
-    branches: [main, work/erp-2.0.1a.5.1-backend-activation]
+    branches: [main, work/erp-2.0.1a.5.1-backend-activation, work/ai-intelligence-2.0]
   push:
     branches: [main, 'release/erp-2.0.1a.3.3']
 permissions:
