@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -28,12 +28,21 @@ def assets(route):
         return route.abort()
     if req.url not in cache:
         request = Request(req.url, headers={"User-Agent":"Mozilla/5.0", "Cache-Control":"no-cache"})
-        try:
-            resp = urlopen(request, timeout=20)
-        except HTTPError as exc:
-            resp = exc
-        with resp:
-            cache[req.url] = (resp.status, resp.headers.get_content_type(), resp.read())
+        for attempt in range(3):
+            try:
+                try:
+                    resp = urlopen(request, timeout=25)
+                except HTTPError as exc:
+                    resp = exc
+                with resp:
+                    result = (resp.status, resp.headers.get_content_type(), resp.read())
+                if result[0] in (502,504) and attempt < 2:
+                    continue
+                cache[req.url] = result
+                break
+            except (TimeoutError, URLError):
+                if attempt == 2:
+                    raise
     status, mime, body = cache[req.url]
     route.fulfill(status=status, content_type=mime, body=body)
 
@@ -47,6 +56,7 @@ with sync_playwright() as pw:
                 ctx.add_init_script(f"localStorage.setItem('gbos:lang','{lang}');localStorage.setItem('gbos:theme','{theme}');")
                 page = ctx.new_page()
                 page.set_default_timeout(8000)
+                page.set_default_navigation_timeout(120000)
                 page.on("pageerror",lambda error: errors.append(str(error)))
                 page.on("console",lambda msg: errors.append(msg.text) if msg.type=="error" and "Failed to load resource" not in msg.text else None)
                 def open_page(path):
@@ -138,4 +148,9 @@ assert not writes, writes
 status_url = origin + "/api/chat/status?workspace=2"
 if status_url in cache:
     status,mime,body = cache[status_url]
-    print("Runtime HTTP",status,json.loads(body).get("error") if mime=="application/json" else mime,flush=True)
+    assert mime=="application/json", (status_url,status,mime)
+    state = json.loads(body)
+    assert status==200 or (status==503 and state.get("error")=="backend_not_configured"), (status,state)
+    print("Runtime HTTP",status,state.get("error"),state.get("release"),flush=True)
+else:
+    raise AssertionError("Missing real chat status observation")
