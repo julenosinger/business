@@ -1,0 +1,46 @@
+name: Publish eStockMerge ERP 2.0.1A.4
+on:
+  push:
+    branches: ['release/erp-2.0.1a.4']
+permissions: {}
+jobs:
+  publish:
+    if: github.repository == 'julenosinger/business' && github.ref == 'refs/heads/release/erp-2.0.1a.4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the validated brand release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: erp-2.0.1a.4
+          VALIDATED_COMMIT: de7451d70fa603c48ae9e18ec70f8e945075d6bc
+          VALIDATION_RUN: "46884161355"
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha | grep -Fx "$VALIDATED_COMMIT"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VALIDATION_RUN" --jq '[.head_sha,.head_branch,.conclusion] | join(" ")')
+          test "$actual" = "$VALIDATED_COMMIT main success"
+          cat > "$RUNNER_TEMP/estockmerge-release-notes.md" <<'NOTES'
+          eStockMerge is the official commercial identity of the existing ERP. The approved branding, SVG mark, favicon and responsive navigation are live in the bilingual workspace, checkout and printable documents. Arc Studio is credited in Settings.
+
+          **The Onchain Business Operating System**
+
+          Unified Business. Intelligent Finance. Global Operations.
+
+          Powered by Arc & Circle Gateway.
+
+          [Production on Cloudflare Pages](https://global-business-os-746.pages.dev/). The intended domain is `estockmerge.com`.
+
+          ## Validation
+
+          The integrated main commit passed all 875 tests with zero failures, strict frontend and server typechecks, lint and a production build. Chromium validated assets and the interface at 1440, 390 and 320 px. Synthetic backups restored identically across the previous release, Preview and production. The release preserves financial history, storage and session identifiers, Arc Mainnet 5042 and Circle Gateway behavior.
+
+          ## Operating scope
+
+          This release covers the application brand. Hosted backend endpoints continue to return HTTP 503 with `backend_not_configured`. Backed services remain dependent on the persistent backend. The earlier release and its documentation are available at [erp-2.0.1a.3.3](https://github.com/julenosinger/business/releases/tag/erp-2.0.1a.3.3).
+          NOTES
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$VALIDATED_COMMIT" \
+            --title "eStockMerge ERP 2.0.1A.4" --notes-file "$RUNNER_TEMP/estockmerge-release-notes.md"
