@@ -321,7 +321,7 @@ function classifyReasonText(reason: string): string {
 function contactSaveMessage(code: SaveCode): string {
   switch (code) {
     case 'invalid_document':
-      return t('Documento inválido: revise o CPF/CNPJ.', 'Invalid document: review the CPF/CNPJ.')
+      return t('Revise o identificador cadastral.', 'Review the registration identifier.')
     case 'duplicate':
       return t('Já existe um cadastro com este documento/código neste ambiente.', 'A record with this document/code already exists in this environment.')
     case 'not_found':
@@ -337,7 +337,7 @@ function employeeSaveMessage(code: SaveCode): string {
     case 'invalid_salary':
       return t('Revise o salário e as casas decimais da moeda.', 'Check the salary and currency precision.')
     case 'invalid_document':
-      return t('Documento inválido: revise o CPF/CNPJ.', 'Invalid document: review the CPF/CNPJ.')
+      return t('Revise o identificador cadastral.', 'Review the registration identifier.')
     case 'duplicate':
       return t('Já existe um funcionário com esta matrícula neste ambiente.', 'An employee with this ID already exists in this environment.')
     case 'not_found':
