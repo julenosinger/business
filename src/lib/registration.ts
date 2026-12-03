@@ -2,7 +2,7 @@
 import codes from 'i18n-iso-countries/codes.json'
 import { getCountryCallingCode, isSupportedCountry, parsePhoneNumberFromString } from 'libphonenumber-js/min'
 import { isValidCnpj, isValidCpf } from './documents'
-import type { Contact, PersonType } from './types'
+import type { Contact, ContactAddress, PersonType } from './types'
 
 export interface Identifier {
   type: string
@@ -12,6 +12,22 @@ export interface Registration {
   version: 1
   countryCode: string
   identifiers: Identifier[]
+}
+
+export interface CompanyIdentity extends Registration {
+  phone?: string
+  phoneE164?: string
+  address?: ContactAddress
+}
+export const blankAddress: ContactAddress = {
+  cep: '',
+  street: '',
+  number: '',
+  complement: '',
+  neighborhood: '',
+  city: '',
+  state: '',
+  country: '',
 }
 
 // XK is a user-assigned code included by the upstream package.

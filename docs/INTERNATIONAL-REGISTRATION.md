@@ -1,6 +1,6 @@
 # International registration
 
-Customers and suppliers select their legal jurisdiction and entity type. Settings → Company saves the organization's jurisdiction and optional identifiers. New contacts and employees start with the saved country. Existing records retain their own jurisdiction. Changing interface language, currency, network or wallet has no effect on this selection.
+Customers and suppliers select their legal jurisdiction and entity type. Settings → Company saves the organization's jurisdiction, optional identifiers, phone and mailing address. New contacts and employees start with the saved country. Existing records retain their own jurisdiction. Changing interface language, currency, network or wallet has no effect on this selection.
 
 | Jurisdiction | Available identifiers |
 | --- | --- |

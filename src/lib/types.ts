@@ -95,7 +95,7 @@ export interface ContactAddress {
 }
 
 export interface Contact {
-  registration?: import("./registration").Registration
+  registration?: import('./registration').Registration
   phoneE164?: string
   secondaryPhoneE164?: string
   id: string
@@ -467,7 +467,7 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
-  businessRegistration?: import("./registration").Registration
+  businessRegistration?: import('./registration').CompanyIdentity
   accountingTimeZone?: string
   company: string
   branch: string

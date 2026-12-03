@@ -80,9 +80,15 @@ with sync_playwright() as pw:
     before = data()
     select(page, 'GB')
     page.locator('[data-registration-id]').fill('SC000001')
+    page.get_by_text('Company contact and address',exact=True).click()
+    page.get_by_label('Company phone',exact=True).fill('020 7946 0958')
+    page.get_by_label('Address line 1', exact=True).fill('Fixture office')
+    page.get_by_label('Postal code', exact=True).fill('SW1A 1AA')
     action('Save registration').click()
     page.reload()
     expect(page.locator('[data-registration-id]')).to_have_value('SC000001')
+    company=data()['settings']['businessRegistration']
+    assert (company['phoneE164'],company['address']['cep'],company['address']['street'])==('+442079460958','SW1A 1AA','Fixture office')
     assert {k:v for k,v in data()['settings'].items() if k != 'businessRegistration'} == before['settings']
 
     for kind, path, country, ident in [('customer', '/customers', 'GB', 'SC000012'), ('supplier', '/suppliers', 'BR', '12.ABC.345/01DE-35')]:

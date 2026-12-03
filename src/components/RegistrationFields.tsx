@@ -3,6 +3,10 @@ import { Button, Field, inputCls } from './ui'
 import { maskCnpj, maskCpf } from '@/lib/documents'
 import { getLang, t } from '@/lib/i18n'
 import {
+  blankAddress,
+  countryFromAddress,
+  postalExamples,
+  type CompanyIdentity,
   changeJurisdiction,
   countries,
   countryName,
@@ -14,7 +18,7 @@ import {
   validRegistration,
   type Registration,
 } from '@/lib/registration'
-import type { PersonType } from '@/lib/types'
+import type { ContactAddress, PersonType } from '@/lib/types'
 
 export function idLabel(type: string): string {
   switch (type) {
@@ -203,20 +207,98 @@ export function PhoneField({
     </Field>
   )
 }
-export function CompanyRegistration({ value, save }: { value?: Registration; save: (reg: Registration) => void }) {
-  const [draft, setDraft] = useState<Registration | null>(null)
-  const reg = draft ?? value ?? newRegistration('', 'juridica')
+export function AddressFields({
+  address,
+  jurisdiction,
+  onChange,
+  postalLookup,
+}: {
+  address: ContactAddress
+  jurisdiction: string
+  onChange: (address: ContactAddress) => void
+  postalLookup?: ReactNode
+}) {
+  const country = address.country ? countryFromAddress(address.country) : jurisdiction
+  const br = country === 'BR'
+  const fields: [keyof ContactAddress, string][] = [
+    ['street', br ? t('Logradouro', 'Street') : t('Linha de endereço 1', 'Address line 1')],
+    ['number', t('Número', 'Number')],
+    ['complement', br ? t('Complemento', 'Address details') : t('Linha de endereço 2', 'Address line 2')],
+    ['neighborhood', t('Bairro', 'Neighborhood')],
+    ['city', t('Cidade', 'City')],
+    [
+      'state',
+      country === 'CA'
+        ? t('Província ou território', 'Province or territory')
+        : t('Estado, província ou região', 'State, province or region'),
+    ],
+    ['country', t('País do endereço', 'Address country')],
+  ]
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div>
+        <Field label={br ? 'CEP' : country === 'US' ? 'ZIP' : t('Código postal', 'Postal code')}>
+          <input
+            className={inputCls}
+            inputMode={br ? 'numeric' : 'text'}
+            value={address.cep}
+            placeholder={postalExamples[country]}
+            onChange={(e) => onChange({ ...address, cep: e.target.value })}
+          />
+        </Field>
+        {postalLookup && (
+          <div className="mt-1">
+            {postalLookup}
+            <p className="text-xs text-subtle">{t('Consulta opcional via ViaCEP.', 'Optional lookup via ViaCEP.')}</p>
+          </div>
+        )}
+      </div>
+      {fields.map(([key, label]) => (
+        <Field key={key} label={label}>
+          <input
+            className={inputCls}
+            value={address[key]}
+            placeholder={key === 'country' ? countryName(jurisdiction, getLang()) : undefined}
+            onChange={(e) => onChange({ ...address, [key]: e.target.value })}
+          />
+        </Field>
+      ))}
+    </div>
+  )
+}
+
+export function CompanyRegistration({ value, save }: { value?: CompanyIdentity; save: (reg: CompanyIdentity) => void }) {
+  const [draft, setDraft] = useState<CompanyIdentity | null>(null)
+  const reg: CompanyIdentity = draft ?? value ?? newRegistration('', 'juridica')
   return (
     <div className="space-y-3 rounded-xl border border-line p-3">
       <CountryField value={reg.countryCode} onChange={(code) => setDraft(changeJurisdiction(reg, code, 'juridica'))} />
       <IdentifierFields reg={reg} person="juridica" onChange={setDraft} />
+      <details className="rounded-xl border border-line p-3">
+        <summary className="cursor-pointer text-sm font-semibold">
+          {t('Contato e endereço da empresa', 'Company contact and address')}
+        </summary>
+        <div className="mt-3 space-y-3">
+          <PhoneField
+            label={t('Telefone da empresa', 'Company phone')}
+            country={reg.countryCode}
+            value={reg.phone ?? ''}
+            onChange={(phone) => setDraft({ ...reg, phone })}
+          />
+          <AddressFields
+            address={reg.address ?? blankAddress}
+            jurisdiction={reg.countryCode}
+            onChange={(address) => setDraft({ ...reg, address })}
+          />
+        </div>
+      </details>
       {draft && (
         <div className="flex flex-wrap gap-2">
           <Button
             small
-            disabled={!validRegistration(reg, 'juridica')}
+            disabled={!validRegistration(reg, 'juridica') || !phoneDetails(reg.phone ?? '', reg.countryCode).valid}
             onClick={() => {
-              save(reg)
+              save({ ...reg, phoneE164: phoneDetails(reg.phone ?? '', reg.countryCode).e164 })
               setDraft(null)
             }}
           >

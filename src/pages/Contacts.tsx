@@ -11,9 +11,8 @@ import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { isEmailValid } from '@/lib/documents'
-import { CountryField, IdentifierFields, PhoneField } from '@/components/RegistrationFields'
-import { changeJurisdiction, cnpjLookupAvailable, contactRegistration, countryFromAddress, newRegistration, phoneDetails, postalExamples, validRegistration, countryName } from '@/lib/registration'
-import { getLang } from '@/lib/i18n'
+import { AddressFields, CountryField, IdentifierFields, PhoneField } from '@/components/RegistrationFields'
+import { blankAddress, changeJurisdiction, cnpjLookupAvailable, contactRegistration, countryFromAddress, newRegistration, phoneDetails, validRegistration } from '@/lib/registration'
 import { findContactDuplicates } from '@/lib/duplicates'
 import { lookupCep, lookupCnpj, type CnpjResult } from '@/lib/lookup'
 import { useDraft } from '@/lib/draft'
@@ -24,7 +23,6 @@ import type { Contact, PersonType } from '@/lib/types'
 
 type Kind = Contact['kind']
 
-const blankAddress = { cep: '', street: '', number: '', complement: '', neighborhood: '', city: '', state: '', country: '' }
 
 const blank = {
   name: '',
@@ -77,7 +75,6 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
     setForm(contactToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
   }
   const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
-  const setAddress = (k: keyof typeof blankAddress) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, address: { ...f.address, [k]: e.target.value } }))
 
   const reg = form.registration
   const addressCountry = form.address.country ? countryFromAddress(form.address.country) : reg.countryCode
@@ -290,39 +287,12 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
         </FormSection>
 
         <FormAccordion title={t('Endereço', 'Address')} icon={<MapPin size={14} />}>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label={brAddress ? 'CEP' : addressCountry === 'US' ? 'ZIP' : t('Código postal', 'Postal code')}>
-              <div className="flex gap-2">
-                <input className={inputCls} inputMode={brAddress ? 'numeric' : 'text'} value={form.address.cep} onChange={setAddress('cep')} placeholder={postalExamples[addressCountry]} />
-                {brAddress && <Button type="button" variant="ghost" className="shrink-0" onClick={() => void searchCep()} disabled={cepBusy}>
+          <AddressFields address={form.address} jurisdiction={reg.countryCode}
+            onChange={address => setForm(f => ({ ...f, address }))}
+            postalLookup={brAddress && <Button type="button" variant="ghost" className="shrink-0" onClick={() => void searchCep()} disabled={cepBusy}>
                   {cepBusy ? <Loader2 size={15} className="animate-spin" /> : <MapPin size={15} />}
                   {t('Buscar', 'Search')}
-                </Button>}
-              </div>
-              {brAddress && <FormHelpText>{t('Preenchimento assistido via ViaCEP. Número e complemento são manuais.', 'Assisted fill via ViaCEP. Number and complement are manual.')}</FormHelpText>}
-            </Field>
-            <Field label={brAddress ? t('Logradouro', 'Street') : t('Linha de endereço 1','Address line 1')}>
-              <input className={inputCls} value={form.address.street} onChange={setAddress('street')} />
-            </Field>
-            <Field label={t('Número', 'Number')}>
-              <input className={inputCls} value={form.address.number} onChange={setAddress('number')} />
-            </Field>
-            <Field label={brAddress ? t('Complemento', 'Address details') : t('Linha de endereço 2','Address line 2')}>
-              <input className={inputCls} value={form.address.complement} onChange={setAddress('complement')} />
-            </Field>
-            <Field label={t('Bairro', 'Neighborhood')}>
-              <input className={inputCls} value={form.address.neighborhood} onChange={setAddress('neighborhood')} />
-            </Field>
-            <Field label={t('Cidade', 'City')}>
-              <input className={inputCls} value={form.address.city} onChange={setAddress('city')} />
-            </Field>
-            <Field label={addressCountry === 'CA' ? t('Província ou território','Province or territory') : t('Estado, província ou região', 'State, province or region')}>
-              <input className={inputCls} value={form.address.state} onChange={setAddress('state')} />
-            </Field>
-            <Field label={t('País do endereço', 'Address country')}>
-              <input className={inputCls} placeholder={countryName(reg.countryCode,getLang())} value={form.address.country} onChange={setAddress('country')} />
-            </Field>
-          </div>
+                </Button>} />
         </FormAccordion>
 
         <FormAccordion title={t('Informações adicionais', 'Additional information')} icon={<ClipboardList size={14} />}>
