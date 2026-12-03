@@ -54,6 +54,8 @@ with sync_playwright() as pw:
     ctx.route('**/*', route_request)
     page = ctx.new_page()
     page.set_default_timeout(8000)
+    # Hosted navigation includes the independent HTTPS reads used to verify the deployed bundle.
+    page.set_default_navigation_timeout(180000 if remote else 8000)
     page.on('dialog', lambda dialog: dialog.accept())
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
