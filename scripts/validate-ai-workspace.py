@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("origin")
 parser.add_argument("output", type=Path)
 parser.add_argument("--chromium")
+parser.add_argument("--june", action="store_true")
 args = parser.parse_args()
 origin = args.origin.rstrip("/")
 args.output.mkdir(parents=True, exist_ok=True)
@@ -177,12 +178,31 @@ with sync_playwright() as pw:
                     open_page("/chatbot")
                     page.get_by_role("button",name="Conversation history").click()
                     expect(page.get_by_text("Archived question",exact=True)).to_have_count(0)
+                open_page("/settings")
+                if args.june:
+                    expect(page.get_by_role("heading",name="AI providers" if lang=="en" else "Provedores de IA")).to_be_visible()
+                check_view("settings")
                 ctx.close()
                 print(f"{width} {lang} {theme} OK",flush=True)
     browser.close()
 assert not errors, errors
 assert not writes, writes
 status_url = origin + "/api/chat/status?workspace=2"
+if args.june:
+    edge_url = origin + "/api/copilot/status"
+    assert edge_url in cache, "Missing deployed Copilot response"
+    code,mime,body=cache[edge_url]
+    state=json.loads(body)
+    assert code==200 and state.get("runtime")=="june-edge" and not state.get("authenticated")
+    print("Native Preview",state["state"],flush=True)
+    # Check the original Bun endpoint independently when the app selects the native transport.
+    if status_url not in cache:
+        try:
+            res=urlopen(Request(status_url,headers={"User-Agent":"Mozilla/5.0"}), timeout=30)
+        except HTTPError as e:
+            res=e
+        with res:
+            cache[status_url]=(res.status,res.headers.get_content_type(),res.read())
 if status_url in cache:
     status,mime,body = cache[status_url]
     assert mime=="application/json", (status_url,status,mime)

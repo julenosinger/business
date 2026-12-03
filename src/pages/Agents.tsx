@@ -33,7 +33,7 @@ import {
   useRoutingPreference,
   type AgentConfig,
 } from '@/lib/agent-workspace'
-import { analysisContext } from '@/lib/agent-context'
+import { analysisContext, reportForCopilot } from '@/lib/agent-context'
 import { chatWorkspace, migrateChats, useChat } from '@/lib/chat'
 import { legacyAvailable, unattributedHistory } from '@/lib/ai-storage'
 import { fetchChatStatus, type AiStatus } from '@/lib/ai-runtime'
@@ -156,17 +156,10 @@ function Center() {
     if (existing) store.actions.select(existing.id)
     else store.actions.newConversation()
     if (run && verified && canAnalyze(status, org, a, scope) && !store.responding())
-      store.actions.send(
-        t(
-          'Resuma os indicadores disponíveis e identifique os itens que exigem revisão.',
-          'Summarize the available indicators and identify items requiring review.',
-        ),
-        analysisContext(
-          data,
-          { mode: a.specialty, agent: a.id, instructions: a.instructions, provider: a.provider, model: a.model },
-          a.capabilities,
-        ),
-      )
+    {
+      const ctx=analysisContext(data,{mode:a.specialty,agent:a.id,instructions:a.instructions,provider:a.provider,model:a.model},a.capabilities)
+      store.actions.send(t('Resuma os indicadores disponíveis e identifique os itens que exigem revisão.','Summarize the available indicators and identify items requiring review.'),ctx,undefined,status.june ? reportForCopilot(data,ctx):undefined)
+    }
     go('chatbot')
     window.history.replaceState(null, '', '/chatbot?agent=' + encodeURIComponent(a.id) + (tools ? '&mode=tools' : ''))
   }

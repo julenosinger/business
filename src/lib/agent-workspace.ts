@@ -49,7 +49,7 @@ export function validAgent(v: unknown): v is AgentConfig {
     typeof v.instructions === 'string' &&
     v.instructions.length <= 1000 &&
     typeof v.createdAt === 'string' &&
-    ['default', 'openai', 'anthropic'].includes(String(v.provider)) &&
+    ['default', 'openai', 'anthropic','june'].includes(String(v.provider)) &&
     typeof v.model === 'string' &&
     v.model.length <= 128 &&
     Array.isArray(v.capabilities) &&
@@ -123,7 +123,7 @@ export function useAgentWorkspace(org: string) {
 export function canAnalyze(
   status: AiStatus,
   org: string,
-  config?: Pick<AgentConfig, 'status' | 'provider' | 'model' | 'capabilities'>,
+  config?: Pick<AgentConfig, 'status' | 'provider' | 'model' | 'capabilities'> & {id?:string},
   workspace?: string,
 ) {
   return (
@@ -132,8 +132,9 @@ export function canAnalyze(
     (org !== 'local' || !workspace || workspace === status.workspaceId) &&
     (!config ||
       (config.status === 'active' &&
+        (!status.june || !config.id || config.id.startsWith('template:') || !!status.june.agents?.includes(config.id)) &&
         (config.provider === 'default' || status.provider === config.provider) &&
-        (!config.model || config.model === status.model) &&
+        (!config.model || config.model === status.model || !!status.june?.models?.some(m=>m.id===config.model&&m.eligible)) &&
         config.capabilities.every((c) => status.capabilities.includes(c))))
   )
 }

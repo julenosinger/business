@@ -15,7 +15,8 @@ import { useStore } from '@/lib/store'
 import { allowedScopes } from '@/lib/ai-contract'
 import { canAnalyze, useAgentWorkspace, useRoutingPreference } from '@/lib/agent-workspace'
 import { operationsCatalog, capabilityLabel } from '@/components/agents/catalog'
-import { analysisContext } from '@/lib/agent-context'
+import { juneLabels } from '@/lib/june-client'
+import { analysisContext, reportForCopilot } from '@/lib/agent-context'
 import { fetchChatStatus, login, logout, type AiStatus } from '@/lib/ai-runtime'
 import { useViewport } from '@/lib/sidebar'
 import { t } from '@/lib/i18n'
@@ -79,7 +80,9 @@ function Copilot() {
   const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
   const scrollRef = useRef<HTMLDivElement>(null)
 
+  const [choice,setChoice]=useState<{id:string|null;model:string}|null>(null)
   const active = chat.active
+  const selectedModel=agent?.model || (choice?.id===chat.activeId?choice?.model:active?.model) || ''
   const count = active?.messages.length ?? 0
   const responding = chat.responding
   const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
@@ -130,21 +133,18 @@ function Copilot() {
   const send = (text: string, retryId?: string) => {
     if (!permitted || responding) return
     try {
-      chat.send(
-        text,
-        analysisContext(
+      const context=analysisContext(
           data,
           {
             agent: selection,
             mode: agent?.specialty ?? 'general',
             instructions: agent?.instructions ?? '',
             provider: agent?.provider ?? 'default',
-            model: agent?.model ?? '',
+            model: status.june ? selectedModel : (agent?.model ?? ''),
           },
           caps,
-        ),
-        retryId,
-      )
+        )
+      chat.send(text, context, retryId, status.june ? reportForCopilot(data,context):undefined)
       setContextError(false)
     } catch {
       setContextError(true)
@@ -173,7 +173,7 @@ function Copilot() {
 
   const authenticated = status.kind === 'ready' || status.kind === 'no_provider'
   const otherOrg = status.kind === 'ready' && status.org !== org
-  const statusLabel = otherOrg
+  const statusLabel = status.june&&!otherOrg ? juneLabels(status.june.state) : otherOrg
     ? t('Outra empresa', 'Different company')
     : status.kind === 'ready'
       ? t('Conectado', 'Connected')
@@ -184,7 +184,7 @@ function Copilot() {
           : status.kind === 'unauthenticated'
             ? t('Não autenticado', 'Not authenticated')
             : t('Não configurado', 'Not configured')
-  const statusSub = otherOrg
+  const statusSub = status.june&&!otherOrg ? ('June · '+juneLabels(status.june.state)) : otherOrg
     ? t('A sessão pertence a outra empresa', 'Session belongs to another company')
     : status.kind === 'ready'
       ? [status.provider, status.model].join(' · ')
@@ -326,6 +326,11 @@ function Copilot() {
               ))}
             </optgroup>
           </select>
+          {status.june && <select aria-label={t('Modelo de IA','AI model')} className="min-h-9 min-w-0 max-w-full rounded-lg border border-line bg-panel px-2 text-xs"
+            value={selectedModel} disabled={responding||!status.june.models?.some(m=>m.eligible)||!!agent?.model} onChange={e=>setChoice({id:chat.activeId,model:e.target.value})}>
+            <option value="">{t('Modelo automático','Auto model')}</option>
+            {status.june.models?.filter(m=>m.eligible).map(m=><option key={m.id}>{m.id}</option>)}
+          </select>}
           <button
             aria-pressed={reports}
             className="shrink-0 rounded-lg border border-line px-2 py-1 text-xs text-accent"
@@ -393,7 +398,7 @@ function Copilot() {
               {t('mês atual e posição na consulta', 'current month and as-of position')}
             </p>
             <p className="mt-1">
-              {t(
+              {status.june ? t('O histórico completo fica neste navegador. A June recebe a pergunta, indicadores selecionados e até três turnos anteriores da mesma conversa. O Preview mantém a memória recente por 24 horas.', 'Full history stays in this browser. June receives the question, selected indicators and up to three previous turns from this conversation. Preview keeps recent memory for 24 hours.') : t(
                 'Cada solicitação usa a pergunta atual e os indicadores selecionados. O histórico permanece neste navegador.',
                 'Each request uses the current question and selected indicators. Conversation history stays in this browser.',
               )}
@@ -451,6 +456,7 @@ function Copilot() {
                     return (
                       <ChatMessage
                         key={m.id}
+                        now={checkedAt}
                         message={
                           interrupted
                             ? { ...m, status: 'error', text: t('Resposta interrompida.', 'Response interrupted.') }

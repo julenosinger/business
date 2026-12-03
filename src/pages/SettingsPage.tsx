@@ -1,3 +1,4 @@
+import { JuneSettings } from '@/components/chat/JuneSettings'
 import { useRef, useState } from 'react'
 import { Archive, Building2, Coins, Database, Download, FlaskConical, Landmark, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
@@ -330,6 +331,7 @@ export function SettingsPage() {
         </div>
 
         <div className="space-y-4 sm:space-y-5">
+          <JuneSettings />
           <TCard className="p-4 sm:p-5">
             <h2 className="sr-only">{t(`Sobre o ${BRAND_NAME}`, `About ${BRAND_NAME}`)}</h2>
             <Brand className="text-lg" />

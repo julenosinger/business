@@ -1,4 +1,4 @@
-import { record } from '../src/lib/ai-contract'
+import { authorizedAgent } from '../src/lib/ai-tool-authorization'
 import { postedCashFlow } from '../src/lib/accounting/posted-cash-flow'
 import { businessDate } from '../src/lib/business-date'
 import type { LedgerDb } from './db'
@@ -7,32 +7,6 @@ import type { SessionRecord } from './session'
 import { ledgerFindings } from '../src/lib/business-ledger'
 import { report, setFinding, tools, validReport, type ToolInput, type ToolReport } from '../src/lib/business-tools'
 import type { LedgerState } from '../src/lib/accounting/types'
-
-// An optional, server-owned binding for configured agents. Client configuration can only narrow access.
-function authorizedAgent(q: ToolInput, bindings: string | undefined) {
-  if (q.agent === 'general' || q.agent === 'template:' + q.tool) return true
-  if (!bindings || bindings.length > 16384 || q.agent.startsWith('template:')) return false
-  try {
-    const entries: unknown = JSON.parse(bindings)
-    return (
-      Array.isArray(entries) &&
-      entries.length <= 64 &&
-      entries.some(
-        (v: unknown) =>
-          record(v) &&
-          v.org === q.org &&
-          v.workspace === q.workspace &&
-          v.agent === q.agent &&
-          v.tool === q.tool &&
-          v.enabled === true &&
-          Array.isArray(v.capabilities) &&
-          tools[q.tool].permissions.every((c) => (v.capabilities as unknown[]).includes(c)),
-      )
-    )
-  } catch {
-    return false
-  }
-}
 
 export function runStoredTool(
   db: LedgerDb,

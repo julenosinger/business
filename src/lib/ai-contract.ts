@@ -45,8 +45,8 @@ export const scopes = {
 export type Specialty = keyof typeof scopes
 export const capabilityKeys = Object.keys(metrics) as Capability[]
 export const specialties = Object.keys(scopes) as Specialty[]
-export const providers = { openai: 'supported', anthropic: 'supported', deepseek: 'planned', gemini: 'planned' } as const
-export type ProviderPreference = 'default' | 'openai' | 'anthropic'
+export const providers = { june: 'supported', openai: 'supported', anthropic: 'supported', deepseek: 'planned', gemini: 'planned' } as const
+export type ProviderPreference = 'default' | 'openai' | 'anthropic' | 'june'
 export type ExecutionMode = 'general' | Specialty
 export const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v)
 export const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -70,6 +70,7 @@ export interface AnalysisRequest {
   data: Partial<Record<Capability, Record<string, number | string>>>
 }
 export interface ExecutionReceipt {
+  verifiedReport?: import('./business-tools').ToolReport
   id: string
   provider: string
   model: string
@@ -105,7 +106,7 @@ export function validAnalysis(v: unknown): v is AnalysisRequest {
     !(v.mode === 'general' || specialties.includes(v.mode as Specialty)) ||
     !record(v.data) ||
     typeof v.provider !== 'string' ||
-    !['openai', 'anthropic', 'default'].includes(v.provider) ||
+    !['openai', 'anthropic', 'default', 'june'].includes(v.provider) ||
     typeof v.model !== 'string' ||
     v.model.length > 128 ||
     typeof v.instructions !== 'string' ||
@@ -162,7 +163,7 @@ export function matchesReceipt(value: unknown, request: AnalysisRequest): value 
     typeof value.provider !== 'string' ||
     !Object.keys(providers).includes(value.provider) ||
     providers[value.provider as keyof typeof providers] !== 'supported' ||
-    (request.provider !== 'default' && value.provider !== request.provider) ||
+    (request.provider !== 'default' && value.provider !== request.provider && !(value.provider === 'june' && typeof value.model === 'string' && value.model.startsWith(request.provider + '/'))) ||
     typeof value.model !== 'string' ||
     !value.model ||
     (request.model && value.model !== request.model) ||

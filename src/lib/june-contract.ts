@@ -1,0 +1,50 @@
+import type { Capability, ExecutionReceipt } from './ai-contract'
+import type { ToolReport } from './business-tools'
+
+export const nativeBranch = 'work/ai-intelligence-2.2-june-cloudflare'
+export const modelId = (s: unknown): s is string =>
+  typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(s)
+export type JuneState =
+  | 'available'
+  | 'authentication_required'
+  | 'provider_not_configured'
+  | 'insufficient_credits'
+  | 'rate_limited'
+  | 'provider_unavailable'
+  | 'local_reports_only'
+  | 'budget_exhausted'
+  | 'policy_required'
+export interface JuneModel {
+  id: string
+  family: string
+  eligible: boolean
+}
+export interface JuneStatus {
+  runtime: 'june-edge'
+  state: JuneState
+  authenticated: boolean
+  bindings?: { key: boolean; database: boolean; provider: boolean; baseUrl: boolean; defaultModel: boolean }
+  agents?: string[]
+  administrator?: boolean
+  org?: string
+  workspace?: string
+  sessionView?: string
+  capabilities?: Capability[]
+  models?: JuneModel[]
+  defaultModel?: string
+  routing?: 'economical' | 'default'
+  catalogAt?: string
+  verifiedAt?: string | null
+  daily?: number
+  monthly?: number
+  reservedMonthly?: number
+  inputTokens?: number | null
+  outputTokens?: number | null
+}
+export interface TurnOptions {
+  id: string
+  conversation: string
+  report?: ToolReport
+  onDelta?: (text: string) => void
+}
+export type JuneFrame = { delta: string } | { error: string } | { receipt: ExecutionReceipt }
