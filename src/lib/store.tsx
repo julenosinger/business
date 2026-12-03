@@ -600,6 +600,7 @@ export interface Store {
   recoverGatewayCredit: (id: string, hash: string, url: string, read: DepositReceipt) => Promise<GatewayDirectSettleResult>
   receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string, read?: DepositReceipt) => GatewayDirectSettleResult
   reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
+  salaryApprovalIsCurrent: (op: Omit<TreasuryOp,'date'|'id'>, reservation?: string) => Promise<boolean>
   submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
   addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
@@ -1776,6 +1777,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const reserved: TreasuryOp = { ...op, id, date:at, status:'pending', reviewReason:'awaiting_submission', payrollAuthorization:auth }
         return {next:{...current, treasuryOps:[reserved,...current.treasuryOps]},value:id}
       }),
+      salaryApprovalIsCurrent: async (op, reservation) => !!(await persistRecovery(data.ledger.orgId, current => {
+        const held = reservation ? current.treasuryOps.find(item => item.id === reservation) : undefined
+        const auth = held?.payrollAuthorization
+        if (reservation && (!held || !auth || held.status !== 'pending' || held.reviewReason !== 'awaiting_submission' ||
+            held.txHash || held.accountId !== op.accountId || !sameAddress(held.wallet, op.wallet) ||
+            held.chain !== op.chain || held.destChain !== op.destChain || held.amount !== op.amount))
+          return {next:current, value:false}
+        const snapshot = held ? {...current, treasuryOps:current.treasuryOps.filter(item => item !== held)} : current
+        const approved = op.kind === 'spend' && op.accountId && salaryAuthorization(snapshot, op.accountId, op, new Date().toISOString())
+        const matches = !!approved && (!auth || (auth.orgId === approved.orgId && auth.employeeId === approved.employeeId &&
+          auth.month === approved.month && auth.amountMinor === approved.amountMinor && sameAddress(auth.beneficiary, approved.beneficiary)))
+        return {next:current, value:matches}
+      })),
       submitSalary: async (id,result) => !!(await persistRecovery(data.ledger.orgId, current => {
         const op=current.treasuryOps.find(o=>o.id===id)
         if (!op?.payrollAuthorization || op.payrollAuthorization.orgId!==current.ledger.orgId || op.status==='failed' || op.txHash || !result.txHash || !/^0x[0-9a-f]{64}$/i.test(result.txHash) ||

@@ -1,4 +1,7 @@
-import { paymentPrefill } from '@/lib/payroll-payment'
+import { preparePayrollSigner } from '@/lib/payroll-signer'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
+import { PayrollFundingWarning } from './PayrollFundingWarning'
+import { paymentPrefill, sameAddress, salaryInFlight } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { useAccount, useReadContract, useSwitchChain } from 'wagmi'
 import { erc20Abi, type EIP1193Provider } from 'viem'
@@ -60,7 +63,8 @@ function ChainSelect({ value, onChange, label, options }: { value: string; onCha
 export function TreasuryModal({ mode, account, balances, defaultRecipient, onClose }: Props) {
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
-  const { data, addTreasuryOp, reserveSalary, submitSalary, preparePayment, updateContact, updateEmployee } = useStore()
+  const store = useStore()
+  const { data, addTreasuryOp, submitSalary, preparePayment, updateContact, updateEmployee } = store
   const network = useNetwork()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [amountText, setAmountText] = useState('')
@@ -106,24 +110,28 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
   const limit = data.settings.approvalLimit
   const needsConfirm = Boolean(mode === 'spend' && limit && amount && Number(amount.toString()) > limit)
   const newWallet = Boolean(mode === 'spend' && account && recipientOk && recipient.trim() !== '' && recipient.trim().toLowerCase() !== defaultRecipient.toLowerCase())
-  const canRun = Boolean(address && connector && amount && !overBalance && recipientOk && (!needsConfirm || confirmed)) && phase.kind !== 'working'
+  const payroll = mode === 'spend' && account?.source === 'payroll'
+  const expected = gatewayDirectDepositor(data.settings, network)
+  const wrongFunding = payroll && !sameAddress(expected, address)
+  const awaitingReview = payroll && salaryInFlight(data, account.id)
+  const canRun = !wrongFunding && !awaitingReview && Boolean(address && connector && amount && !overBalance && recipientOk && (!needsConfirm || confirmed)) && phase.kind !== 'working'
   const spendChains = (balances?.byChain ?? []).filter((b) => b.amount > 0)
   const destChain = chainByKey(destKey)
 
-  const getAdapter = async (requiredChainId: GatewayChainId) => {
+  const getProvider = async (requiredChainId: GatewayChainId) => {
     if (!connector) throw new Error(t('Carteira não conectada', 'Wallet not connected'))
     if (chainId !== requiredChainId) await switchChainAsync({ chainId: requiredChainId })
-    const provider = (await connector.getProvider()) as EIP1193Provider
-    return createViemAdapterFromProvider({ provider })
+    return await connector.getProvider() as EIP1193Provider
   }
 
   const run = async () => {
-    if (!amount || !mode) return
+    if (!amount || !mode || !connector) return
     const amountStr = amount.toString()
     try {
       setPhase({ kind: 'working', label: t('Confirme na sua carteira e aguarde a confirmação...', 'Confirm in your wallet and wait for confirmation...') })
-      const adapter = await getAdapter(origin.chainId)
+      const provider = await getProvider(origin.chainId)
       if (mode === 'deposit') {
+        const adapter = await createViemAdapterFromProvider({provider})
         const res = await appKit.unifiedBalance.deposit({ from: { adapter, chain: origin.key }, amount: amountStr })
         addTreasuryOp({ kind: 'deposit', chain: origin.key, amount: amountStr, txHash: res.txHash, explorerUrl: res.explorerUrl, status: 'pending', wallet: address, note: t('Depósito no saldo unificado', 'Deposit into unified balance') })
         setPhase({ kind: 'done', url: res.explorerUrl, hash: res.txHash })
@@ -133,9 +141,11 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           return
         }
         const to = recipient.trim()
-        const reservation = account?.source === 'payroll' ? await reserveSalary({kind:'spend',accountId:account.id,chain:origin.key,
-          destChain:destChain.key,amount:amountStr,wallet:address,recipient:to,note:account.description}) : undefined
-        if (account?.source === 'payroll' && !reservation) throw Error(t('Confira o saldo da obrigação, beneficiário, câmbio e envios pendentes.', 'Check outstanding salary, beneficiary, FX and pending submissions.'))
+        const signer = payroll ? await preparePayrollSigner(provider, {
+          kind:'spend', accountId:account.id, chain:origin.key, destChain:destChain.key,
+          amount:amountStr, wallet:address, recipient:to, note:account.description,
+        }, store, connector.uid) : undefined
+        const adapter = await createViemAdapterFromProvider({provider:signer?.provider ?? provider})
         const res = await appKit.unifiedBalance.spend({
           from: { adapter, allocations: { amount: amountStr, chain: origin.key } },
           to: { chain: destChain.key, recipientAddress: to, useForwarder: true },
@@ -158,8 +168,9 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
           note: account ? account.description : t('Envio de USDC', 'USDC transfer'),
         }
-        if (reservation) {
-          if (!await submitSalary(reservation, {txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
+        if (signer) {
+          const reservation = signer.reservation()
+          if (!reservation || !await submitSalary(reservation, {txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
             throw Error(t('Submissão requer recuperação pelo comprovante.', 'Submission requires receipt recovery.'))
         } else addTreasuryOp(operation)
         // Prepara (persiste o ambiente escolhido) a obrigação, mesmo que a baixa só ocorra após verificação.
@@ -210,6 +221,9 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
               </div>
             </div>
           ) : null}
+
+          {wrongFunding && <PayrollFundingWarning expected={expected} connected={address} />}
+          {awaitingReview && <p role="status" className="text-sm text-warn">{t('Já existe um envio vinculado a este salário. Confira a Conciliação.', 'This salary already has a linked transfer. Check Reconciliation.')}</p>}
 
           {mode === 'deposit' ? (
             <ChainSelect label={t('Rede de origem', 'Source network')} value={chainKey} onChange={setChainKey} options={gatewayChainsFor(network)} />
