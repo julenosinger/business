@@ -267,6 +267,9 @@ export interface Employee {
 }
 
 export interface TreasuryOp {
+  recipientSupplierId?: string
+  supplierSeparatePayment?: { orgId:string; document:string; actor:string; at:string }
+  supplierFundingCorrection?: string
   payrollAuthorization?: {orgId:string; employeeId:string; month:string; amountMinor:string; beneficiary:string}
   fundingDocument?: {orgId:string; depositor:string; txHash:string; reference:string}
   payrollRecovery?: {originalSettlementId:string; document:string; actor:string; at:string}

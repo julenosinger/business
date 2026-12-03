@@ -260,7 +260,7 @@ function AccountModal({ target, preset, onClose }: { target: Account | 'new' | n
 }
 
 function PartialPaymentModal({ account, onClose }: { account: Account | null; onClose: () => void }) {
-  const { settleAccountPartial } = useStore()
+  const { settleAccountPartial, recordPurchaseCash } = useStore()
   const [amount, setAmount] = useState('')
   const [loaded, setLoaded] = useState<string | null>(null)
   const value = parseNum(amount)
@@ -270,9 +270,11 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
     setAmount('')
   }
   const over = value > outstanding
-  const submit = () => {
+  const submit = async () => {
     if (!account || !(value > 0) || over) return
-    settleAccountPartial(account.id, value)
+    if (account.source === 'purchase') {
+      if (!await recordPurchaseCash(account.id,value)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
+    } else settleAccountPartial(account.id, value)
     toast.success(account.kind === 'payable' ? t('Pagamento parcial registrado.', 'Partial payment recorded.') : t('Recebimento parcial registrado.', 'Partial receipt recorded.'))
     onClose()
   }
@@ -291,7 +293,7 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
           </Field>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-            <Button disabled={!(value > 0) || over} onClick={submit}>{t('Registrar', 'Record')}</Button>
+            <Button disabled={!(value > 0) || over} onClick={()=>void submit()}>{t('Registrar', 'Record')}</Button>
           </div>
         </div>
       ) : null}
@@ -304,7 +306,7 @@ type Tab = 'open' | 'payable' | 'receivable' | 'paid'
 type Rejection = 'not_found' | 'wrong_kind'
 
 export function Finance() {
-  const { data, settleAccount, cancelAccount } = useStore()
+  const { data, settleAccount, recordPurchaseCash, cancelAccount } = useStore()
   const { requestPay, requestIntent, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
   const [tab, setTab] = useUrlParam<Tab>('tab', 'open')
@@ -412,12 +414,14 @@ export function Finance() {
         <Button
           small
           variant="ghost"
-          onClick={() => {
-            settleAccount(a.id)
+          onClick={() => void (async () => {
+            if (a.source === 'purchase') {
+              if (!await recordPurchaseCash(a.id)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
+            } else settleAccount(a.id)
             toast.success(a.kind === 'payable' ? t('Pagamento registrado no caixa.', 'Payment recorded in cash.') : t('Recebimento registrado no caixa.', 'Receipt recorded in cash.'))
-          }}
+          })()}
         >
-          <Check size={14} /> {a.kind === 'payable' ? t('Paguei', 'Mark paid') : t('Recebi', 'Mark received')}
+          <Check size={14} /> {a.source === 'purchase' ? t('Registrar em Caixa', 'Record cash payment') : a.kind === 'payable' ? t('Paguei', 'Mark paid') : t('Recebi', 'Mark received')}
         </Button>
       ) : null}
       {a.status === 'open' && !gatewaySalary(data,a) ? (
