@@ -1,3 +1,4 @@
+import { SupplierFundingReview } from './SupplierFundingReview'
 import {getCircleFeeComponents} from '@/lib/gateway-fee-details'
 import { gatewayBurnFee, readFeeReceipts, type FeeReceipts } from '@/lib/accounting/gateway-burn-fee'
 import { PayrollReview } from './PayrollReview'
@@ -40,6 +41,8 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
   const plan = difference && req ? differencePlan(data, req.id) : undefined
   const split = req && chargeBreakdown(req)
   const op = data.treasuryOps.find(o => o.id === refs.opId)
+  if (op && ['supplier_funding_mismatch','supplier_payment_unallocated','supplier_evidence_reused'].includes(item.reason))
+    return <SupplierFundingReview op={op} />
   const salary=data.accounts.find(a=>a.id===(refs.accountId ?? op?.accountId) && a.source==='payroll')
   if (salary || op?.kind==='spend' && op.status==='confirmed' && !attributable(data,op)) return <PayrollReview account={salary} op={op}/>
   const onchain = item.reason !== 'economic_mismatch' && !difference && !ship && ((req?.txHash && req.paymentRail === 'gateway_direct') || op?.txHash)

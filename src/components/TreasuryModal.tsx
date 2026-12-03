@@ -2,6 +2,8 @@ import { preparePayrollSigner } from '@/lib/payroll-signer'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { PayrollFundingWarning } from './PayrollFundingWarning'
 import { paymentPrefill, sameAddress, salaryInFlight } from '@/lib/payroll-payment'
+import { SupplierRecipient } from './SupplierRecipient'
+import { supplierRecipients } from '@/lib/supplier-payment'
 import { useState } from 'react'
 import { useAccount, useReadContract, useSwitchChain } from 'wagmi'
 import { erc20Abi, type EIP1193Provider } from 'viem'
@@ -70,6 +72,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
   const [amountText, setAmountText] = useState('')
   const [chainKey, setChainKey] = useState<string>(arcGatewayKeyOf(network))
   const [destKey, setDestKey] = useState<string>(arcGatewayKeyOf(network))
+  const [recipientId,setRecipientId] = useState('')
   const [recipient, setRecipient] = useState('')
   const [seed, setSeed] = useState<string | null>(null)
   const [saveWallet, setSaveWallet] = useState(true)
@@ -83,6 +86,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
     setSaveWallet(true)
     const rate = usdcRateOf(data.settings)
     setAmountText(account ? paymentPrefill(data, account) ?? (rate && rate > 0 ? toUsdc(account.amount, rate).toFixed(2) : '') : '')
+    setRecipientId('')
     setRecipient(defaultRecipient)
     const best = balances?.byChain[0]?.key
     setChainKey(mode === 'spend' && best ? best : arcGatewayKeyOf(network))
@@ -118,6 +122,8 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
   const spendChains = (balances?.byChain ?? []).filter((b) => b.amount > 0)
   const destChain = chainByKey(destKey)
 
+  const candidates = mode === 'spend' ? supplierRecipients(data,account?.id,recipient,destKey) : []
+  const selected = candidates.find(c => c.id === recipientId)?.id
   const getProvider = async (requiredChainId: GatewayChainId) => {
     if (!connector) throw new Error(t('Carteira não conectada', 'Wallet not connected'))
     if (chainId !== requiredChainId) await switchChainAsync({ chainId: requiredChainId })
@@ -161,6 +167,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           txHash: res.txHash,
           explorerUrl: res.explorerUrl,
           recipient: to,
+          ...(selected ? {recipientSupplierId:selected} : {}),
           accountId: account?.id,
           status: 'pending' as const,
           wallet: address,
@@ -235,10 +242,11 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
 
           {mode === 'spend' ? (
             <>
-              <ChainSelect label={t('Rede de destino', 'Destination network')} value={destKey} onChange={setDestKey} options={gatewayChainsFor(network)} />
+              <ChainSelect label={t('Rede de destino', 'Destination network')} value={destKey} onChange={key => { setDestKey(key); setRecipientId('') }} options={gatewayChainsFor(network)} />
               <Field label={t('Carteira do destinatário', 'Recipient wallet')} hint={recipient && !recipientOk ? t('Endereço inválido.', 'Invalid address.') : undefined}>
-                <input className={`${inputCls} mono`} value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="0x..." />
+                <input className={`${inputCls} mono`} value={recipient} onChange={(e) => { setRecipient(e.target.value); setRecipientId('') }} placeholder="0x..." />
               </Field>
+              <SupplierRecipient candidates={candidates} selected={selected} choose={setRecipientId} />
             </>
           ) : null}
 

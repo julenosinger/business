@@ -40,6 +40,9 @@ export const explainLedger = (codes: PostErrorCode[]): string => [...new Set(cod
 
 export function reasonText(reason: ReconReason): string {
   const m: Record<ReconReason, string> = {
+    supplier_funding_mismatch: t('Baixa em Caixa e pagamento Gateway para a mesma obrigação.', 'Cash settlement and Gateway payment for the same obligation.'),
+    supplier_payment_unallocated: t('Pagamento Gateway sem alocação comprovada. Confira se houve outro pagamento.', 'Gateway payment without verified allocation. Check for a separate payment.'),
+    supplier_evidence_reused: t('Evidência associada a mais de uma operação.', 'Evidence linked to more than one operation.'),
     economic_mismatch: t('A classificação ou a evidência difere da origem.', 'Classification or evidence differs from the source.'),
     corrected: t('Corrigido por estorno vinculado.', 'Corrected by linked reversal.'),
     opening_missing: t('Estoque inicial sem lançamento. Confira o documento de abertura.', 'Opening inventory entry missing. Check the opening document.'),

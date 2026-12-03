@@ -1,3 +1,5 @@
+import { supplierFundingPlan } from './supplier-funding'
+import { evidenceUsedElsewhere } from '../supplier-payment'
 import { attributable,payrollNeedsProof } from '../payroll-payment'
 import { ownDestination } from '../treasury-selectors'
 import { differencePlan } from './operational-recovery'
@@ -35,6 +37,9 @@ export type ReconReason =
   | 'duplicate_candidate'
   | 'removed_record'
   | 'sale_canceled_unreversed'
+  | 'supplier_funding_mismatch'
+  | 'supplier_payment_unallocated'
+  | 'supplier_evidence_reused'
   | 'economic_mismatch'
   | 'corrected'
   | 'inventory_difference'
@@ -257,6 +262,11 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       add({ ...base, state: 'pending', reason: 'no_evidence' })
       continue
     }
+    if (a.source === 'purchase' && linkedOps.some(o => o.reviewReason === 'already_settled' ||
+      (o.supplierFundingCorrection && !supplierFundingPlan(data,o)?.resolved))) {
+      add({...base,state:'mismatch',reason:'supplier_payment_unallocated'})
+      continue
+    }
     const origins = activeObligations(ledger, a.id).filter((o) => o.subtype === (a.source === 'payroll' ? 'payroll_payable' : a.kind) &&
       (!a.currency || o.event.currency === a.currency) && (!a.environment || o.event.environment === a.environment) &&
       (!a.sourceId || o.event.source.recordId === a.sourceId))
@@ -345,6 +355,15 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
     }
     if (op.accountId && op.txHash && (!op.receiptEvidence?.gatewayProof || op.reviewReason === 'evidence_reused')) {
       add({ ...base, state: 'review', reason: 'no_evidence' })
+    }
+    if (op.accountId && data.accounts.some(a=>a.id === op.accountId && a.source === 'purchase') &&
+        (op.reviewReason === 'already_settled' || op.reviewReason === 'evidence_reused' || op.supplierFundingCorrection)) {
+      const plan = supplierFundingPlan(data,op)
+      const reused = evidenceUsedElsewhere(data,op)
+      add({...base,key:'allocation:'+op.id,refs:{...refs,accountId:op.accountId,journalId:plan?.original.id},
+        state:plan?.resolved ? 'matched' : 'mismatch',reason:plan?.resolved ? 'corrected' : reused ? 'supplier_evidence_reused' :
+          plan ? 'supplier_funding_mismatch' : 'supplier_payment_unallocated'})
+      continue
     }
     if (op.accountId && (op.unallocatedAmount || op.reviewReason==='funding_identity' || op.payrollAuthorization && !op.txHash)) {
       add({...base,key:'allocation:'+op.id,state:'review',reason:op.txHash ? 'economic_mismatch':'no_evidence'})
