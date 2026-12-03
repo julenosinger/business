@@ -112,7 +112,7 @@ export function CreateAgentModal({
                 .filter(([, state]) => state === 'supported')
                 .map(([id]) => (
                   <option key={id} value={id}>
-                    {id === 'openai' ? 'OpenAI' : 'Anthropic'}
+                    {id === 'june' ? 'June' : id === 'openai' ? 'OpenAI' : 'Anthropic'}
                   </option>
                 ))}
             </select>
@@ -124,6 +124,7 @@ export function CreateAgentModal({
                 ...new Set(
                   [
                     v.model,
+                    ...((v.provider==='default'||v.provider==='june') ? status.june?.models?.filter(m=>m.eligible).map(m=>m.id)??[] : []),
                     status.kind === 'ready' && (v.provider === 'default' || v.provider === status.provider)
                       ? status.model
                       : '',

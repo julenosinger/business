@@ -1,3 +1,5 @@
+import { snapshotReport } from './business-snapshot'
+import { tools } from './business-tools'
 import { fromNumber } from './accounting/money'
 import { sumAmounts } from './costing'
 import { treasuryReportKpis } from './accounting/treasury-reports'
@@ -169,4 +171,12 @@ export function analysisContext(
     asOf: now.toISOString(),
     data: rows,
   }
+}
+
+export function reportForCopilot(data: AppData, ctx: AnalysisRequest) {
+  const tool=ctx.mode==='general'?'executive':ctx.mode
+  const caps=Object.keys(ctx.data) as Capability[]
+  if(!tools[tool].permissions.every(p=>caps.includes(p))) return undefined
+  const workspace=ctx.workspace??ctx.org
+  return snapshotReport(data,{version:1,id:crypto.randomUUID(),agent:ctx.agent,org:ctx.org,workspace,tool,currency:data.settings.currency,from:ctx.period.from,to:ctx.period.to},workspace,caps)
 }

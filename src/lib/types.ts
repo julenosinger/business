@@ -95,6 +95,9 @@ export interface ContactAddress {
 }
 
 export interface Contact {
+  registration?: import('./registration').Registration
+  phoneE164?: string
+  secondaryPhoneE164?: string
   id: string
   kind: 'customer' | 'supplier'
   name: string
@@ -235,6 +238,8 @@ export interface Sale {
 }
 
 export interface Employee {
+  countryCode?: string
+  phoneE164?: string
   id: string
   name: string
   role: string
@@ -262,6 +267,9 @@ export interface Employee {
 }
 
 export interface TreasuryOp {
+  recipientSupplierId?: string
+  supplierSeparatePayment?: { orgId:string; document:string; actor:string; at:string }
+  supplierFundingCorrection?: string
   payrollAuthorization?: {orgId:string; employeeId:string; month:string; amountMinor:string; beneficiary:string}
   fundingDocument?: {orgId:string; depositor:string; txHash:string; reference:string}
   payrollRecovery?: {originalSettlementId:string; document:string; actor:string; at:string}
@@ -464,6 +472,7 @@ export interface PaymentReservation {
 export interface Settings {
   /** Browser AI workspace identity, carried by explicit backup export/restore. */
   aiWorkspaceId?: string
+  businessRegistration?: import('./registration').CompanyIdentity
   accountingTimeZone?: string
   company: string
   branch: string

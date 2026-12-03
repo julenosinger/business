@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { record, validId, validAnalysis, matchesReceipt, type ExecutionReceipt } from './ai-contract'
 import { records, putRecord, deleteRecord, workspaceKey, subscribeWorkspace, importLegacy } from './ai-storage'
 import { t } from './i18n'
+import type { ToolReport } from './business-tools'
 import type { ChatTransport } from './chat-client'
 
 export type ChatRole = 'user' | 'assistant' | 'system'
@@ -14,6 +15,7 @@ export interface ChatMessage {
   text: string
   at: string
   /** Presente em mensagens de assistente: indica processamento, conclusão ou falha. */
+  report?: ToolReport
   receipt?: ExecutionReceipt
   status?: ChatStatus
 }
@@ -21,6 +23,7 @@ export interface ChatMessage {
 export interface Conversation {
   id: string
   agent?: string
+  model?: string
   title: string
   createdAt: string
   messages: ChatMessage[]
@@ -32,6 +35,7 @@ export function validConversation(v: unknown): v is Conversation {
     validId(v.id) &&
     typeof v.title === 'string' &&
     typeof v.createdAt === 'string' &&
+    (v.model === undefined || (typeof v.model === 'string' && v.model.length<=128)) &&
     (v.agent === undefined || validId(v.agent)) &&
     Array.isArray(v.messages) &&
     v.messages.every(
@@ -137,7 +141,7 @@ function createStore(org?: string, executionOrg = org) {
           const updates = c.messages.filter((m) => previous.messages.find((old) => old.id === m.id) !== m)
           const messages = live.messages.map((m) => updates.find((u) => u.id === m.id) ?? m)
           for (const m of updates) if (!messages.some((old) => old.id === m.id)) messages.push(m)
-          putRecord(org, 'chat', { ...live, messages })
+          putRecord(org, 'chat', { ...live, model:c.model, messages })
         }
         for (const c of state.conversations) if (!next.some((v) => v.id === c.id)) deleteRecord(org, 'chat', c.id)
         if (activeId) sessionStorage.setItem(activeKey, activeId)
@@ -176,7 +180,7 @@ function createStore(org?: string, executionOrg = org) {
   }
 
   /** Anexa a mensagem do usuário e dispara a resposta da IA (assíncrona, com proteção contra envio duplicado). */
-  function send(text: string, context?: unknown, retryId?: string): void {
+  function send(text: string, context?: unknown, retryId?: string, report?: ToolReport): void {
     if (org && (!validAnalysis(context) || context.org !== executionOrg)) return
     const agent = record(context) && validId(context.agent) ? context.agent : 'general'
     const trimmed = text.trim()
@@ -192,6 +196,7 @@ function createStore(org?: string, executionOrg = org) {
       text: '',
       at: new Date().toISOString(),
       status: 'responding',
+      ...(report ? {report} : {}),
     }
 
     let conversationId: string
@@ -219,6 +224,7 @@ function createStore(org?: string, executionOrg = org) {
       }
       next = [conv, ...state.conversations]
     }
+    if (validAnalysis(context)) next = next.map(c=>c.id===conversationId?{...c,model:context.model}:c)
     if (!commit(next, conversationId)) return
 
     if (!transport) {
@@ -237,7 +243,9 @@ function createStore(org?: string, executionOrg = org) {
       updateMessage(conversationId, assistantId, patch)
     }
 
-    transport(trimmed, context, abort.signal)
+    transport(trimmed, context, abort.signal, {id:assistantId,conversation:conversationId,report,onDelta(text){
+      if (inFlight?.messageId===assistantId && !abort.signal.aborted) updateMessage(conversationId,assistantId,{text})
+    }})
       .then((res) => {
         if (res.ok && 'text' in res) {
           if (
@@ -256,7 +264,7 @@ function createStore(org?: string, executionOrg = org) {
                     'Remova credenciais ou dados privados e envie uma nova mensagem.',
                     'Remove credentials or private data and send a new message.',
                   )
-                : errorText(),
+                : !res.ok && ['idempotency_conflict','request_already_submitted'].includes(res.error) ? t('Solicitação já enviada. Confira o histórico antes de iniciar outra.', 'Request already submitted. Check history before starting another.') : !res.ok && res.error==='budget_exhausted' ? t('Orçamento esgotado.', 'Budget exhausted.') : errorText(),
             status: 'error',
           })
       })
@@ -353,7 +361,7 @@ export interface ChatApi {
   select: (id: string) => void
   newConversation: () => void
   removeConversation: (id: string) => void
-  send: (text: string, context?: unknown, retryId?: string) => void
+  send: (text: string, context?: unknown, retryId?: string, report?: ToolReport) => void
   cancelResponse: () => void
 }
 

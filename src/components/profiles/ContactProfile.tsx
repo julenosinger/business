@@ -1,3 +1,5 @@
+import { idLabel } from '@/components/RegistrationFields'
+import { contactRegistration, countryName } from '@/lib/registration'
 import { useState } from 'react'
 import { ArrowLeft, ClipboardList, Copy, Eye, Info, MapPin, Pencil, Plus, Receipt, ShoppingBag, ShoppingCart, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,7 +12,7 @@ import { useNetwork } from '@/lib/network'
 import { accountIsPartial, accountOutstanding, accountsForEnvironment, contactsForEnvironment, purchasesForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { groupMoneyByCurrency, formatMoneyGroup, formatValue } from '@/lib/profile-money'
 import { fmtDate, money, shortAddr } from '@/lib/format'
-import { t } from '@/lib/i18n'
+import { getLang, t } from '@/lib/i18n'
 import type { Contact, Account } from '@/lib/types'
 
 type Tab = 'overview' | 'finance' | 'history' | 'info'
@@ -99,7 +101,8 @@ export function ContactProfile({ contactId, kind, onBack, onEdit }: { contactId:
     .slice(0, 5)
 
   const personTypeLabel = contact.personType === 'juridica' ? t('Pessoa jurídica', 'Company') : t('Pessoa física', 'Individual')
-  const fullAddress = [contact.address?.street, contact.address?.number, contact.address?.city, contact.address?.state].filter(Boolean).join(', ')
+  const identity = contactRegistration(contact)
+  const fullAddress = [contact.address?.street, contact.address?.number, contact.address?.complement, contact.address?.neighborhood, contact.address?.city, contact.address?.state, contact.address?.cep, contact.address?.country].filter(Boolean).join(', ')
 
   const copyWallet = () => {
     void navigator.clipboard.writeText(contact.wallet).then(
@@ -215,7 +218,8 @@ export function ContactProfile({ contactId, kind, onBack, onEdit }: { contactId:
               <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <InfoItem label={t('Nome', 'Name')} value={contact.legalName ? contact.name : undefined} />
                 <InfoItem label={t('Razão social', 'Legal name')} value={contact.legalName} />
-                <InfoItem label={t('CPF / CNPJ', 'Tax ID')} value={contact.doc} />
+                <InfoItem label={t('Jurisdição', 'Jurisdiction')} value={countryName(identity.countryCode, getLang())} />
+                {identity.identifiers.map(id => <InfoItem key={id.type} label={idLabel(id.type)} value={id.value} />)}
                 <InfoItem label={t('Código interno', 'Internal code')} value={contact.internalCode} />
                 <InfoItem label={t('Endereço', 'Address')} value={fullAddress || contact.address?.country} />
                 <InfoItem label={t('Telefone', 'Phone')} value={contact.phone} />
