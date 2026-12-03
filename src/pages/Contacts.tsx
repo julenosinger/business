@@ -10,8 +10,10 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, salesForEnvironment } from '@/lib/selectors'
-import { docValidForSubmit, isEmailValid, maskCnpj, maskCpf } from '@/lib/documents'
-import { docAllowedForSubmit, docUiStatus } from '@/lib/environment-policy'
+import { isEmailValid } from '@/lib/documents'
+import { CountryField, IdentifierFields, PhoneField } from '@/components/RegistrationFields'
+import { changeJurisdiction, cnpjLookupAvailable, contactRegistration, countryFromAddress, newRegistration, phoneDetails, postalExamples, validRegistration, countryName } from '@/lib/registration'
+import { getLang } from '@/lib/i18n'
 import { findContactDuplicates } from '@/lib/duplicates'
 import { lookupCep, lookupCnpj, type CnpjResult } from '@/lib/lookup'
 import { useDraft } from '@/lib/draft'
@@ -26,7 +28,7 @@ const blankAddress = { cep: '', street: '', number: '', complement: '', neighbor
 
 const blank = {
   name: '',
-  doc: '',
+  registration: newRegistration('', 'fisica'),
   email: '',
   phone: '',
   wallet: '',
@@ -42,11 +44,11 @@ const blank = {
   active: true,
 }
 
-function contactToForm(c?: Contact): typeof blank {
-  if (!c) return blank
+function contactToForm(c?: Contact, orgCountry = ''): typeof blank {
+  if (!c) return { ...blank, registration: newRegistration(orgCountry, 'fisica') }
   return {
     name: c.name,
-    doc: c.doc,
+    registration: contactRegistration(c),
     email: c.email,
     phone: c.phone,
     wallet: c.wallet,
@@ -72,44 +74,33 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
   const key = target === null ? null : editing ? editing.id : 'new'
   if (key !== loaded) {
     setLoaded(key)
-    setForm(contactToForm(editing ?? undefined))
+    setForm(contactToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
   }
   const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
   const setAddress = (k: keyof typeof blankAddress) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, address: { ...f.address, [k]: e.target.value } }))
 
-  const setDoc = (raw: string) => {
+  const reg = form.registration
+  const addressCountry = form.address.country ? countryFromAddress(form.address.country) : reg.countryCode
+  const brAddress = addressCountry === 'BR'
+  const setRegistration = (registration: typeof reg, personType = form.personType) => {
     cnpjAbort.current?.abort()
+    cepAbort.current?.abort()
     setCnpjData(null)
-    setForm((f) => ({ ...f, doc: f.personType === 'fisica' ? maskCpf(raw) : maskCnpj(raw) }))
+    setCnpjApplied(false)
+    setForm(f => ({ ...f, registration, personType }))
   }
-  const setPersonType = (pt: PersonType) => {
-    cnpjAbort.current?.abort()
-    setCnpjData(null)
-    setForm((f) => ({ ...f, personType: pt, doc: pt === 'fisica' ? maskCpf(f.doc) : maskCnpj(f.doc) }))
-  }
-
+  const setPersonType = (person: PersonType) => setRegistration(changeJurisdiction(reg, reg.countryCode, person), person)
   const walletOk = form.wallet.trim() === '' || isValidAddress(form.wallet.trim())
-  const docUi = docUiStatus(form.doc, form.personType, network)
+  const unchangedPhone = (field: 'phone'|'secondaryPhone') => !!editing && form[field] === (editing[field] ?? '') && reg.countryCode === contactRegistration(editing).countryCode
+  const phoneInvalid = (['phone','secondaryPhone'] as const).some(field => !unchangedPhone(field) && !phoneDetails(form[field],reg.countryCode).valid)
   const emailInvalid = !isEmailValid(form.email)
   const isCustomer = kind === 'customer'
   const icon = isCustomer ? <Users size={22} /> : <Truck size={22} />
-  const docLabel = form.personType === 'fisica' ? t('CPF', 'CPF') : t('CNPJ', 'CNPJ')
-  const docMessage =
-    docUi.kind === 'none' || docUi.kind === 'test'
-      ? null
-      : docUi.kind === 'incomplete'
-        ? form.personType === 'fisica'
-          ? t(`CPF incompleto: ${docUi.digits} de ${docUi.expected} dígitos.`, `CPF incomplete: ${docUi.digits} of ${docUi.expected} digits.`)
-          : t(`CNPJ incompleto: ${docUi.digits} de ${docUi.expected} dígitos.`, `CNPJ incomplete: ${docUi.digits} of ${docUi.expected} digits.`)
-        : form.personType === 'fisica'
-          ? t('CPF inválido.', 'Invalid CPF.')
-          : t('CNPJ inválido.', 'Invalid CNPJ.')
-  const docTestNote = docUi.kind === 'test' ? t('Documento de teste permitido no ambiente Sandbox.', 'Test document allowed in the Sandbox environment.') : null
-
   // Resumo compacto das pendências que bloqueiam o salvamento (sempre visível quando há erro).
   const pendingReasons: string[] = []
   if (!form.name.trim()) pendingReasons.push(t('Nome obrigatório.', 'Name is required.'))
-  if (docMessage) pendingReasons.push(docMessage)
+  if (!validRegistration(reg, form.personType)) pendingReasons.push(t('Revise os identificadores.', 'Review the identifiers.'))
+  if (phoneInvalid) pendingReasons.push(t('Revise o telefone.', 'Review the phone number.'))
   if (emailInvalid) pendingReasons.push(t('Email inválido.', 'Invalid email.'))
   if (!walletOk) pendingReasons.push(t('Carteira inválida.', 'Invalid wallet address.'))
 
@@ -122,7 +113,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
   const [cnpjApplied, setCnpjApplied] = useState(false)
 
   const scopedContacts = contactsForEnvironment(data, network).filter((c) => c.kind === kind)
-  const dup = findContactDuplicates(scopedContacts, { doc: form.doc, internalCode: form.internalCode, name: form.name, email: form.email, kind }, editing?.id)
+  const dup = findContactDuplicates(scopedContacts, { registration: reg, doc: reg.identifiers[0].value, internalCode: form.internalCode, name: form.name, email: form.email, kind }, editing?.id)
 
   // Referência ao formulário atual, para descartar respostas assíncronas obsoletas.
   const formRef = useRef(form)
@@ -131,9 +122,10 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
   }, [form])
 
   // --- Rascunho seguro ---
-  const draft = useDraft(`contact-${kind}`, editing?.id ?? null, form, contactToForm(editing ?? undefined))
+  const draft = useDraft(`contact-${kind}`, editing?.id ?? null, form, contactToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
 
   const searchCep = async () => {
+    if (!brAddress) return
     const cep = form.address.cep.replace(/\D/g, '')
     if (cep.length !== 8) {
       toast.info(t('Informe um CEP com 8 dígitos.', 'Enter an 8-digit postal code.'))
@@ -147,7 +139,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
       const r = await lookupCep(cep, controller.signal)
       // Descarta resposta obsoleta (CEP mudou, registro/ambiente trocou ou modal fechou).
       const current = formRef.current
-      if (current.address.cep.replace(/\D/g, '') !== cep) return
+      if (controller.signal.aborted || current.address.country !== form.address.country || current.registration.countryCode !== reg.countryCode || current.address.cep.replace(/\D/g, '') !== cep) return
       setForm({
         ...current,
         address: {
@@ -169,8 +161,8 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
   }
 
   const searchCnpj = async () => {
-    if (!docValidForSubmit(form.doc, 'juridica')) return
-    const cnpj = form.doc.replace(/\D/g, '')
+    if (!cnpjLookupAvailable(reg)) return
+    const cnpj = reg.identifiers[0].value.replace(/\D/g, '')
     cnpjAbort.current?.abort()
     const controller = new AbortController()
     cnpjAbort.current = controller
@@ -179,7 +171,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
     try {
       const r = await lookupCnpj(cnpj, controller.signal)
       // Descarta se o CNPJ atual mudou durante a consulta.
-      if (formRef.current.doc.replace(/\D/g, '') !== cnpj) return
+      if (controller.signal.aborted || !cnpjLookupAvailable(formRef.current.registration) || formRef.current.registration.identifiers[0].value.replace(/\D/g, '') !== cnpj) return
       if (r.legalName || r.tradeName || r.street) {
         setCnpjData(r)
         setCnpjApplied(false)
@@ -217,7 +209,8 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
     setCnpjData(null)
   }
 
-  const cnpjReady = form.personType === 'juridica' && docValidForSubmit(form.doc, 'juridica')
+  useEffect(() => () => { cnpjAbort.current?.abort(); cepAbort.current?.abort() }, [key, network])
+  const cnpjReady = cnpjLookupAvailable(reg)
 
   return (
     <Modal
@@ -234,7 +227,10 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
           hasDraft={draft.hasDraft}
           onRestore={() => {
             const saved = draft.restore()
-            if (saved) setForm(saved)
+            if (saved) {
+              const legacy = saved as typeof saved & { doc?: string }
+              setForm({ ...blank, ...saved, registration: saved.registration ?? newRegistration('', saved.personType, legacy.doc ?? '') })
+            }
           }}
           onDiscard={draft.discard}
         />
@@ -243,6 +239,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
           <Field label={t('Nome', 'Name')} required>
             <input className={inputCls} value={form.name} onChange={set('name')} placeholder={t('Nome fantasia / nome de exibição', 'Trade / display name')} />
           </Field>
+          <CountryField value={reg.countryCode} onChange={country => setRegistration(changeJurisdiction(reg, country, form.personType))} />
           <div className="flex gap-2" role="group" aria-label={t('Tipo de pessoa', 'Person type')}>
             <button type="button" onClick={() => setPersonType('fisica')} aria-pressed={form.personType === 'fisica'} className={`flex min-h-11 flex-1 items-center justify-center rounded-xl text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 ${form.personType === 'fisica' ? 'bg-accent/20 text-accent ring-1 ring-accent/40' : 'border border-line text-muted hover:bg-fill/10 hover:text-ink'}`}>
               {t('Pessoa física', 'Individual')}
@@ -251,24 +248,10 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
               {t('Pessoa jurídica', 'Company')}
             </button>
           </div>
-          <Field label={docLabel}>
-            <div className="flex gap-2">
-              <input className={`${inputCls} ${docUi.kind === 'invalid' ? 'border-bad/60' : ''}`} inputMode="numeric" value={form.doc} onChange={(e) => setDoc(e.target.value)} placeholder={form.personType === 'fisica' ? '000.000.000-00' : '00.000.000/0000-00'} />
-              {cnpjReady ? (
-                <Button type="button" variant="ghost" className="shrink-0" onClick={() => void searchCnpj()} disabled={cnpjBusy}>
-                  {cnpjBusy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-                  {t('Consultar', 'Look up')}
-                </Button>
-              ) : null}
-            </div>
-            {docMessage ? (
-              <p role="alert" className={`mt-1 text-xs ${docUi.kind === 'invalid' ? 'text-bad' : 'text-warn'}`}>
-                {docMessage}
-              </p>
-            ) : docTestNote ? (
-              <p className="mt-1 text-xs text-subtle">{docTestNote}</p>
-            ) : null}
-          </Field>
+          <IdentifierFields reg={reg} person={form.personType} onChange={setRegistration}
+            lookup={cnpjReady && <Button type="button" variant="ghost" onClick={() => void searchCnpj()} disabled={cnpjBusy}>
+              {cnpjBusy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+              {t('Consultar CNPJ', 'Look up CNPJ')}</Button>} />
           {cnpjData ? (
             <div className="rounded-xl border border-sky/30 bg-sky/10 p-3 text-sm">
               <p className="text-xs text-subtle">
@@ -288,11 +271,9 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
 
         <FormSection title={t('Contato', 'Contact')} icon={<Phone size={14} />}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label={t('Telefone principal', 'Main phone')}>
-              <input className={inputCls} value={form.phone} onChange={set('phone')} placeholder={t('(00) 00000-0000', '(00) 00000-0000')} />
-            </Field>
+            <PhoneField country={reg.countryCode} label={t('Telefone principal', 'Main phone')} value={form.phone} unchanged={unchangedPhone('phone')} onChange={phone=>setForm(f=>({...f,phone}))} />
             <Field label="Email">
-              <input className={`${inputCls} ${emailInvalid ? 'border-bad/60' : ''}`} type="email" value={form.email} onChange={set('email')} placeholder="email@empresa.com" />
+              <input className={`${inputCls} ${emailInvalid ? 'border-bad/60' : ''}`} type="email" value={form.email} onChange={set('email')} placeholder="name@example.com" />
               {emailInvalid ? <FormFieldError>{t('Email inválido.', 'Invalid email.')}</FormFieldError> : null}
             </Field>
           </div>
@@ -310,23 +291,23 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
 
         <FormAccordion title={t('Endereço', 'Address')} icon={<MapPin size={14} />}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label={t('CEP', 'Postal code')}>
+            <Field label={brAddress ? 'CEP' : addressCountry === 'US' ? 'ZIP' : t('Código postal', 'Postal code')}>
               <div className="flex gap-2">
-                <input className={inputCls} inputMode="numeric" value={form.address.cep} onChange={setAddress('cep')} placeholder="00000-000" />
-                <Button type="button" variant="ghost" className="shrink-0" onClick={() => void searchCep()} disabled={cepBusy}>
+                <input className={inputCls} inputMode={brAddress ? 'numeric' : 'text'} value={form.address.cep} onChange={setAddress('cep')} placeholder={postalExamples[addressCountry]} />
+                {brAddress && <Button type="button" variant="ghost" className="shrink-0" onClick={() => void searchCep()} disabled={cepBusy}>
                   {cepBusy ? <Loader2 size={15} className="animate-spin" /> : <MapPin size={15} />}
                   {t('Buscar', 'Search')}
-                </Button>
+                </Button>}
               </div>
-              <FormHelpText>{t('Preenchimento assistido via ViaCEP. Número e complemento são manuais.', 'Assisted fill via ViaCEP. Number and complement are manual.')}</FormHelpText>
+              {brAddress && <FormHelpText>{t('Preenchimento assistido via ViaCEP. Número e complemento são manuais.', 'Assisted fill via ViaCEP. Number and complement are manual.')}</FormHelpText>}
             </Field>
-            <Field label={t('Logradouro', 'Street')}>
+            <Field label={brAddress ? t('Logradouro', 'Street') : t('Linha de endereço 1','Address line 1')}>
               <input className={inputCls} value={form.address.street} onChange={setAddress('street')} />
             </Field>
             <Field label={t('Número', 'Number')}>
               <input className={inputCls} value={form.address.number} onChange={setAddress('number')} />
             </Field>
-            <Field label={t('Complemento', 'Complement')}>
+            <Field label={brAddress ? t('Complemento', 'Address details') : t('Linha de endereço 2','Address line 2')}>
               <input className={inputCls} value={form.address.complement} onChange={setAddress('complement')} />
             </Field>
             <Field label={t('Bairro', 'Neighborhood')}>
@@ -335,11 +316,11 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
             <Field label={t('Cidade', 'City')}>
               <input className={inputCls} value={form.address.city} onChange={setAddress('city')} />
             </Field>
-            <Field label={t('Estado', 'State')}>
+            <Field label={addressCountry === 'CA' ? t('Província ou território','Province or territory') : t('Estado, província ou região', 'State, province or region')}>
               <input className={inputCls} value={form.address.state} onChange={setAddress('state')} />
             </Field>
-            <Field label={t('País', 'Country')}>
-              <input className={inputCls} value={form.address.country} onChange={setAddress('country')} />
+            <Field label={t('País do endereço', 'Address country')}>
+              <input className={inputCls} placeholder={countryName(reg.countryCode,getLang())} value={form.address.country} onChange={setAddress('country')} />
             </Field>
           </div>
         </FormAccordion>
@@ -358,9 +339,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
             <Field label={t('Cargo do contato', 'Contact role')}>
               <input className={inputCls} value={form.contactPersonRole} onChange={set('contactPersonRole')} />
             </Field>
-            <Field label={t('Telefone secundário', 'Secondary phone')}>
-              <input className={inputCls} value={form.secondaryPhone} onChange={set('secondaryPhone')} />
-            </Field>
+            <PhoneField country={reg.countryCode} label={t('Telefone secundário', 'Secondary phone')} value={form.secondaryPhone} unchanged={unchangedPhone('secondaryPhone')} onChange={secondaryPhone=>setForm(f=>({...f,secondaryPhone}))} />
             <Field label={t('Condições de pagamento', 'Payment terms')}>
               <input className={inputCls} value={form.paymentTerms} onChange={set('paymentTerms')} placeholder={t('Ex.: 30 dias', 'E.g. 30 days')} />
             </Field>
@@ -407,9 +386,9 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
         <FormFooter
           left={<EnvironmentBadge />}
           onCancel={onClose}
-          submitDisabled={!form.name.trim() || !walletOk || !docAllowedForSubmit(form.doc, form.personType, network) || emailInvalid}
+          submitDisabled={pendingReasons.length > 0 || dup.exact.length > 0}
           onSubmit={() => {
-            const payload = { ...form, name: form.name.trim(), wallet: form.wallet.trim(), email: form.email.trim() }
+            const payload = { ...form, doc: reg.identifiers[0].value, phoneE164: phoneDetails(form.phone, reg.countryCode).e164, secondaryPhoneE164: phoneDetails(form.secondaryPhone, reg.countryCode).e164, name: form.name.trim(), wallet: form.wallet.trim(), email: form.email.trim() }
             const res = editing ? updateContact(editing.id, payload) : addContact({ ...payload, kind })
             if (res.ok) {
               draft.clear()
@@ -641,7 +620,7 @@ export function Contacts({ kind }: { kind: Kind }) {
         </>
       )}
 
-      <ContactModal kind={kind} target={target} onClose={() => setTarget(null)} />
+      {target && <ContactModal key={kind + (target === 'new' ? 'new' : target.id)} kind={kind} target={target} onClose={() => setTarget(null)} />}
     </div>
   )
 }

@@ -14,6 +14,7 @@ import { deviceTimeZone, validTimeZone } from '@/lib/business-date'
 import { num, parseNum } from '@/lib/format'
 import { getLang, locale, t } from '@/lib/i18n'
 import { BRAND_COPY, BRAND_NAME } from '@/lib/brand'
+import { CompanyRegistration } from '@/components/RegistrationFields'
 import { Brand } from '@/components/Brand'
 import { exportBackup, lastBackupAt, parseBackup } from '@/lib/backup'
 import type { CurrencyCode } from '@/lib/types'
@@ -181,6 +182,7 @@ export function SettingsPage() {
               <Field label={t('Nome da empresa', 'Company name')}>
                 <input className={inputCls} value={s.company} onChange={(e) => updateSettings({ company: e.target.value })} />
               </Field>
+              <CompanyRegistration key={JSON.stringify(s.businessRegistration)} value={s.businessRegistration} save={businessRegistration => updateSettings({ businessRegistration })} />
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label={t('Filial', 'Branch')}>
                   <input className={inputCls} value={s.branch} onChange={(e) => updateSettings({ branch: e.target.value })} />
