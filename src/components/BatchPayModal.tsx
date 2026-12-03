@@ -1,3 +1,5 @@
+import { SupplierRecipient } from './SupplierRecipient'
+import { supplierRecipients } from '@/lib/supplier-payment'
 import { paymentPrefill } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { useAccount, useSwitchChain } from 'wagmi'
@@ -20,6 +22,7 @@ interface Row {
   party: string
   fiat: number
   wallet: string
+  recipientId?: string
   amountText: string
   status: 'idle' | 'working' | 'done' | 'error'
   error?: string
@@ -127,6 +130,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
             txHash: res.txHash,
             explorerUrl: res.explorerUrl,
             recipient: wallet,
+            ...(row.recipientId && supplierRecipients(data,row.id,wallet,destKey).some(c=>c.id===row.recipientId) ? {recipientSupplierId:row.recipientId} : {}),
             accountId: row.id,
             status: 'pending' as const,
             wallet: address,
@@ -232,7 +236,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
                             <input
                               className={`${inputCls} mono !min-h-10 text-xs`}
                               value={r.wallet}
-                              onChange={(e) => patch(r.id, { wallet: e.target.value })}
+                              onChange={(e) => patch(r.id, { wallet: e.target.value, recipientId:undefined })}
                               placeholder={t('Carteira do destinatário (0x...)', 'Recipient wallet (0x...)')}
                               aria-label={t('Carteira do destinatário', 'Recipient wallet')}
                               disabled={running}
@@ -249,6 +253,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
                           </div>
                         )}
                         {r.status === 'idle' && r.wallet.trim() !== '' && !walletOk ? <p className="mt-1 text-xs text-bad">{t('Endereço inválido.', 'Invalid address.')}</p> : null}
+                        {r.status !== 'done' && <SupplierRecipient disabled={running} candidates={supplierRecipients(data,r.id,r.wallet,destKey)} selected={r.recipientId} choose={id => patch(r.id,{recipientId:id})}/>}
                         {r.error ? <p className="mt-1 text-xs text-bad">{r.error}</p> : null}
                       </div>
                     </div>
