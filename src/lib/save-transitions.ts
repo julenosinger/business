@@ -9,6 +9,7 @@
 import type { AppData, Contact, Employee } from './types'
 import type { NetworkId } from './network'
 import { parseMinor } from './accounting/money'
+import { validRegistration } from './registration'
 import { docAllowedForSubmit } from './environment-policy'
 import { findContactDuplicates, findEmployeeDuplicates } from './duplicates'
 
@@ -21,16 +22,22 @@ export interface Transition {
   result: TransitionResult
 }
 
+function validContact(contact: Omit<Contact, 'id'>, env: NetworkId) {
+  const person = contact.personType ?? 'fisica'
+  const reg = contact.registration
+  return reg ? validRegistration(reg, person) && reg.identifiers[0].value === contact.doc : docAllowedForSubmit(contact.doc, person, env)
+}
+
 /**
  * O ID é gerado UMA vez por tentativa (no store) e passado como parte do comando. Isso torna as
  * transições determinísticas: a mesma entrada produz a mesma saída, sem gerar IDs divergentes em
  * reexecuções.
  */
 export function addContactTransition(d: AppData, c: Omit<Contact, 'id'>, env: NetworkId, id: string): Transition {
-  if (!docAllowedForSubmit(c.doc, c.personType ?? 'fisica', env)) {
+  if (!validContact(c, env)) {
     return { nextState: d, result: { ok: false, code: 'invalid_document' } }
   }
-  const dupInput = { doc: c.doc, internalCode: c.internalCode ?? '', name: c.name, email: c.email, kind: c.kind }
+  const dupInput = { ...c, internalCode: c.internalCode ?? '', name: c.name, email: c.email, kind: c.kind }
   if (findContactDuplicates(d.contacts.filter((x) => x.kind === c.kind && x.environment === env), dupInput).exact.length > 0) {
     return { nextState: d, result: { ok: false, code: 'duplicate' } }
   }
@@ -43,8 +50,8 @@ export function updateContactTransition(d: AppData, id: string, patch: Partial<C
   if (cur.environment !== env) return { nextState: d, result: { ok: false, code: 'wrong_environment' } }
   // O ambiente original é preservado: o payload não pode alterá-lo.
   const next = { ...cur, ...patch, environment: cur.environment }
-  if (!docAllowedForSubmit(next.doc, next.personType ?? 'fisica', env)) return { nextState: d, result: { ok: false, code: 'invalid_document' } }
-  const dupInput = { doc: next.doc, internalCode: next.internalCode ?? '', name: next.name, email: next.email, kind: next.kind }
+  if (!validContact(next, env) && (next.doc !== cur.doc || next.personType !== cur.personType || JSON.stringify(next.registration) !== JSON.stringify(cur.registration))) return { nextState: d, result: { ok: false, code: 'invalid_document' } }
+  const dupInput = { ...next, internalCode: next.internalCode ?? '', name: next.name, email: next.email, kind: next.kind }
   if (findContactDuplicates(d.contacts.filter((x) => x.kind === next.kind && x.environment === env), dupInput, id).exact.length > 0) {
     return { nextState: d, result: { ok: false, code: 'duplicate' } }
   }

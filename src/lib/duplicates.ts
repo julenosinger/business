@@ -1,4 +1,5 @@
-import { normalizeDoc, normalizeEmail } from './documents'
+import { identifierKeys } from './registration'
+import { normalizeEmail } from './documents'
 import type { Contact, Employee } from './types'
 
 export interface DupResult<T> {
@@ -10,6 +11,9 @@ export interface DupResult<T> {
 
 export interface ContactDupInput {
   doc: string
+  registration?: Contact['registration']
+  personType?: Contact['personType']
+  address?: Contact['address']
   internalCode: string
   name: string
   email: string
@@ -24,14 +28,14 @@ export interface ContactDupInput {
 export function findContactDuplicates(contacts: Contact[], input: ContactDupInput, excludeId?: string): DupResult<Contact> {
   const exact: Contact[] = []
   const possible: Contact[] = []
-  const doc = normalizeDoc(input.doc)
+  const keys = new Set(identifierKeys(input))
   const code = input.internalCode.trim().toLowerCase()
   const email = normalizeEmail(input.email)
   const name = input.name.trim().toLowerCase()
   for (const c of contacts) {
     if (c.id === excludeId) continue
     if (c.kind !== input.kind) continue
-    if (doc && normalizeDoc(c.doc) === doc) {
+    if (identifierKeys(c).some(key => keys.has(key))) {
       exact.push(c)
       continue
     }

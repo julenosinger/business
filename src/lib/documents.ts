@@ -16,12 +16,11 @@ export function maskCpf(raw: string): string {
 
 /** Máscara de CNPJ: 00.000.000/0000-00. */
 export function maskCnpj(raw: string): string {
-  const d = onlyDigits(raw).slice(0, 14)
-  return d
-    .replace(/^(\d{2})(\d)/, '$1.$2')
-    .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
-    .replace(/\.(\d{3})(\d)/, '.$1/$2')
-    .replace(/(\d{4})(\d)/, '$1-$2')
+  const d = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14)
+  return d.replace(/^(\w{2})(\w)/, '$1.$2')
+    .replace(/^(\w{2})\.(\w{3})(\w)/, '$1.$2.$3')
+    .replace(/\.(\w{3})(\w)/, '.$1/$2')
+    .replace(/\/(\w{4})(\w)/, '/$1-$2')
 }
 
 /** Dígito verificador de CPF (os 2 últimos). */
@@ -37,8 +36,8 @@ function cpfCheckDigits(d: string): string {
 
 /** CPF válido (11 dígitos, dígitos verificadores corretos e não-repetido). */
 export function isValidCpf(raw: string): boolean {
-  const d = onlyDigits(raw)
-  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false
+  const d = raw.replace(/[.\s-]/g, '')
+  if (!/^\d{11}$/.test(d) || /^(\d)\1{10}$/.test(d)) return false
   return cpfCheckDigits(d) === d.slice(9)
 }
 
@@ -48,7 +47,7 @@ function cnpjCheckDigits(d: string): string {
     let sum = 0
     let pos = len - 7
     for (let i = 0; i < len; i++) {
-      sum += Number(d[i]) * pos--
+      sum += (d.charCodeAt(i) - 48) * pos--
       if (pos < 2) pos = 9
     }
     return (sum % 11) < 2 ? 0 : 11 - (sum % 11)
@@ -58,14 +57,14 @@ function cnpjCheckDigits(d: string): string {
 
 /** CNPJ válido (14 dígitos, dígitos verificadores corretos e não-repetido). */
 export function isValidCnpj(raw: string): boolean {
-  const d = onlyDigits(raw)
-  if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return false
+  const d = raw.toUpperCase().replace(/[./\s-]/g, '')
+  if (!/^[A-Z0-9]{12}\d{2}$/.test(d) || /^(\d)\1{13}$/.test(d)) return false
   return cnpjCheckDigits(d) === d.slice(12)
 }
 
 /** Valida o documento conforme o tipo de pessoa. Vazio ou incompleto → true (campo opcional/em digitação). */
 export function isDocValid(raw: string, personType: 'fisica' | 'juridica'): boolean {
-  const d = onlyDigits(raw)
+  const d = raw.trim().replace(/[./\s-]/g, '')
   if (d.length === 0) return true
   const len = personType === 'fisica' ? 11 : 14
   if (d.length < len) return true
@@ -77,14 +76,13 @@ export function isDocValid(raw: string, personType: 'fisica' | 'juridica'): bool
  * completo e com dígitos verificadores corretos. Usada no formulário e no store.
  */
 export function docValidForSubmit(raw: string, personType: 'fisica' | 'juridica'): boolean {
-  const d = onlyDigits(raw)
-  if (d.length === 0) return true
-  return personType === 'fisica' ? isValidCpf(d) : isValidCnpj(d)
+  if (!raw.trim()) return true
+  return personType === 'fisica' ? isValidCpf(raw) : isValidCnpj(raw)
 }
 
 /** true quando o documento está completo porém inválido (para exibir erro próximo ao campo). */
 export function docInvalidError(raw: string, personType: 'fisica' | 'juridica'): boolean {
-  const d = onlyDigits(raw)
+  const d = raw.trim().replace(/[./\s-]/g, '')
   if (d.length === 0) return false
   const len = personType === 'fisica' ? 11 : 14
   if (d.length < len) return false
@@ -107,7 +105,7 @@ export interface DocError {
  * visual com a validação final — evita o botão Salvar desabilitado sem explicação.
  */
 export function docErrorStatus(raw: string, personType: 'fisica' | 'juridica'): DocError {
-  const d = onlyDigits(raw)
+  const d = raw.trim().replace(/[./\s-]/g, '')
   const expected = personType === 'fisica' ? 11 : 14
   if (d.length === 0) return { kind: 'none', digits: 0, expected }
   if (d.length < expected) return { kind: 'incomplete', digits: d.length, expected }

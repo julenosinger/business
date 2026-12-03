@@ -61,8 +61,8 @@ export async function lookupCep(cep: string, signal?: AbortSignal): Promise<CepR
 
 /** Consulta dados empresariais de um CNPJ na BrasilAPI. Lança erro em CNPJ inválido, indisponível ou timeout. */
 export async function lookupCnpj(cnpj: string, signal?: AbortSignal): Promise<CnpjResult> {
-  const digits = cnpj.replace(/\D/g, '')
-  if (digits.length !== 14) throw new Error('invalid_cnpj')
+  const digits = cnpj.replace(/[./\s-]/g, '')
+  if (!/^\d{14}$/.test(digits)) throw new Error('invalid_cnpj')
   const data = await fetchJson<{
     razao_social?: string
     nome_fantasia?: string

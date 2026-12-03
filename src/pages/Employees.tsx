@@ -18,16 +18,19 @@ import { useStore } from '@/lib/store'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, employeesForEnvironment } from '@/lib/selectors'
+import { CountryField, PhoneField } from '@/components/RegistrationFields'
+import { phoneDetails } from '@/lib/registration'
 import { isValidAddress } from '@/lib/gateway'
 import { addDays, fmtDate, money, monthTitle, parseNum, shortAddr, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { Employee } from '@/lib/types'
 
-const blank = { name: '', role: '', salary: '', wallet: '', admission: today(), registration: '', department: '', email: '', phone: '', contractType: '', costCenter: '', notes: '' }
+const blank = { countryCode: '', name: '', role: '', salary: '', wallet: '', admission: today(), registration: '', department: '', email: '', phone: '', contractType: '', costCenter: '', notes: '' }
 
-function employeeToForm(e?: Employee): typeof blank {
-  if (!e) return blank
+function employeeToForm(e?: Employee, countryCode = ''): typeof blank {
+  if (!e) return { ...blank, countryCode }
   return {
+    countryCode: e.countryCode ?? '',
     name: e.name,
     role: e.role,
     salary: String(e.salary),
@@ -52,15 +55,17 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
   const key = target === null ? null : editing ? editing.id : 'new'
   if (key !== loaded) {
     setLoaded(key)
-    setForm(employeeToForm(editing ?? undefined))
+    setForm(employeeToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
   }
   const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
   const salary = parseNum(form.salary)
   const walletOk = form.wallet.trim() === '' || isValidAddress(form.wallet.trim())
+  const unchangedPhone = !!editing && form.phone === (editing.phone ?? '') && form.countryCode === (editing.countryCode ?? '')
+  const phone = phoneDetails(form.phone,form.countryCode)
   const emailInvalid = !isEmailValid(form.email)
 
   const dup = findEmployeeDuplicates(employeesForEnvironment(data, network), { registration: form.registration, email: form.email, name: form.name }, editing?.id)
-  const draft = useDraft('employee', editing?.id ?? null, form, employeeToForm(editing ?? undefined))
+  const draft = useDraft('employee', editing?.id ?? null, form, employeeToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
 
   return (
     <Modal
@@ -77,7 +82,7 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
           hasDraft={draft.hasDraft}
           onRestore={() => {
             const saved = draft.restore()
-            if (saved) setForm(saved)
+            if (saved) setForm({ ...blank, ...saved })
           }}
           onDiscard={draft.discard}
         />
@@ -109,7 +114,7 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
 
         <FormSection title={t('Remuneração', 'Compensation')} icon={<Coins size={14} />}>
           <Field label={t('Salário mensal', 'Monthly salary')} required>
-            <input className={`${inputCls} num`} inputMode="decimal" value={form.salary} onChange={set('salary')} placeholder="0,00" />
+            <input className={`${inputCls} num`} inputMode="decimal" value={form.salary} onChange={set('salary')} placeholder={t('0,00', '0.00')} />
           </Field>
         </FormSection>
 
@@ -122,14 +127,13 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
         <FormAccordion title={t('Informações adicionais', 'Additional information')} icon={<ClipboardList size={14} />}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label={t('Email profissional', 'Work email')}>
-              <input className={`${inputCls} ${emailInvalid ? 'border-bad/60' : ''}`} type="email" value={form.email} onChange={set('email')} placeholder="email@empresa.com" />
+              <input className={`${inputCls} ${emailInvalid ? 'border-bad/60' : ''}`} type="email" value={form.email} onChange={set('email')} placeholder="name@example.com" />
               {emailInvalid ? <FormFieldError>{t('Email inválido.', 'Invalid email.')}</FormFieldError> : null}
             </Field>
-            <Field label={t('Telefone', 'Phone')}>
-              <input className={inputCls} value={form.phone} onChange={set('phone')} placeholder={t('(00) 00000-0000', '(00) 00000-0000')} />
-            </Field>
+            <div className="sm:col-span-2"><CountryField value={form.countryCode} onChange={countryCode=>setForm(f=>({...f,countryCode}))} /></div>
+            <PhoneField country={form.countryCode} value={form.phone} unchanged={unchangedPhone} label={t('Telefone','Phone')} onChange={phone=>setForm(f=>({...f,phone}))} />
             <Field label={t('Tipo de vínculo', 'Contract type')}>
-              <input className={inputCls} value={form.contractType} onChange={set('contractType')} placeholder={t('Ex.: CLT, PJ, estágio', 'E.g. CLT, contractor, intern')} />
+              <input className={inputCls} value={form.contractType} onChange={set('contractType')} placeholder={t('Ex.: efetivo, contratado, estágio', 'E.g. employee, contractor, intern')} />
             </Field>
             <Field label={t('Centro de custo', 'Cost center')}>
               <input className={inputCls} value={form.costCenter} onChange={set('costCenter')} placeholder={t('Referência informativa', 'Informational reference')} />
@@ -155,9 +159,9 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
         <FormFooter
           left={<EnvironmentBadge />}
           onCancel={onClose}
-          submitDisabled={!form.name.trim() || !(salary > 0) || !walletOk || !isValidIso(form.admission) || emailInvalid}
+          submitDisabled={!form.name.trim() || !(salary > 0) || !walletOk || !isValidIso(form.admission) || emailInvalid || (!phone.valid && !unchangedPhone)}
           onSubmit={() => {
-            const payload = { ...form, name: form.name.trim(), salary, wallet: form.wallet.trim(), email: form.email.trim() }
+            const payload = { ...form, phoneE164: phone.e164, name: form.name.trim(), salary, wallet: form.wallet.trim(), email: form.email.trim() }
             const res = editing ? updateEmployee(editing.id, payload) : addEmployee({ ...payload, active: true })
             if (res.ok) {
               draft.clear()
@@ -417,7 +421,7 @@ export function Employees() {
         </>
       )}
 
-      <EmployeeModal target={target} onClose={() => setTarget(null)} />
+      {target && <EmployeeModal key={target === 'new' ? 'new' : target.id} target={target} onClose={() => setTarget(null)} />}
     </div>
   )
 }
