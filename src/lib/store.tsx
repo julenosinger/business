@@ -32,6 +32,8 @@ import {
   type Sale,
   type SaleItem,
   type Settings,
+  type IncidentFollowUp,
+  type IncidentReason,
   type ShipmentDocumentType,
   type ShipmentStatus,
   type TreasuryOp,
@@ -613,6 +615,7 @@ export interface Store {
   /** Reconcilia APENAS a contabilidade de uma operação já confirmada on-chain (sem re-verificar nem reenviar). */
   reconcileAccounting: (opId: string) => AccountingOutcome
   createShipment: (input: logistics.ShipmentInput) => LogisticsResult<{ id: string }>
+  trackIncident: (id: string, reason: IncidentReason, patch: Partial<IncidentFollowUp>) => boolean
   updateShipment: (id: string, input: logistics.ShipmentInput) => LogisticsResult<{ changed: string[] }>
   transitionShipment: (id: string, to: ShipmentStatus, opts?: logistics.TransitionOptions) => LogisticsResult<{ status: ShipmentStatus }>
   addShipmentEvent: (id: string, input: logistics.TrackingInput) => LogisticsResult<{ eventId: string }>
@@ -1768,6 +1771,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Logística: as regras ficam em lib/logistics.ts. Aqui só se valida no estado atual e aplica no próximo.
       // Remessas não alteram estoque nem financeiro.
       createShipment: (input) => runShipmentOp((d, now) => logistics.createShipment(d, input, now, actor(), getNetwork())),
+      trackIncident: (id, reason, patch) => {
+        const d = dataRef.current
+        const s = d.shipments.find(row => row.id === id && row.environment === getNetwork())
+        if (!s) return false
+        if (patch.assignee && patch.assignee !== 'owner' && !d.employees.some(e => e.environment === s.environment && e.id === patch.assignee)) return false
+        const followUp = { status: 'open' as const, ...s.incidentFollowUp?.[reason], ...patch }
+        const updated = { ...s, incidentFollowUp: { ...s.incidentFollowUp, [reason]: followUp } }
+        replace({ ...d, shipments: d.shipments.map(row => row === s ? updated : row) })
+        return true
+      },
       updateShipment: (id, input) => runShipmentOp((d, now) => logistics.updateShipment(d, id, input, now, actor())),
       transitionShipment: (id, to, opts = {}) => runShipmentOp((d, now) => logistics.transitionShipment(d, id, to, opts, now, today(), actor())),
       addShipmentEvent: (id, input) => runShipmentOp((d, now) => logistics.addTrackingEvent(d, id, input, now, actor())),

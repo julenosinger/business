@@ -144,3 +144,41 @@ describe('Logística (integridade de resultado no store real)', () => {
     unmount()
   })
 })
+
+test('acompanhamento persiste após recarga, isolado da rede histórica, estoque e financeiro', () => {
+  const view = renderStore()
+  const result = commit(view.store, s => s.createShipment(shipmentInput()))
+  if (!result.ok) throw new Error('createShipment')
+  const id = result.value.id
+  const source = view.store().data
+  const old = { ...source.shipments[0]!, environment: 'testnet' as const, id: 'historical' }
+  commit(view.store, s => s.importData({ ...source, shipments: [{ ...source.shipments[0]!, status: 'exception' }, old, { ...old, id }] }))
+  const before = view.store().data
+  expect(commit(view.store, s => s.trackIncident('historical', 'exception', { status: 'resolved' }))).toBe(false)
+  expect(commit(view.store, s => s.trackIncident(id, 'exception', { assignee: 'owner' }))).toBe(true)
+  expect(commit(view.store, s => s.trackIncident(id, 'exception', { status: 'resolved' }))).toBe(true)
+  const after = view.store().data
+  expect(after.shipments.slice(1)).toEqual(before.shipments.slice(1))
+  expect({ ...after, shipments: before.shipments }).toEqual(before)
+  view.unmount()
+  const reload = renderStore()
+  expect(reload.store().data.shipments[0]!.incidentFollowUp?.exception).toEqual({ assignee: 'owner', status: 'resolved' })
+  reload.unmount()
+})
+
+test('backup v1 preserva o acompanhamento e aceita remessas anteriores à torre', async () => {
+  const { parseBackup } = await import('../src/lib/backup')
+  const view = renderStore()
+  const created = commit(view.store, s => s.createShipment(shipmentInput({ estimatedDelivery: '2027-03-01' })))
+  if (!created.ok) throw new Error('createShipment')
+  const s = view.store().data.shipments[0]!
+  const legacy = { ...s, id: 'legacy', promisedDelivery: undefined }
+  const tracked = { ...s, incidentFollowUp: { damage: { status: 'resolved', assignee: 'owner' } } }
+  const backup = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: { shipments: [legacy, tracked] } }))
+  if (!backup.ok) throw new Error(backup.error)
+  expect(backup.data.shipments[0]!.estimatedDelivery).toBe('2027-03-01')
+  expect(backup.data.shipments[0]!.incidentFollowUp).toBeUndefined()
+  expect(backup.data.shipments[1]!.incidentFollowUp).toEqual(tracked.incidentFollowUp)
+  expect(backup.data.shipments[1]!.promisedDelivery).toBe(s.estimatedDelivery)
+  view.unmount()
+})

@@ -769,7 +769,16 @@ export interface GoodsReceipt {
   environment?: Environment
 }
 
+export type IncidentReason = 'exception' | 'delay' | 'damage' | 'documents' | 'stalled' | 'no_tracking' | 'awaiting_receipt'
+export interface IncidentFollowUp {
+  assignee?: string
+  status: 'open' | 'working' | 'resolved'
+}
+
 export interface Shipment {
+  /** First recorded ETA. Null means earlier edits make the original date unknowable. */
+  promisedDelivery?: string | null
+  incidentFollowUp?: Partial<Record<IncidentReason, IncidentFollowUp>>
   /** Código único e legível (SHP-0001). */
   id: string
   /** Referência de organização, preparada para multiempresa. */
