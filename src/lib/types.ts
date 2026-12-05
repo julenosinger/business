@@ -770,7 +770,15 @@ export interface GoodsReceipt {
 }
 
 export type IncidentReason = 'exception' | 'delay' | 'damage' | 'documents' | 'stalled' | 'no_tracking' | 'awaiting_receipt'
+export interface IncidentResolution {
+  evidenceIds: string[]
+  assignee?: string
+  at?: string
+}
+
 export interface IncidentFollowUp {
+  resolution?: IncidentResolution
+  history?: IncidentResolution[]
   assignee?: string
   status: 'open' | 'working' | 'resolved'
 }

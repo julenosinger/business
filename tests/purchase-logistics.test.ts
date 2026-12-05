@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { shipmentIncidents } from '../src/lib/control-tower'
 import type { Store } from '../src/lib/store'
 
 try {
@@ -190,6 +191,77 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     expect(store().data.products.find((p) => p.id === pid)!.stock).toBe(10)
     expect(store().data.purchases[0]!.receivedQty).toBe(10)
     expect(store().data.receipts).toHaveLength(2)
+    unmount()
+  })
+
+  test('avarias em parciais mantêm uma ocorrência ativa e preservam as resoluções após recarga', () => {
+    let { store, unmount, pid, shipment } = setup()
+    const receive = (operationId: string, damagedQty: number) => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      operationId, notes: 'Avaria na conferência', lines: [{ itemId: shipment.items[0]!.id, receivedQty: 3, damagedQty }],
+    }))
+    const queue = () => shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    const track = (patch: { status?: 'working' | 'resolved' | 'open'; assignee?: string }) => {
+      const before = store().data
+      expect(commit(store, s => s.trackIncident(shipment.id, 'damage', patch))).toBe(true)
+      expect({ ...store().data, shipments: before.shipments }).toEqual(before)
+    }
+    const reload = () => {
+      unmount()
+      ;({ store, unmount } = renderStore())
+    }
+    expect(receive('partial-1', 1).ok).toBe(true)
+    const first = store().data.receipts[0]!.id
+    track({ status: 'resolved', assignee: 'owner' })
+    const resolution = queue()[0]!.followUp.resolution!
+    expect(resolution).toEqual({ evidenceIds: [first], assignee: 'owner', at: expect.any(String) })
+    reload()
+    expect(queue()[0]!.followUp.status).toBe('resolved')
+    const beforeRetry = store().data
+    expect(receive('partial-1', 1).ok).toBe(false)
+    expect(store().data).toBe(beforeRetry)
+
+    expect(receive('partial-2', 2).ok).toBe(true)
+    const second = store().data.receipts[0]!.id
+    expect(queue()).toHaveLength(1)
+    expect(queue()[0]).toMatchObject({ reason: 'damage', damage: 2, followUp: { status: 'open', history: [resolution] } })
+    reload()
+    expect(queue().filter(i => i.followUp.status !== 'resolved')).toHaveLength(1)
+    track({ status: 'working', assignee: 'owner' })
+    expect(receive('partial-3', 1).ok).toBe(true)
+    const third = store().data.receipts[0]!.id
+    expect(queue()).toHaveLength(1)
+    expect(queue()[0]).toMatchObject({ damage: 3, followUp: { status: 'working', assignee: 'owner', history: [resolution] } })
+    expect(store().data.products.find(p => p.id === pid)?.stock).toBe(5)
+    expect(store().data.moves.map(m => m.qty).sort()).toEqual([1, 2, 2])
+    track({ status: 'resolved' })
+    reload()
+    expect(queue()[0]!.followUp.resolution?.evidenceIds.sort()).toEqual([second, third].sort())
+    expect(queue()[0]!.followUp.history).toEqual([resolution])
+    track({ status: 'open' })
+    expect(queue()[0]!.followUp.history).toEqual([resolution])
+    unmount()
+  })
+
+  test('resolução legada cobre somente as evidências existentes ao restaurar o backup v1', async () => {
+    const { parseBackup } = await import('../src/lib/backup')
+    const { store, unmount, shipment, lines } = setup()
+    const receive = () => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      lines: lines(3).map(line => ({ ...line, damagedQty: 1 })), notes: 'Parcial com avaria',
+    }))
+    expect(receive().ok).toBe(true)
+    const d = store().data
+    const first = d.receipts[0]!.id
+    const backup = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: {
+      ...d, shipments: [{ ...d.shipments[0]!, incidentFollowUp: { damage: { status: 'resolved', assignee: 'owner' } } }],
+    } }))
+    if (!backup.ok) throw new Error(backup.error)
+    commit(store, s => s.importData(backup.data))
+    const saved = store().data.shipments[0]!.incidentFollowUp!.damage!
+    expect(saved.status).toBe('resolved')
+    expect(saved.resolution).toEqual({ evidenceIds: [first], assignee: 'owner' })
+    expect(receive().ok).toBe(true)
+    const [row] = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    expect(row).toMatchObject({ damage: 1, followUp: { status: 'open', history: [saved.resolution] } })
     unmount()
   })
 

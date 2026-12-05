@@ -343,7 +343,7 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                     <Row label={t('Destinatário', 'Recipient')}>{s.recipientName}</Row>
                     <Row label={t('Origem', 'Origin')}>{[s.origin.name, s.origin.city, s.origin.country].filter(Boolean).join(', ')}</Row>
                     <Row label={t('Destino', 'Destination')}>{[s.destination.name, s.destination.city, s.destination.country].filter(Boolean).join(', ')}</Row>
-                    <Row label={t('Prazo prometido', 'Promised delivery')}>{fmtDate(originalDeadline(s) || '')}</Row>
+                    <Row label={t('Previsão inicial', 'Initial ETA')}>{fmtDate(originalDeadline(s) || '')}</Row>
                     <Row label={t('Previsão atual', 'Current ETA')}>{s.estimatedDelivery ? fmtDate(s.estimatedDelivery) : ''}</Row>
                     <Row label={t('Entrega real', 'Actual delivery')}>{s.deliveredAt ? fmtDate(s.deliveredAt) : ''}</Row>
                     <Row label={t('Valor declarado', 'Declared value')}>{s.declaredValue ? money(s.declaredValue) : ''}</Row>

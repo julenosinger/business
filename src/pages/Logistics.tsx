@@ -65,7 +65,7 @@ export function Logistics() {
   const next = upcoming(shipments, 5)
   const alertList = alerts(shipments, todayStr)
   const incidents = shipmentIncidents(shipments, receiptsForEnvironment(data, network), todayStr)
-  const openCount = incidents.filter(i => i.shipment.incidentFollowUp?.[i.reason]?.status !== 'resolved').length
+  const openCount = incidents.filter(i => i.followUp.status !== 'resolved').length
   const arrivals = upcoming(shipments.filter(s => s.estimatedDelivery && s.estimatedDelivery >= todayStr), 5)
   const drafts = counts.draft
   const openShipment = shipments.find((s) => s.id === openId) ?? null
@@ -194,7 +194,7 @@ export function Logistics() {
           onClick={() => pick('onTime')}
           selected={kpi === 'onTime'}
           value={k.onTimeRate === null ? '—' : `${num(k.onTimeRate)}%`}
-          sub={k.onTimeRate === null ? t('Sem entregas com prazo original', 'No deliveries with an original deadline') : count(k.onTimeSample, t('entrega avaliada', 'delivery measured'), t('entregas avaliadas', 'deliveries measured'))}
+          sub={k.onTimeRate === null ? t('Sem entregas com previsão inicial', 'No deliveries with an initial ETA') : t(`Pela previsão inicial · ${k.onTimeSample}`, `Against initial ETA · ${k.onTimeSample}`)}
         />
         <KpiTile
           tone="warn"

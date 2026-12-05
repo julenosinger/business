@@ -162,7 +162,8 @@ test('acompanhamento persiste após recarga, isolado da rede histórica, estoque
   expect({ ...after, shipments: before.shipments }).toEqual(before)
   view.unmount()
   const reload = renderStore()
-  expect(reload.store().data.shipments[0]!.incidentFollowUp?.exception).toEqual({ assignee: 'owner', status: 'resolved' })
+  expect(reload.store().data.shipments[0]!.incidentFollowUp?.exception).toEqual({ assignee: 'owner', status: 'resolved',
+    resolution: { evidenceIds: [], assignee: 'owner', at: expect.any(String) } })
   reload.unmount()
 })
 

@@ -44,6 +44,7 @@ import { addDays, setCurrency, today } from './format'
 import { weightedAverageFromValue } from './costing'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
 import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
+import { migrateIncidentResolutions, updateIncidentFollowUp } from './control-tower'
 import * as logistics from './logistics'
 import * as fulfillment from './fulfillment'
 import * as receiving from './receiving'
@@ -441,7 +442,7 @@ function load(): AppData {
     const parsed = JSON.parse(raw) as Partial<AppData>
     const base = emptyData()
     const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...(parsed.settings ?? {}) } }
-    return migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))
+    return migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data))))))
   } catch {
     return emptyData()
   }
@@ -615,7 +616,7 @@ export interface Store {
   /** Reconcilia APENAS a contabilidade de uma operação já confirmada on-chain (sem re-verificar nem reenviar). */
   reconcileAccounting: (opId: string) => AccountingOutcome
   createShipment: (input: logistics.ShipmentInput) => LogisticsResult<{ id: string }>
-  trackIncident: (id: string, reason: IncidentReason, patch: Partial<IncidentFollowUp>) => boolean
+  trackIncident: (id: string, reason: IncidentReason, patch: Partial<Pick<IncidentFollowUp, 'assignee' | 'status'>>) => boolean
   updateShipment: (id: string, input: logistics.ShipmentInput) => LogisticsResult<{ changed: string[] }>
   transitionShipment: (id: string, to: ShipmentStatus, opts?: logistics.TransitionOptions) => LogisticsResult<{ status: ShipmentStatus }>
   addShipmentEvent: (id: string, input: logistics.TrackingInput) => LogisticsResult<{ eventId: string }>
@@ -1776,7 +1777,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const s = d.shipments.find(row => row.id === id && row.environment === getNetwork())
         if (!s) return false
         if (patch.assignee && patch.assignee !== 'owner' && !d.employees.some(e => e.environment === s.environment && e.id === patch.assignee)) return false
-        const followUp = { status: 'open' as const, ...s.incidentFollowUp?.[reason], ...patch }
+        const followUp = updateIncidentFollowUp(s, reason, d.receipts, patch, new Date().toISOString())
         const updated = { ...s, incidentFollowUp: { ...s.incidentFollowUp, [reason]: followUp } }
         replace({ ...d, shipments: d.shipments.map(row => row === s ? updated : row) })
         return true
@@ -2366,7 +2367,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       updateSettings: (patch) => set((d) => ({ ...d, settings: { ...d.settings, ...patch } })),
-      importData: (next) => undoable(() => next, t('Backup restaurado.', 'Backup restored.'), false),
+      importData: (next) => undoable(() => migrateIncidentResolutions(next), t('Backup restaurado.', 'Backup restored.'), false),
       resetAll: () => undoable(() => emptyData(), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
       clearSandboxData: () => {
         if (getNetwork() !== 'testnet') {

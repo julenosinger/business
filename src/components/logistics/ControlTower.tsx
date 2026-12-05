@@ -38,10 +38,10 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
   const unassigned = t('Sem responsável', 'Unassigned')
   const assigneeName = (id?: string) => id === 'owner' ? data.settings.owner || t('Titular', 'Owner') :
     id ? employees.find(e => e.id === id)?.name || t('Cadastro indisponível', 'Unavailable employee') : unassigned
-  const visible = incidents.filter(i => (i.shipment.incidentFollowUp?.[i.reason]?.status === 'resolved') === resolved)
+  const visible = incidents.filter(i => (i.followUp.status === 'resolved') === resolved)
   const incident = visible.find(i => keyOf(i) === selected) ?? visible[0]
   const ship = incident?.shipment
-  const followUp = ship && incident ? ship.incidentFollowUp?.[incident.reason] : undefined
+  const followUp = incident?.followUp
   const last = ship?.events.reduce<typeof ship.events[number] | undefined>((latest, e) =>
     !latest || (e.occurredAt ?? e.at) >= (latest.occurredAt ?? latest.at) ? e : latest, undefined)
   const checkpoints = ship?.events.filter(e => e.toStatus && (e.kind === 'status' || e.kind === 'created'))
@@ -51,7 +51,7 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
   const pending = purchase?.awaitsReceipt
     ? [...remainingPurchaseAllocation(purchase, data.receipts).values()].flat().reduce((sum, line) => sum + line.qty, 0)
     : undefined
-  const update = (patch: Partial<IncidentFollowUp>) => {
+  const update = (patch: Partial<Pick<IncidentFollowUp, 'assignee' | 'status'>>) => {
     if (incident && !trackIncident(incident.shipment.id, incident.reason, patch))
       toast.error(t('Não foi possível salvar o acompanhamento.', 'Could not save the follow-up.'))
   }
@@ -72,7 +72,7 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
               const active = incident === i
               return <li key={keyOf(i)}><button type="button" aria-pressed={active} onClick={() => select(keyOf(i))}
                 className={`grid w-full gap-1 rounded-lg p-3 text-left text-sm sm:grid-cols-[1fr_1.7fr_1fr] sm:gap-3 ${active ? 'bg-violet/15' : 'hover:bg-fill/5'}`}>
-                <strong>{i.shipment.id}</strong><span>{reasonLabel(i)}</span><span className="break-words text-muted">{assigneeName(i.shipment.incidentFollowUp?.[i.reason]?.assignee)}</span>
+                <strong>{i.shipment.id}</strong><span>{reasonLabel(i)}</span><span className="break-words text-muted">{assigneeName(i.followUp.assignee)}</span>
               </button></li>
             })}
           </ul>
@@ -91,7 +91,7 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
       {ship && incident && <TCard className="min-w-0 space-y-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="display text-2xl font-semibold">{ship.id}</h2><p className="text-muted">{routeText(ship)}</p></div><Badge tone="warn">{reasonLabel(incident)}</Badge></div>
         <div className="grid grid-cols-2 gap-2">{[
-          [t('Prazo prometido', 'Promised delivery'), originalDeadline(ship)],
+          [t('Previsão inicial', 'Initial ETA'), originalDeadline(ship)],
           [t('Previsão atual', 'Current ETA'), ship.estimatedDelivery],
         ].map(([label, date]) => <div key={label} className="rounded-xl border border-line p-3"><CalendarClock size={16} className="mb-2 text-muted" /><p className="text-xs text-muted">{label}</p><strong>{date ? fmtDate(date) : t('Não informado', 'Unknown')}</strong></div>)}</div>
         {ship.orderRef && <p className="text-sm">{ship.orderRef.kind === 'purchase' ? t('Compra', 'Purchase') : t('Venda', 'Sale')} · <strong>{ship.orderRef.id || ship.orderRef.label}</strong></p>}
@@ -117,6 +117,13 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
           <Field label={t('Status da ocorrência', 'Incident status')}><select aria-label={t('Status da ocorrência', 'Incident status')} className={inputCls} value={followUp?.status ?? 'open'} onChange={e => update({ status: e.target.value as IncidentFollowUp['status'] })}>
             <option value="open">{t('Aberta', 'Open')}</option><option value="working">{t('Em atendimento', 'In progress')}</option><option value="resolved">{t('Resolvida', 'Resolved')}</option></select></Field>
         </div>
+        {!!followUp?.history?.length && <details className="text-sm">
+          <summary className="cursor-pointer font-semibold">{t('Resoluções anteriores', 'Previous resolutions')} ({followUp.history.length})</summary>
+          <ul className="mt-2 space-y-2">{followUp.history.map((record, index) => <li key={index}>
+            {record.at ? dateTimeText(record.at) : t('Data desconhecida', 'Unknown date')} · {assigneeName(record.assignee)}
+            {incident.reason === 'damage' && <span className="block text-xs text-muted">{record.evidenceIds.join(', ')}</span>}
+          </li>)}</ul>
+        </details>}
         <Button onClick={() => onOpen(ship.id)}>{t('Abrir remessa', 'Open shipment')}</Button>
       </TCard>}
     </section>
