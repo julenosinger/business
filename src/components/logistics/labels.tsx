@@ -197,6 +197,10 @@ export function formatAmount(n: number, currency: string): string {
   return formatCurrency(n, currency as CurrencyCode)
 }
 
+export const eventSource = (e: ShipmentEvent): string =>
+  e.source === 'carrier' ? t('Transportadora (verificado)', 'Carrier (verified)') :
+  e.source === 'manual' ? t('Manual', 'Manual') : t('Fonte não informada', 'Unknown source')
+
 export const routeText = (s: Shipment): string => `${s.origin.city || s.origin.name || '—'} → ${s.destination.city || s.destination.name || '—'}`
 
 /** Valor para <input type="datetime-local"> no horário local. */

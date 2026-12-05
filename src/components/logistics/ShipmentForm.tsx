@@ -448,7 +448,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
             <Field label={t('Frete', 'Freight')}>
               <input {...text('freightCost')} inputMode="decimal" placeholder="0,00" />
             </Field>
-            <Field label={t('Entrega prevista', 'Estimated delivery')}>
+            <Field label={t('Previsão de entrega', 'Estimated delivery')} hint={t('A primeira previsão registrada é o prazo usado para medir a pontualidade.', 'The first recorded estimate sets the deadline for on-time delivery.')}>
               <DateField value={form.estimatedDelivery} onChange={(v) => set('estimatedDelivery', v)} onInvalidChange={setEtaInvalid} />
             </Field>
           </div>

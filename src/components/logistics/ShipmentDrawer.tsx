@@ -7,7 +7,7 @@ import { Badge, Button, Field, inputCls } from '@/components/ui'
 import { DateField, DateTimeField } from '@/components/DateField'
 import { isValidIso } from '@/lib/dates'
 import { useStore } from '@/lib/store'
-import { DOCUMENT_TYPES, isLocked, isOverdue, lastTrackingEvent, nextStatuses } from '@/lib/logistics'
+import { DOCUMENT_TYPES, isLocked, isOverdue, lastTrackingEvent, originalDeadline, nextStatuses } from '@/lib/logistics'
 import { fmtDate, num, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { Shipment, ShipmentDocumentType, ShipmentEvent, ShipmentStatus } from '@/lib/types'
@@ -17,7 +17,7 @@ import { InternationalPanel } from './InternationalPanel'
 import { ReturnBadge } from './ReturnsPanel'
 import { trackingUrl } from '@/lib/carriers'
 import { ReceivingPanel } from './ReceivingPanel'
-import { DirectionBadge, StatusBadge, dateTimeText, documentLabel, eventDetail, eventTitle, explain, formatAmount, localDateTime, statusLabel } from './labels'
+import { DirectionBadge, StatusBadge, dateTimeText, documentLabel, eventDetail, eventSource, eventTitle, explain, formatAmount, localDateTime, statusLabel } from './labels'
 
 const TRACKABLE: readonly ShipmentStatus[] = ['dispatched', 'in_transit', 'out_for_delivery', 'delayed', 'exception', 'delivered', 'returned']
 const NOTE_REQUIRED: readonly ShipmentStatus[] = ['delayed', 'exception', 'cancelled', 'returned']
@@ -50,7 +50,7 @@ function Timeline({ shipment }: { shipment: Shipment }) {
             <p className="text-sm font-semibold text-pretty">{eventTitle(e)}</p>
             {detail ? <p className="text-sm text-muted text-pretty">{detail}</p> : null}
             <p className="mt-0.5 text-xs text-subtle">
-              {e.kind === 'tracking' && e.occurredAt ? `${dateTimeText(e.occurredAt)} · ${t('registrado em', 'recorded on')} ${dateTimeText(e.at)}` : dateTimeText(e.at)} · {e.source === 'carrier' ? t('Transportadora (verificado)', 'Carrier (verified)') : t('Manual', 'Manual')} · {e.actor}
+              {e.kind === 'tracking' && e.occurredAt ? `${dateTimeText(e.occurredAt)} · ${t('registrado em', 'recorded on')} ${dateTimeText(e.at)}` : dateTimeText(e.at)} · {eventSource(e)} · {e.actor}
             </p>
           </li>
         )
@@ -343,7 +343,8 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                     <Row label={t('Destinatário', 'Recipient')}>{s.recipientName}</Row>
                     <Row label={t('Origem', 'Origin')}>{[s.origin.name, s.origin.city, s.origin.country].filter(Boolean).join(', ')}</Row>
                     <Row label={t('Destino', 'Destination')}>{[s.destination.name, s.destination.city, s.destination.country].filter(Boolean).join(', ')}</Row>
-                    <Row label={t('Entrega prevista', 'Estimated delivery')}>{s.estimatedDelivery ? fmtDate(s.estimatedDelivery) : ''}</Row>
+                    <Row label={t('Prazo prometido', 'Promised delivery')}>{fmtDate(originalDeadline(s) || '')}</Row>
+                    <Row label={t('Previsão atual', 'Current ETA')}>{s.estimatedDelivery ? fmtDate(s.estimatedDelivery) : ''}</Row>
                     <Row label={t('Entrega real', 'Actual delivery')}>{s.deliveredAt ? fmtDate(s.deliveredAt) : ''}</Row>
                     <Row label={t('Valor declarado', 'Declared value')}>{s.declaredValue ? money(s.declaredValue) : ''}</Row>
                     <Row label={t('Frete', 'Freight')}>{s.freightCost ? money(s.freightCost) : ''}</Row>

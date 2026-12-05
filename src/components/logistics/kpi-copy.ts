@@ -50,7 +50,7 @@ export function kpiCopy(key: KpiKey | null, period: string): KpiCopy {
     case 'onTime':
       return {
         title: t('Entregas no prazo', 'On-time deliveries'),
-        description: t(`Entregas ${period} que têm data prevista e data real, comparadas para medir a pontualidade.`, `Deliveries ${period} that have both an estimated and an actual date, compared to measure punctuality.`),
+        description: t(`Entregas ${period} que têm prazo original e data real, comparadas para medir a pontualidade.`, `Deliveries ${period} that have both an original deadline and an actual delivery date, compared to measure punctuality.`),
         emptyTitle: t('Entregas concluídas insuficientes para calcular a pontualidade.', 'Insufficient completed deliveries to calculate punctuality.'),
         offerNew: false,
       }
