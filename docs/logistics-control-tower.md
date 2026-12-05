@@ -15,6 +15,8 @@ A rota `/logistics` abre a fila operacional e as próximas cinco chegadas a part
 
 Ao resolver uma avaria, o acompanhamento guarda os IDs dos recebimentos tratados. Um novo recebimento com avaria abre outro acompanhamento se o anterior estava resolvido. A quantidade avariada da fila soma apenas os recebimentos da ocorrência atual. Enquanto ela estiver aberta, novas avarias se somam à mesma linha e mantêm o responsável. No detalhe, **Resoluções anteriores** mostra as referências dos recebimentos, o responsável e a data da resolução quando disponíveis.
 
+Em **Ver resolvidas**, mudar o status para **Aberta** ou **Em atendimento** retoma o mesmo caso, com seu responsável e seus recebimentos. A resolução sai do registro atual e aparece uma vez em **Resoluções anteriores**. Resolver novamente registra uma nova resolução para as evidências em tratamento.
+
 Exceções e atrasos registrados usam os IDs das transições para o respectivo status. Um novo período sem atualização pode ser distinguido pelo último evento registrado quando a remessa volta a atingir o limite de inatividade. O vencimento de uma previsão, a ausência de documentos ou de código de rastreio e a espera por conferência são condições calculadas. Sem um evento que identifique um novo episódio, a resolução por motivo continua valendo.
 
 Ao carregar o armazenamento local ou restaurar um backup v1 com uma resolução antiga por motivo, o app associa a resolução às evidências já presentes naquele conjunto de dados. A data de resolução antiga continua desconhecida. Atualizar a página ou a Torre apenas recalcula a fila a partir dos registros.

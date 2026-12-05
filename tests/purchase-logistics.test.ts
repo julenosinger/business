@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { shipmentIncidents } from '../src/lib/control-tower'
 import type { Store } from '../src/lib/store'
@@ -237,9 +237,62 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     reload()
     expect(queue()[0]!.followUp.resolution?.evidenceIds.sort()).toEqual([second, third].sort())
     expect(queue()[0]!.followUp.history).toEqual([resolution])
+    const latest = queue()[0]!.followUp.resolution!
     track({ status: 'open' })
-    expect(queue()[0]!.followUp.history).toEqual([resolution])
+    expect(queue()[0]).toMatchObject({ damage: 3, followUp: { history: [resolution, latest] } })
     unmount()
+  })
+
+  test.each(['open', 'working'] as const)('reabertura manual para %s preserva a primeira resolução após recarregar e resolver novamente', (status) => {
+    const { shipment, ...initial } = setup()
+    let { store, unmount } = initial
+    const receive = (operationId: string, damagedQty: number) => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      operationId, lines: [{ itemId: shipment.items[0]!.id, receivedQty: 3, damagedQty }], notes: 'Conferência com avaria',
+    }))
+    const incident = () => {
+      const rows = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+      expect(rows).toHaveLength(1)
+      return rows[0]!
+    }
+    const track = (patch: Parameters<Store['trackIncident']>[2]) => {
+      const before = store().data
+      expect(commit(store, s => s.trackIncident(shipment.id, 'damage', patch))).toBe(true)
+      expect({ ...store().data, shipments: before.shipments }).toEqual(before)
+    }
+    try {
+      expect(receive('first', 2).ok).toBe(true)
+      const first = store().data.receipts[0]!.id
+      const morning = '2026-12-05T10:00:00.000Z'
+      const afternoon = '2026-12-05T14:00:00.000Z'
+      setSystemTime(new Date(morning))
+      track({ assignee: 'owner' })
+      track({ status: 'resolved' })
+      const firstResolution = { at: morning, assignee: 'owner', evidenceIds: [first] }
+      expect(incident().followUp.resolution).toEqual(firstResolution)
+
+      track({ status })
+      track({ status })
+      unmount()
+      ;({ store, unmount } = renderStore())
+      expect(incident().followUp.resolution).toBeUndefined()
+      expect(incident()).toMatchObject({ damage: 2, followUp: { status, assignee: 'owner' } })
+      expect(receive('first', 2).ok).toBe(false)
+      setSystemTime(new Date(afternoon))
+      track({ status: 'resolved' })
+      track({ status: 'resolved' })
+      const secondResolution = { at: afternoon, assignee: 'owner', evidenceIds: [first] }
+      expect(incident().followUp.resolution).toEqual(secondResolution)
+      expect(incident().followUp.history).toEqual([firstResolution])
+      expect(incident().damage).toBe(2)
+
+      expect(receive('second', 1).ok).toBe(true)
+      expect(incident()).toMatchObject({ damage: 1, followUp: { status: 'open', history: [firstResolution, secondResolution] } })
+      track({ status: 'resolved' })
+      expect(incident().followUp.resolution?.evidenceIds).toEqual([store().data.receipts[0]!.id])
+    } finally {
+      setSystemTime()
+      unmount()
+    }
   })
 
   test('resolução legada cobre somente as evidências existentes ao restaurar o backup v1', async () => {
@@ -262,6 +315,12 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     expect(receive().ok).toBe(true)
     const [row] = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
     expect(row).toMatchObject({ damage: 1, followUp: { status: 'open', history: [saved.resolution] } })
+
+    commit(store, s => s.importData(backup.data))
+    expect(commit(store, s => s.trackIncident(shipment.id, 'damage', { status: 'open' }))).toBe(true)
+    const [reopened] = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    expect(reopened).toMatchObject({ damage: 1, followUp: { assignee: 'owner', status: 'open' } })
+    expect(reopened!.followUp.history).toEqual([{ evidenceIds: [first], assignee: 'owner' }])
     unmount()
   })
 

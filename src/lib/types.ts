@@ -777,6 +777,8 @@ export interface IncidentResolution {
 }
 
 export interface IncidentFollowUp {
+  /** Evidence in history that still belongs to the manually reopened case. */
+  reopenedEvidenceIds?: string[]
   resolution?: IncidentResolution
   history?: IncidentResolution[]
   assignee?: string

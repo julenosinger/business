@@ -40,6 +40,7 @@ function evidenceIds(s: Shipment, reason: IncidentReason, damage: Map<string, nu
 function currentIncident(s: Shipment, reason: IncidentReason, damage: Map<string, number>) {
   const saved = s.incidentFollowUp?.[reason] ?? { status: 'open' }
   const archived = new Set(saved.history?.flatMap(record => record.evidenceIds))
+  for (const id of saved.reopenedEvidenceIds ?? []) archived.delete(id)
   let ids = evidenceIds(s, reason, damage).filter(id => !archived.has(id))
   let followUp = saved
   if (saved.status === 'resolved' && saved.resolution) {
@@ -59,7 +60,9 @@ export function updateIncidentFollowUp(s: Shipment, reason: IncidentReason, rece
   const updated = { ...followUp, ...patch }
   if (updated.status === 'resolved') {
     updated.resolution ??= { evidenceIds: ids, at: now, assignee: updated.assignee }
-  } else {
+  } else if (followUp.status === 'resolved' && followUp.resolution) {
+    updated.history = [...(followUp.history ?? []), followUp.resolution]
+    updated.reopenedEvidenceIds = followUp.resolution.evidenceIds
     delete updated.resolution
   }
   return updated
