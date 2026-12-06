@@ -11,10 +11,10 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
-import { saleTotal } from './sale-pricing'
+import { saleBreakdown } from './sale-pricing'
 import { EXPONENT } from './accounting/money'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
-import { formatCurrency, fmtDate, num, round2 } from './format'
+import { formatCurrency, formatSubtotal, fmtDate, num, round2 } from './format'
 import { getLang, locale, t } from './i18n'
 import { BRAND_NAME } from './brand'
 
@@ -99,7 +99,8 @@ const CSS = `
   }
 `
 
-function renderNote(settings: Settings, p: NotePayload, saleItemsTotal?: number | null): string {
+function renderNote(settings: Settings, p: NotePayload, saleAmounts?: ReturnType<typeof saleBreakdown>): string {
+  const saleItemsTotal = saleAmounts?.total
   const integrity = saleItemsTotal == null ? noteIntegrity(p.total, p.items) : {
     itemsTotal: saleItemsTotal,
     diff: Math.abs(p.total - saleItemsTotal),
@@ -111,11 +112,11 @@ function renderNote(settings: Settings, p: NotePayload, saleItemsTotal?: number 
   const itemRows = p.items.length
     ? p.items
         .map(
-          (i) =>
+          (i, index) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
             `<td class="num">${num(i.qty)}</td>` +
             `<td class="num">${fmt(settings, i.unitValue)}</td>` +
-            `<td class="num">${fmt(settings, i.total)}</td></tr>`,
+            `<td class="num">${saleAmounts ? formatSubtotal(saleAmounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
     : ''
@@ -131,14 +132,17 @@ function renderNote(settings: Settings, p: NotePayload, saleItemsTotal?: number 
 
   const summarySection = p.items.length
     ? `<div class="summary">
-        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${fmt(settings, integrity.itemsTotal)}</span></div>
+        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${saleAmounts === null ? '—' : fmt(settings, integrity.itemsTotal)}</span></div>
         <div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div>
       </div>`
     : `<div class="summary"><div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div></div>`
 
-  const divergence = integrity.diverged
-    ? `<div class="divergence">${t('Atenção: a soma dos itens difere do total da operação em', 'Note: the sum of items differs from the operation total by')} ${fmt(settings, integrity.diff)}. ${t('O valor da operação é o autoritativo.', 'The operation value is authoritative.')}</div>`
-    : ''
+  let warning = ''
+  if (saleAmounts === null) {
+    warning = t('A soma dos itens não é representável na moeda da venda. Confira os itens e o total registrado.', 'The sum of the items cannot be represented in the sale currency. Check the items and the recorded total.')
+  } else if (integrity.diverged) {
+    warning = `${t('Atenção: a soma dos itens difere do total da operação em', 'Note: the sum of items differs from the operation total by')} ${fmt(settings, integrity.diff)}. ${t('O valor da operação é o autoritativo.', 'The operation value is authoritative.')}`
+  }
 
   return `<!doctype html>
 <html lang="${getLang() === 'pt' ? 'pt-BR' : 'en'}">
@@ -172,7 +176,7 @@ function renderNote(settings: Settings, p: NotePayload, saleItemsTotal?: number 
 
   <span class="status">${esc(p.status)}</span>${env ? `<span class="env">${esc(env)}</span>` : ''}
 
-  ${divergence}
+  ${warning ? `<div class="divergence">${esc(warning)}</div>` : ''}
 
   <div class="foot">${BRAND_NAME} · ${t('Comprovante interno — não é documento fiscal.', 'Internal receipt — not a fiscal document.')}</div>
   <button class="print-btn" onclick="window.print()">${t('Imprimir / Salvar PDF', 'Print / Save PDF')}</button>
@@ -203,10 +207,10 @@ export function saleNote(sale: Sale, settings: Settings): string {
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: saleTotal([i], settings.currency) ?? i.qty * i.price })),
+    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: i.qty * i.price })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
     environment: sale.environment,
-  }, saleTotal(sale.items, settings.currency))
+  }, saleBreakdown(sale.items, settings.currency))
 }
 
 /** Nota de uma compra registrada. */

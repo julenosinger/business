@@ -11,6 +11,23 @@ export function salePrice(product: Pick<Product, 'price' | 'wholesalePrice'>, mo
   return { unitPrice: product.price, retailFallback: mode === 'wholesale' }
 }
 
-export function saleTotal(items: readonly Pick<SaleItem, 'qty' | 'price'>[], currency: CurrencyCode) {
-  return merchandiseValue(items.map(item => ({ quantity: item.qty, unitValue: item.price })), currency)
+type PricedItem = Pick<SaleItem, 'qty' | 'price'>
+
+function merchandiseLine(item: PricedItem) {
+  return { quantity: item.qty, unitValue: item.price }
+}
+
+export function saleTotal(items: readonly PricedItem[], currency: CurrencyCode) {
+  return merchandiseValue(items.map(merchandiseLine), currency)
+}
+
+/** A diferença entre acumulados arredondados distribui as frações na ordem registrada dos itens. */
+export function saleBreakdown(items: readonly PricedItem[], currency: CurrencyCode) {
+  const subtotals: bigint[] = []
+  let previous = 0n
+  const total = merchandiseValue(items.map(merchandiseLine), currency, false, cumulative => {
+    subtotals.push(cumulative - previous)
+    previous = cumulative
+  })
+  return total === null ? null : { total, subtotals }
 }

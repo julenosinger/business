@@ -13,8 +13,8 @@ import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
-import { addDays, fmtDate, money, num, today } from '@/lib/format'
-import { salePrice, saleTotal, type SalePriceMode } from '@/lib/sale-pricing'
+import { addDays, fmtDate, formatSubtotal, money, num, today } from '@/lib/format'
+import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { quantityError, type QuantityError } from '@/lib/quantity'
 import { t } from '@/lib/i18n'
 import type { PayMethod, Sale } from '@/lib/types'
@@ -77,7 +77,8 @@ export function Sales() {
     const p = catalogProducts.find((x) => x.id === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
   })
-  const total = saleTotal(lines, data.settings.currency)
+  const breakdown = saleBreakdown(lines, data.settings.currency)
+  const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
   const overStock = lines.some((l) => l.qty > l.p.stock)
   const itemCount = lines.reduce((s, l) => s + l.qty, 0)
@@ -277,16 +278,15 @@ export function Sales() {
             <p className="py-6 text-center text-sm text-muted">{t('Toque em um produto para adicionar.', 'Tap a product to add it.')}</p>
           ) : (
             <ul className="mt-3 space-y-2">
-              {lines.map((l) => {
+              {lines.map((l, index) => {
                 const err = drafts[l.p.id] !== undefined ? quantityError(drafts[l.p.id], l.p.stock) : null
-                const subtotal = saleTotal([l], data.settings.currency)
                 return (
                   <li key={l.p.id} className="rounded-xl bg-fill/5 p-2">
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
                         <div className="num text-xs text-subtle">
-                          {money(l.price)} {t('cada', 'each')} · {money(subtotal ?? l.qty * l.price)}
+                          {money(l.price)} {t('cada', 'each')} · {breakdown ? formatSubtotal(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
                       <button aria-label={t('Diminuir', 'Decrease')} onClick={() => dec(l.p.id)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">

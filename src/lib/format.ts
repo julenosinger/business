@@ -1,3 +1,4 @@
+import { formatDecimal } from './accounting/money'
 import { businessDate } from './business-date'
 import type { CurrencyCode } from './types'
 import { getLang, locale } from './i18n'
@@ -32,6 +33,17 @@ export function formatCurrency(value: number, code: CurrencyCode): string {
   } catch {
     return `${v.toFixed(2)} ${code}`
   }
+}
+
+/** Subtotal não negativo em unidades mínimas, sem perder centavos na conversão para number. */
+export function formatSubtotal(minor: bigint, code: CurrencyCode): string {
+  const decimal = formatDecimal(minor, code)
+  if (code === 'USDC') return `${usdcFmt(decimal)} USDC`
+  const [whole, fraction] = decimal.split('.')
+  const integer = BigInt(whole).toLocaleString(locale())
+  return new Intl.NumberFormat(locale(), { style: 'currency', currency: code }).formatToParts(0)
+    .map(part => part.type === 'integer' ? integer : part.type === 'fraction' ? fraction : part.value)
+    .join('')
 }
 
 export function money(value: number): string {

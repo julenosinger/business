@@ -129,9 +129,16 @@ export function fxConvert(amountMinor: bigint, from: CurrencyCode, fx: FxRate): 
 
 // The ERP accepts fractional quantities and keeps moving-average costs at full precision.
 // Price orders must be representable per currency. Inventory valuation rounds once on the aggregate.
-export function merchandiseValue(lines: readonly { quantity: number; unitValue: number }[], currency: CurrencyCode, valuation = false): number | null {
+export function merchandiseValue(
+  lines: readonly { quantity: number; unitValue: number }[],
+  currency: CurrencyCode,
+  valuation = false,
+  onRoundedPrefix?: (minor: bigint) => void,
+): number | null {
   let numerator = 0n
   let denominator = 1n
+  const minorPerUnit = pow10(EXPONENT[currency])
+  const roundedMinor = () => (numerator * minorPerUnit * 2n + denominator) / (2n * denominator)
   function decimal(value: number) {
     const [mantissa, exponent] = String(value).toLowerCase().split('e')
     const [whole, fraction = ''] = mantissa.split('.')
@@ -146,10 +153,10 @@ export function merchandiseValue(lines: readonly { quantity: number; unitValue: 
     const common = d > denominator ? d : denominator
     numerator = numerator * (common / denominator) + q.n * p.n * (common / d)
     denominator = common
+    onRoundedPrefix?.(roundedMinor())
   }
-  numerator *= pow10(EXPONENT[currency])
-  if (!valuation && currency === 'USDC' && numerator % denominator !== 0n) return null
-  const minor = (numerator * 2n + denominator) / (2n * denominator)
+  if (!valuation && currency === 'USDC' && (numerator * minorPerUnit) % denominator !== 0n) return null
+  const minor = roundedMinor()
   const n = toDisplayNumber(minor, currency)
   return fromNumber(n, currency) === minor ? n : null
 }

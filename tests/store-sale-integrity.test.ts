@@ -12,7 +12,7 @@ const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { parseBackup } = await import('../src/lib/backup')
-const { salePrice, saleTotal } = await import('../src/lib/sale-pricing')
+const { salePrice, saleTotal, saleBreakdown } = await import('../src/lib/sale-pricing')
 const { saleNote } = await import('../src/lib/note')
 const { money } = await import('../src/lib/format')
 const { setNetwork } = await import('../src/lib/network')
@@ -269,4 +269,32 @@ describe('preços do PDV', () => {
     expect(note.querySelector('.summary .grand .num')?.textContent).toBe(money(sale.total))
     unmount()
   })
+})
+
+test('os subtotais distribuem as frações na ordem da venda, com a precisão de cada moeda', () => {
+  const items = [0.004, 0.004, 0, 0.004, 1.235].map(price => ({ qty: 1, price }))
+  for (const currency of ['BRL', 'USD', 'EUR'] as const) {
+    const amounts = saleBreakdown(items, currency)
+    expect(amounts).toEqual({ total: 1.25, subtotals: [0n, 1n, 0n, 0n, 124n] })
+    expect(amounts?.total).toBe(saleTotal(items, currency))
+  }
+
+  const micros = [0.0000005, 0, 0.0000005].map(price => ({ qty: 1, price }))
+  expect(saleBreakdown(micros, 'USDC')).toEqual({ total: 0.000001, subtotals: [1n, 0n, 0n] })
+  expect(saleBreakdown(micros.slice(0, 1), 'USDC')).toBeNull()
+  expect(saleBreakdown([], 'BRL')).toEqual({ total: 0, subtotals: [] })
+})
+
+test('o comprovante sinaliza uma venda legada com soma irrepresentável em USDC', () => {
+  const { store, unmount } = renderStore()
+  const html = saleNote({
+    id: 'antiga', date: '2026-01-01', method: 'pix', customerName: 'Cliente',
+    items: [{ productId: 'a', name: 'A', qty: 1, price: 0.0000005, cost: 0 }],
+    total: 0.000003, cogs: 0,
+  }, store().data.settings)
+  const note = new DOMParser().parseFromString(html, 'text/html')
+  expect(note.querySelector('.summary .sub .num')?.textContent).toBe('—')
+  expect(note.querySelector('.summary .grand .num')?.textContent).toBe(money(0.000003))
+  expect(note.querySelector('.divergence')).not.toBeNull()
+  unmount()
 })

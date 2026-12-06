@@ -450,3 +450,39 @@ test('o PDV mantém o cliente do perfil ao trocar os preços de um carrinho mist
   expect(retail.getAttribute('aria-pressed')).toBe('true')
   unmount()
 })
+
+test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,335', async () => {
+  const { saleNote } = await import('../src/lib/note')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  React.act(() => {
+    store().updateSettings({ currency: 'BRL' })
+    for (const sku of ['CA', 'CB']) {
+      store().addProduct({ sku, name: sku, category: 'Geral', unit: 'un', stock: 5, minStock: 0,
+        cost: 0.10, price: 1, wholesalePrice: 0.335 })
+    }
+  })
+  const cart = container.querySelector<HTMLElement>('#pos-cart')!
+  clickLabel(cart, 'Atacado')
+  clickLabel(container, 'CA')
+  clickLabel(container, 'CB')
+  const cartLines = [...cart.querySelectorAll('li .num.text-xs')].map(line => line.textContent?.split(' · ').at(-1))
+  const cartTotal = cart.querySelector('.display.num')?.textContent
+  clickLabel(cart, 'Registrar e confirmar pagamento')
+  const sale = store().data.sales[0]!
+  const receipt = new DOMParser().parseFromString(saleNote(sale, store().data.settings), 'text/html')
+  const receiptLines = [...receipt.querySelectorAll('table:not(.meta) tbody tr td:last-child')].map(td => td.textContent)
+  expect(sale.items.map(i => i.price)).toEqual([0.335, 0.335])
+  expect(sale.cogs).toBe(0.20)
+  expect({ cartTotal, saved: sale.total, receiptTotal: receipt.querySelector('.grand .num')?.textContent })
+    .toEqual({ cartTotal: money(0.67), saved: 0.67, receiptTotal: money(0.67) })
+  expect({ cartLines, receiptLines }).toEqual({
+    cartLines: [money(0.34), money(0.33)], receiptLines: [money(0.34), money(0.33)],
+  })
+  expect(receipt.querySelector('.divergence')).toBeNull()
+
+  const inconsistent = new DOMParser().parseFromString(saleNote({ ...sale, total: 0.68 }, store().data.settings), 'text/html')
+  expect(inconsistent.querySelector('.sub .num')?.textContent).toBe(money(0.67))
+  expect(inconsistent.querySelector('.grand .num')?.textContent).toBe(money(0.68))
+  expect(inconsistent.querySelector('.divergence')?.textContent).toContain(money(0.01))
+  unmount()
+})
