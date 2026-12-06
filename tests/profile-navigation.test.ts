@@ -406,3 +406,65 @@ describe('Navegação perfil → módulo (integração real)', () => {
     unmount()
   })
 })
+
+test('Compras recalcula a sugestão por vínculo e preserva o custo digitado até a ação explícita', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { store, container, unmount } = renderPage(React.createElement(Purchases))
+  let supplierA = '', supplierB = '', p1 = '', p2 = ''
+  React.act(() => {
+    const addSupplier = (name: string) => {
+      const result = store().addContact({ ...customerInput(), kind: 'supplier', name, doc: '', email: '' })
+      if (!result.ok) throw new Error(result.message)
+      return result.id
+    }
+    supplierA = addSupplier('Fornecedor A')
+    supplierB = addSupplier('Fornecedor B')
+    const item = { name: 'Item', category: 'G', unit: 'un', cost: 10, price: 16, stock: 2, minStock: 0 }
+    p1 = store().addProduct({ ...item, sku: '1', purchasePrice: 13 })
+    p2 = store().addProduct({ ...item, sku: '2', cost: 5 })
+    store().updateSettings({ currency: 'BRL' })
+    const table = { productId: p1, unit: 'un', currency: 'BRL', environment: 'mainnet' } as const
+    store().saveSupplierCostTable({ ...table, supplierId: supplierA, tiers: [{ minQty: 1, unitCost: 8 }, { minQty: 24, unitCost: 7 }] })
+    store().saveSupplierCostTable({ ...table, supplierId: supplierB, tiers: [{ minQty: 24, unitCost: 6 }] })
+  })
+  const supplier = container.querySelector('select')!
+  const product = container.querySelector<HTMLSelectElement>('[aria-label="Produto"]')!
+  const qty = container.querySelector<HTMLInputElement>('[aria-label="Quantidade"]')!
+  const cost = container.querySelector<HTMLInputElement>('[aria-label="Custo unitário"]')!
+  const change = (element: HTMLSelectElement | HTMLInputElement, value: string) => React.act(() => {
+    element.value = value
+    Simulate.change(element)
+  })
+  change(supplier, supplierA)
+  change(product, p1)
+  expect(cost.value).toBe('10')
+  change(qty, '23')
+  expect(cost.value).toBe('8')
+  change(qty, '24')
+  expect(cost.value).toBe('7')
+  expect(container.textContent).toContain('Faixa de Fornecedor A a partir de 24 un')
+  change(cost, '7,50')
+  change(qty, '2')
+  expect(cost.value).toBe('7,50')
+  expect(container.textContent).toContain('Custo manual')
+  clickLabel(container, 'Usar custo sugerido')
+  expect(cost.value).toBe('8')
+  change(cost, '11')
+  change(supplier, supplierB)
+  expect(cost.value).toBe('10')
+  expect(container.textContent).not.toContain('Custo manual')
+  change(qty, '24')
+  expect(cost.value).toBe('6')
+  change(cost, '0')
+  change(product, p2)
+  expect(cost.value).toBe('5')
+  change(cost, '0')
+  change(qty, '25')
+  expect(cost.value).toBe('0')
+  change(cost, '4,50')
+  clickLabel(container, 'Registrar compra')
+  const purchase = store().data.purchases[0]!
+  expect(purchase).toMatchObject({ supplierId: supplierB, total: 112.5, items: [{ productId: p2, cost: 4.5, qty: 25 }] })
+  expect(store().data.accounts.find(a => a.sourceId === purchase.id)?.amount).toBe(112.5)
+  unmount()
+})

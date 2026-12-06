@@ -229,3 +229,111 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     unmount()
   })
 })
+
+describe('custos de compra por fornecedor', () => {
+  const setup = () => {
+    const ctx = renderStore()
+    const supplierId = addSupplier(ctx.store)
+    const productId = commit(ctx.store, s => s.addProduct({
+      sku: 'T1', name: 'Produto', category: 'Geral', unit: 'kg', price: 16,
+      cost: 10, stock: 12, minStock: 0, purchasePrice: 11, wholesalePrice: 12, primarySupplierId: supplierId,
+    }))
+    const table = { environment: 'mainnet' as const, supplierId, productId, unit: 'kg', currency: 'BRL' as const,
+      tiers: [{ minQty: 24, unitCost: 7 }, { minQty: 1, unitCost: 8 }] }
+    commit(ctx.store, s => s.updateSettings({ currency: 'BRL' }))
+    return { ...ctx, table }
+  }
+
+  test('valida faixas e escopo antes de gravar e restaura backups com e sem a tabela', async () => {
+    const { parseBackup } = await import('../src/lib/backup')
+    const { store, table, unmount } = setup()
+    const d = store().data
+    commit(store, s => s.importData({ ...d, contacts: [...d.contacts,
+      { ...d.contacts[0]!, id: 'outro', environment: 'testnet' }, { ...d.contacts[0]!, id: 'cliente', kind: 'customer' }],
+      products: [...d.products, { ...d.products[0]!, id: 'outro-p', environment: 'testnet' }] }))
+    const before = store().data
+    for (const patch of [
+      { tiers: [{ minQty: 0, unitCost: 0 }] }, { tiers: [{ minQty: Infinity, unitCost: 1 }] },
+      { tiers: [{ minQty: 1, unitCost: -1 }] }, { tiers: [{ minQty: 1, unitCost: NaN }] },
+      { tiers: [...table.tiers, { minQty: 1, unitCost: 9 }] }, { environment: 'testnet' as const },
+      { supplierId: 'outro' }, { supplierId: 'cliente' }, { productId: 'outro-p' }, { currency: 'USD' as const }, { unit: 'cx' },
+    ]) expect(commit(store, s => s.saveSupplierCostTable({ ...table, ...patch }))).toBe(false)
+    expect(store().data).toEqual(before)
+
+    expect(commit(store, s => s.saveSupplierCostTable(table))).toBe(true)
+    const after = store().data
+    expect(after).toEqual({ ...before, supplierCostTables: [{ ...table, tiers: [...table.tiers].reverse() }] })
+    const snapshot = (data: unknown) => parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data }))
+    const restored = snapshot(after)
+    expect(restored.ok && restored.data.supplierCostTables).toEqual(after.supplierCostTables)
+    expect(snapshot({ ...after, supplierCostTables: [table, table] }).ok).toBe(false)
+    const { supplierCostTables: _tables, ...oldData } = before
+    const legacy = snapshot(oldData)
+    expect(legacy.ok && legacy.data.supplierCostTables).toEqual([])
+    expect(legacy.ok && legacy.data.products).toEqual(before.products)
+    unmount()
+    const reloaded = renderStore()
+    expect(reloaded.store().data.supplierCostTables).toEqual(after.supplierCostTables)
+    expect(commit(reloaded.store, s => s.saveSupplierCostTable({ ...table, tiers: [] }))).toBe(true)
+    expect(reloaded.store().data.supplierCostTables).toEqual([])
+    reloaded.unmount()
+  })
+
+  test('alterar e remover a tabela mantém o par com os mesmos IDs de outro ambiente', () => {
+    const { store, table, unmount } = setup()
+    const d = store().data
+    const archived = { ...table, environment: 'testnet' as const }
+    commit(store, s => s.importData({ ...d, supplierCostTables: [archived],
+      contacts: [...d.contacts, { ...d.contacts[0]!, environment: 'testnet' }],
+      products: [...d.products, { ...d.products[0]!, environment: 'testnet' }] }))
+    expect(commit(store, s => s.saveSupplierCostTable(table))).toBe(true)
+    expect(store().data.supplierCostTables).toHaveLength(2)
+    commit(store, s => s.removeContact(table.supplierId))
+    expect(store().data.supplierCostTables).toEqual([archived])
+    expect(store().data.contacts.map(c => c.environment)).toEqual(['testnet'])
+    commit(store, s => s.removeProduct(table.productId))
+    expect(store().data.supplierCostTables).toEqual([archived])
+    expect(store().data.products.map(p => p.environment)).toEqual(['testnet'])
+    unmount()
+  })
+
+  for (const awaitReceipt of [false, true]) {
+    test('custo confirmado e obrigação preservados · ' + (awaitReceipt ? 'recebimentos parciais' : 'entrada imediata'), async () => {
+      const { purchaseCostTier } = await import('../src/lib/supplier-costs')
+      const { store, table, unmount } = setup()
+      commit(store, s => s.saveSupplierCostTable(table))
+      const p = store().data.products[0]!
+      const data = store().data
+      const archivedProduct = { ...p, environment: 'testnet' as const, name: 'Produto de outro ambiente', stock: 90, cost: 50 }
+      const archivedSupplier = { ...data.contacts[0]!, environment: 'testnet' as const, name: 'Fornecedor de outro ambiente' }
+      commit(store, s => s.importData({ ...data, products: [archivedProduct, ...data.products], contacts: [archivedSupplier, ...data.contacts] }))
+      const currentProduct = () => store().data.products.find(item => item.id === p.id && item.environment === 'mainnet')
+      const tier = purchaseCostTier(table, p, 'BRL', 24)!
+      expect(tier.unitCost).toBe(7)
+      expect(commit(store, s => s.recordPurchase({ supplierId: table.supplierId, paidNow: false, dueDate: '2027-01-01',
+        awaitReceipt, items: [{ productId: p.id, qty: 24, cost: tier.unitCost }] }))).toBe(true)
+      const original = store().data.purchases[0]!
+      const account = store().data.accounts.find(a => a.sourceId === original.id)!
+      expect(original.supplierName).toBe(data.contacts[0]!.name)
+      expect(original.items[0]).toMatchObject({ name: p.name, cost: 7 })
+      expect(original.total).toBe(168)
+      expect(account).toMatchObject({ kind: 'payable', status: 'open', amount: 168, currency: 'BRL', contactId: table.supplierId })
+      commit(store, s => s.saveSupplierCostTable({ ...table, tiers: [{ minQty: 1, unitCost: 3 }] }))
+      if (awaitReceipt) {
+        expect(currentProduct()).toMatchObject({ stock: 12, cost: 10 })
+        const shipment = store().data.shipments[0]!
+        const receive = () => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+          lines: [{ itemId: shipment.items[0]!.id, receivedQty: 12, damagedQty: 0 }], notes: 'Recebimento em duas etapas',
+        }))
+        expect(receive().ok).toBe(true)
+        expect(currentProduct()).toMatchObject({ stock: 24, cost: 8.5 })
+        expect(receive().ok).toBe(true)
+      }
+      expect(currentProduct()).toMatchObject({ stock: 36, cost: 8, purchasePrice: 11, wholesalePrice: 12 })
+      expect(store().data.products.find(item => item.environment === 'testnet')).toEqual(archivedProduct)
+      expect(store().data.purchases[0]!.items).toEqual(original.items)
+      expect(store().data.accounts.find(a => a.id === account.id)).toEqual(account)
+      unmount()
+    })
+  }
+})

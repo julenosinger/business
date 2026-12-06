@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { AlertTriangle, CalendarClock, FileText, Plus, ShoppingBag, Store, Trash2, Truck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
+import { SupplierCostModal } from '@/components/SupplierCostModal'
+import { merchandiseValue } from '@/lib/accounting/money'
+import { purchaseCostTier } from '@/lib/supplier-costs'
 import { DateField } from '@/components/DateField'
 import { isValidIso } from '@/lib/dates'
 import { KpiTile } from '@/components/ds/KpiTile'
@@ -22,7 +25,7 @@ interface Line {
   key: number
   productId: string
   qty: string
-  cost: string
+  manualCost?: string
 }
 
 let seq = 1
@@ -41,7 +44,7 @@ interface QuickForm {
 const quickBlank: QuickForm = { name: '', sku: '', brand: '', category: '', unit: 'un', cost: '', price: '', minStock: '0' }
 
 /** Cadastro rápido de produto a partir da aba Compras (quantidade inicial zero, sem movimentação). */
-function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string, cost: number) => void }) {
+function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
   const { addProduct } = useStore()
   const [form, setForm] = useState<QuickForm>(quickBlank)
   const [loaded, setLoaded] = useState(false)
@@ -69,7 +72,7 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
       stock: 0,
     })
     if (!id) return
-    onCreated(id, cost)
+    onCreated(id)
     onClose()
   }
   return (
@@ -121,7 +124,17 @@ export function Purchases() {
   const [paidNow, setPaidNow] = useState(false)
   const [awaitReceipt, setAwaitReceipt] = useState(false)
   const [dueDate, setDueDate] = useState(addDays(today(), 15))
-  const [lines, setLines] = useState<Line[]>([{ key: seq++, productId: '', qty: '', cost: '' }])
+  const [lines, setLines] = useState<Line[]>([{ key: seq++, productId: '', qty: '' }])
+  const [costProductId, setCostProductId] = useState<string | null>(null)
+  const supplier = suppliers.find(s => s.id === supplierId)
+  const costProduct = products.find(p => p.id === costProductId)
+  const tables = data.supplierCostTables.filter(row => row.supplierId === supplierId && row.environment === network)
+  const selectSupplier = (id: string) => {
+    if (id === supplierId) return
+    setSupplierId(id)
+    setCostProductId(null)
+    setLines(current => current.map(line => ({ ...line, manualCost: undefined })))
+  }
   const [quickAdd, setQuickAdd] = useState(false)
   const [quickAddLine, setQuickAddLine] = useState<number | null>(null)
   const submitting = useRef(false)
@@ -133,7 +146,7 @@ export function Purchases() {
   if (profileIntent && profileIntent !== seenIntent) {
     setSeenIntent(profileIntent)
     if (profileIntent.kind === 'purchase') {
-      if (suppliers.some((s) => s.id === profileIntent.supplierId)) setSupplierId(profileIntent.supplierId)
+      if (suppliers.some((s) => s.id === profileIntent.supplierId)) selectSupplier(profileIntent.supplierId)
     } else if (profileIntent.kind === 'purchases') {
       if (suppliers.some((s) => s.id === profileIntent.supplierId)) setSupplierFilter({ id: profileIntent.supplierId, name: profileIntent.supplierName })
     }
@@ -145,9 +158,18 @@ export function Purchases() {
   }, [profileIntent, clearProfileIntent])
 
   const patch = (key: number, p: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...p } : l)))
-  const parsed = lines.map((l) => ({ ...l, q: parseNum(l.qty), c: parseNum(l.cost) }))
-  const valid = (paidNow || isValidIso(dueDate)) && parsed.length > 0 && parsed.every((l) => l.productId && l.q > 0 && l.c >= 0 && !Number.isNaN(l.c))
-  const total = parsed.reduce((s, l) => s + (l.q > 0 && l.c >= 0 ? l.q * l.c : 0), 0)
+  const parsed = lines.map(line => {
+    const product = products.find(p => p.id === line.productId)
+    const table = tables.find(row => row.productId === line.productId)
+    const q = parseNum(line.qty)
+    const tier = product && supplier ? purchaseCostTier(table, product, data.settings.currency, q) : undefined
+    const suggested = tier?.unitCost ?? product?.cost
+    const cost = line.manualCost ?? (suggested === undefined ? '' : String(suggested))
+    return { ...line, product, tier, cost, q, c: parseNum(cost) }
+  })
+  const validLine = (line: typeof parsed[number]) => !!line.product && Number.isFinite(line.q) && line.q > 0 && Number.isFinite(line.c) && line.c >= 0
+  const total = merchandiseValue(parsed.filter(validLine).map(line => ({ quantity: line.q, unitValue: line.c })), data.settings.currency)
+  const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
   const submit = () => {
     // Proteção contra duplo clique/submissão concorrente na mesma intenção.
@@ -168,7 +190,7 @@ export function Purchases() {
           ? t('Compra registrada. Aguardando recebimento na Logística Global.', 'Purchase recorded. Awaiting receipt in Global Logistics.')
           : t('Compra registrada. Liquide a obrigação na tesouraria quando pagar.', 'Purchase recorded. Settle the obligation in Treasury when you pay.'),
       )
-      setLines([{ key: seq++, productId: '', qty: '', cost: '' }])
+      setLines([{ key: seq++, productId: '', qty: '' }])
       setSupplierId('')
       setAwaitReceipt(false)
     } finally {
@@ -230,8 +252,8 @@ export function Purchases() {
   }
 
   // Após cadastrar um produto pelo formulário, seleciona-o na linha de origem e preenche o custo.
-  const handleQuickCreated = (id: string, cost: number) => {
-    if (quickAddLine != null) patch(quickAddLine, { productId: id, cost: String(cost) })
+  const handleQuickCreated = (id: string) => {
+    if (quickAddLine != null) patch(quickAddLine, { productId: id, manualCost: undefined })
   }
 
   return (
@@ -261,7 +283,7 @@ export function Purchases() {
           <div className="mt-4">
             <div className="space-y-4">
               <Field label={t('Fornecedor', 'Supplier')} hint={suppliers.length ? undefined : t('Cadastre fornecedores na aba Fornecedores.', 'Add suppliers in the Suppliers tab.')}>
-                  <select className={inputCls} value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                  <select className={inputCls} value={supplierId} onChange={(e) => selectSupplier(e.target.value)}>
                     <option value="">{t('Fornecedor avulso', 'One-off supplier')}</option>
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -286,8 +308,7 @@ export function Purchases() {
                               setQuickAdd(true)
                               return
                             }
-                            const p = products.find((x) => x.id === e.target.value)
-                            patch(l.key, { productId: e.target.value, cost: p && !l.cost ? String(p.cost) : l.cost })
+                            patch(l.key, { productId: e.target.value, manualCost: undefined })
                           }}
                         >
                           <option value="">{t('Produto', 'Product')}</option>
@@ -299,7 +320,7 @@ export function Purchases() {
                           <option value="__new__">{t('+ Cadastrar novo produto', '+ Add new product')}</option>
                         </select>
                         <input aria-label={t('Quantidade', 'Quantity')} className={inputCls} inputMode="decimal" placeholder={t('Qtd', 'Qty')} value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} />
-                        <input aria-label={t('Custo unitário', 'Unit cost')} className={inputCls} inputMode="decimal" placeholder={t('Custo', 'Cost')} value={l.cost} onChange={(e) => patch(l.key, { cost: e.target.value })} />
+                        <input aria-label={t('Custo unitário', 'Unit cost')} className={inputCls} inputMode="decimal" placeholder={t('Custo', 'Cost')} value={l.cost} onChange={(e) => patch(l.key, { manualCost: e.target.value })} />
                         <button
                           aria-label={t('Remover item', 'Remove item')}
                           disabled={lines.length === 1}
@@ -309,10 +330,20 @@ export function Purchases() {
                           <Trash2 size={16} />
                         </button>
                       </div>
+                      {l.product && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <p className="text-subtle">
+                          {l.manualCost !== undefined && <span className="font-medium text-ink">{t('Custo manual. Sugestão atual', 'Manual cost. Current suggestion')} · </span>}
+                          {l.tier && supplier
+                            ? t(`Faixa de ${supplier.name} a partir de ${l.tier.minQty} ${l.product.unit} · ${money(l.tier.unitCost)}/${l.product.unit}`, `${supplier.name} tier from ${l.tier.minQty} ${l.product.unit} · ${money(l.tier.unitCost)}/${l.product.unit}`)
+                            : t(`Custo médio do produto · ${money(l.product.cost)}/${l.product.unit}`, `Product average cost · ${money(l.product.cost)}/${l.product.unit}`)}
+                        </p>
+                        {l.manualCost !== undefined && <Button small variant="ghost" onClick={() => patch(l.key, { manualCost: undefined })}>{t('Usar custo sugerido', 'Use suggested cost')}</Button>}
+                        {supplier && <Button small variant="ghost" onClick={() => setCostProductId(l.productId)}>{t('Faixas de custo', 'Purchase cost tiers')}</Button>}
+                      </div>}
                       {l.q > 0 && l.c >= 0 ? <p className="num mt-1.5 text-right text-xs text-subtle">{t('Subtotal', 'Subtotal')}: {money(l.q * l.c)}</p> : null}
                     </div>
                   ))}
-                  <Button variant="ghost" small onClick={() => setLines((ls) => [...ls, { key: seq++, productId: '', qty: '', cost: '' }])}>
+                  <Button variant="ghost" small onClick={() => setLines((ls) => [...ls, { key: seq++, productId: '', qty: '' }])}>
                     <Plus size={14} /> {t('Adicionar item', 'Add item')}
                   </Button>
                 </div>
@@ -359,8 +390,9 @@ export function Purchases() {
 
                 <div className="flex items-center justify-between border-t border-line pt-4">
                   <span className="text-sm text-muted">{t('Total da compra', 'Purchase total')}</span>
-                  <span className="display num text-xl font-semibold">{money(total)}</span>
+                  <span className="display num text-xl font-semibold">{total === null ? '—' : money(total)}</span>
                 </div>
+                {total === null && <p className="text-xs text-bad">{t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.')}</p>}
                 <Button className="w-full" disabled={!valid} onClick={submit}>
                   {t('Registrar compra', 'Record purchase')}
                 </Button>
@@ -424,6 +456,8 @@ export function Purchases() {
 
       <PurchaseReconciliationPanel />
 
+      {costProduct && supplier && <SupplierCostModal key={JSON.stringify([network, supplier.id, costProduct.id, costProduct.unit, data.settings.currency])}
+        supplier={supplier} product={costProduct} table={tables.find(row => row.productId === costProduct.id)} onClose={() => setCostProductId(null)} />}
       <QuickAddProductModal open={quickAdd} onClose={() => setQuickAdd(false)} onCreated={handleQuickCreated} />
     </div>
   )

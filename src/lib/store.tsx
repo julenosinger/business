@@ -29,6 +29,7 @@ import {
   type PaymentAttempt,
   type PaymentReservation,
   type Product,
+  type SupplierCostTable,
   type Sale,
   type SaleItem,
   type Settings,
@@ -40,6 +41,7 @@ import {
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
 import { weightedAverageFromValue } from './costing'
+import { tierValidationError } from './supplier-costs'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
 import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
 import * as logistics from './logistics'
@@ -124,6 +126,7 @@ export function guardLedger(d: AppData, run: (ctx: SyncCtx) => AppData['ledger']
 
 export function emptyData(): AppData {
   return {
+    supplierCostTables: [],
     products: [],
     moves: [],
     contacts: [],
@@ -594,6 +597,7 @@ export interface Store {
   cancelAccounts: (ids: string[]) => BatchCancelResult
   recordSale: (input: SaleInput) => SaleResult
   cancelSale: (id: string) => void
+  saveSupplierCostTable: (table: SupplierCostTable) => boolean
   recordPurchase: (input: PurchaseInput) => boolean
   addEmployee: (e: Omit<Employee, 'id'>) => SaveResult
   updateEmployee: (id: string, patch: Partial<Employee>) => SaveResult
@@ -1029,7 +1033,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, products: d.products.map((p) => (p.id === id ? { ...p, ...patch, environment: cur.environment } : p)) }))
         return true
       },
-      removeProduct: (id) => undoable((d) => ({ ...d, products: d.products.filter((p) => p.id !== id) }), t('Produto removido.', 'Product removed.')),
+      removeProduct: (id) => undoable((d) => ({
+        ...d,
+        products: d.products.filter(p => p.id !== id || p.environment !== getNetwork()),
+        supplierCostTables: d.supplierCostTables.filter(table => table.productId !== id || table.environment !== getNetwork()),
+      }), t('Produto removido.', 'Product removed.')),
       moveStock: (productId, kind, qty, note, opening) =>
         set((d) => {
           const product = d.products.find(p=>p.id===productId && p.environment===getNetwork())
@@ -1061,7 +1069,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         replace(nextState)
         return { ok: true, id: result.id }
       },
-      removeContact: (id) => undoable((d) => ({ ...d, contacts: d.contacts.filter((c) => c.id !== id) }), t('Cadastro removido.', 'Record removed.')),
+      removeContact: (id) => undoable((d) => ({
+        ...d,
+        contacts: d.contacts.filter(c => c.id !== id || c.environment !== getNetwork()),
+        supplierCostTables: d.supplierCostTables.filter(table => table.supplierId !== id || table.environment !== getNetwork()),
+      }), t('Cadastro removido.', 'Record removed.')),
       // Livro-Caixa continua sendo a fonte do caixa. O razão acompanha na MESMA atualização de estado
       // (atômico dentro da memória) e nunca derruba o lançamento manual: erros viram eventos rejeitados na auditoria.
       addEntry: (e) => {
@@ -1552,6 +1564,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         return result
       },
+      saveSupplierCostTable: (table) => {
+        const d = dataRef.current
+        const env = getNetwork()
+        const product = d.products.find(p => p.id === table.productId && p.environment === env)
+        const supplier = d.contacts.find(c => c.id === table.supplierId && c.kind === 'supplier' && c.environment === env)
+        if (!product || !supplier || table.environment !== env || table.unit !== product.unit || table.currency !== d.settings.currency) {
+          toast.error(t('Confira o fornecedor, o produto, a unidade e a moeda desta tabela.', 'Check the supplier, product, unit and currency for this table.'))
+          return false
+        }
+        const error = tierValidationError(table.tiers)
+        if (error) {
+          toast.error(t(...error))
+          return false
+        }
+        const tables = d.supplierCostTables.filter(row => row.environment !== env || row.productId !== product.id || row.supplierId !== supplier.id)
+        if (table.tiers.length) {
+          const tiers = table.tiers.map(tier => ({ ...tier })).sort((a, b) => a.minQty - b.minQty)
+          tables.push({ ...table, tiers })
+        }
+        replace({ ...d, supplierCostTables: tables })
+        return true
+      },
       recordPurchase: (input) => {
         const env = getNetwork()
         let recorded = false
@@ -1562,8 +1596,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             toast.error(t('Operação já registrada.', 'Operation already recorded.'))
             return d
           }
-          const supplier = d.contacts.find((c) => c.id === input.supplierId)
-          if (supplier && supplier.environment && supplier.environment !== env) {
+          const supplier = d.contacts.find(c => c.id === input.supplierId && (!c.environment || c.environment === env))
+          if (!supplier && d.contacts.some(c => c.id === input.supplierId)) {
             toast.error(t('Fornecedor de outro ambiente nesta compra.', 'Supplier from another environment in this purchase.'))
             return d
           }
@@ -1572,14 +1606,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return d
           }
           // Valida cada linha — nunca converte valor inválido em zero.
+          const products = new Map(d.products.filter(p => !p.environment || p.environment === env).map(p => [p.id, p]))
           for (const it of input.items) {
-            const p = d.products.find((x) => x.id === it.productId)
-            if (!p) {
+            if (!products.has(it.productId)) {
               toast.error(t('Produto não encontrado neste ambiente. Revise a compra.', 'Product not found in this environment. Review the purchase.'))
-              return d
-            }
-            if (p.environment && p.environment !== env) {
-              toast.error(t('Produto de outro ambiente nesta compra.', 'Product from another environment in this purchase.'))
               return d
             }
             if (!Number.isFinite(it.qty) || it.qty <= 0) {
@@ -1610,7 +1640,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             consolidated.set(it.productId, cur)
           }
           const purchaseItems = input.items.map((i) => {
-            const p = d.products.find((x) => x.id === i.productId)
+            const p = products.get(i.productId)
             return { productId: i.productId, name: p?.name ?? '', sku: p?.sku ?? '', qty: i.qty, cost: i.cost }
           })
           const description = t(`Compra de mercadorias - ${name}`, `Merchandise purchase - ${name}`)
@@ -1637,6 +1667,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             products: awaiting
               ? d.products
               : d.products.map((p) => {
+                  if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
                   return c ? { ...p, stock: p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
@@ -2375,6 +2406,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // Preserva Mainnet, unassigned, configurações compartilhadas, tesouraria e o Ledger (histórico global).
             return {
               ...d,
+              supplierCostTables: keep(d.supplierCostTables),
               products: keep(d.products),
               moves: keep(d.moves),
               contacts: keep(d.contacts),
