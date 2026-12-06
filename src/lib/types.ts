@@ -1,6 +1,20 @@
 /** Ambiente operacional/financeiro de origem de um registro. `unassigned` = legado sem classificação. */
 export type Environment = NetworkId | 'unassigned'
 
+export interface SupplierCostTier {
+  minQty: number
+  unitCost: number
+}
+
+export interface SupplierCostTable {
+  environment: NetworkId
+  supplierId: string
+  productId: string
+  unit: string
+  currency: CurrencyCode
+  tiers: SupplierCostTier[]
+}
+
 export interface Product {
   id: string
   sku: string
@@ -834,6 +848,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  supplierCostTables: SupplierCostTable[]
   products: Product[]
   moves: StockMove[]
   contacts: Contact[]

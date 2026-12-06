@@ -129,9 +129,25 @@ export function fxConvert(amountMinor: bigint, from: CurrencyCode, fx: FxRate): 
 
 // The ERP accepts fractional quantities and keeps moving-average costs at full precision.
 // Price orders must be representable per currency. Inventory valuation rounds once on the aggregate.
-export function merchandiseValue(lines: readonly { quantity: number; unitValue: number }[], currency: CurrencyCode, valuation = false): number | null {
+type MerchandiseLine = { quantity: number; unitValue: number }
+
+export function merchandiseValue(lines: readonly MerchandiseLine[], currency: CurrencyCode, valuation = false): number | null {
+  return sumMerchandise(lines, currency, valuation)
+}
+
+/** Subtotais de apresentação, na ordem do documento. Nunca alteram o custo de aquisição. */
+export function merchandiseBreakdown(lines: readonly MerchandiseLine[], currency: CurrencyCode) {
+  const subtotals: bigint[] = []
+  const total = sumMerchandise(lines, currency, false, subtotals)
+  return total === null ? null : { total, subtotals }
+}
+
+function sumMerchandise(lines: readonly MerchandiseLine[], currency: CurrencyCode, valuation: boolean, subtotals?: bigint[]): number | null {
+  const currencyScale = pow10(EXPONENT[currency])
   let numerator = 0n
   let denominator = 1n
+  let previousMinor = 0n
+  const roundedMinor = () => (2n * numerator * currencyScale + denominator) / (2n * denominator)
   function decimal(value: number) {
     const [mantissa, exponent] = String(value).toLowerCase().split('e')
     const [whole, fraction = ''] = mantissa.split('.')
@@ -146,10 +162,15 @@ export function merchandiseValue(lines: readonly { quantity: number; unitValue: 
     const common = d > denominator ? d : denominator
     numerator = numerator * (common / denominator) + q.n * p.n * (common / d)
     denominator = common
+    if (subtotals) {
+      // A diferença entre acumulados arredondados carrega a fração para a próxima linha.
+      const rounded = roundedMinor()
+      subtotals.push(rounded - previousMinor)
+      previousMinor = rounded
+    }
   }
-  numerator *= pow10(EXPONENT[currency])
-  if (!valuation && currency === 'USDC' && numerator % denominator !== 0n) return null
-  const minor = (numerator * 2n + denominator) / (2n * denominator)
+  if (!valuation && currency === 'USDC' && numerator * currencyScale % denominator !== 0n) return null
+  const minor = roundedMinor()
   const n = toDisplayNumber(minor, currency)
   return fromNumber(n, currency) === minor ? n : null
 }

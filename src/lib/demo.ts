@@ -169,6 +169,7 @@ export function buildDemoData(currency: CurrencyCode = 'USDC', prefix = ''): App
   open('receivable', t('Prestação de serviço', 'Service rendered'), customers[2]?.name ?? '', 1800, 12, 'Serviços prestados', 'manual')
 
   const base: AppData = {
+    supplierCostTables: [],
     products,
     moves: [],
     contacts,

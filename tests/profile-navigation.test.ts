@@ -36,6 +36,7 @@ const { Sales } = await import('../src/pages/Sales')
 const { Finance } = await import('../src/pages/Finance')
 const { Purchases } = await import('../src/pages/Purchases')
 const { setNetwork } = await import('../src/lib/network')
+const { money } = await import('../src/lib/format')
 const { setLang } = await import('../src/lib/i18n')
 
 let captured: Store | null = null
@@ -405,4 +406,200 @@ describe('Navegação perfil → módulo (integração real)', () => {
     expect([...container.querySelectorAll('select')].some((s) => s.value === aId)).toBe(false)
     unmount()
   })
+})
+
+test('Compras recalcula a sugestão por vínculo e preserva o custo digitado até a ação explícita', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { store, container, unmount } = renderPage(React.createElement(Purchases))
+  let supplierA = '', supplierB = '', p1 = '', p2 = ''
+  React.act(() => {
+    const addSupplier = (name: string) => {
+      const result = store().addContact({ ...customerInput(), kind: 'supplier', name, doc: '', email: '' })
+      if (!result.ok) throw new Error(result.message)
+      return result.id
+    }
+    supplierA = addSupplier('Fornecedor A')
+    supplierB = addSupplier('Fornecedor B')
+    const item = { name: 'Item', category: 'G', unit: 'un', cost: 10, price: 16, stock: 2, minStock: 0 }
+    p1 = store().addProduct({ ...item, sku: '1', purchasePrice: 13 })
+    p2 = store().addProduct({ ...item, sku: '2', cost: 5 })
+    store().updateSettings({ currency: 'BRL' })
+    const table = { productId: p1, unit: 'un', currency: 'BRL', environment: 'mainnet' } as const
+    store().saveSupplierCostTable({ ...table, supplierId: supplierA, tiers: [{ minQty: 1, unitCost: 8 }, { minQty: 24, unitCost: 7 }] })
+    store().saveSupplierCostTable({ ...table, supplierId: supplierB, tiers: [{ minQty: 24, unitCost: 6 }] })
+  })
+  const supplier = container.querySelector('select')!
+  const product = container.querySelector<HTMLSelectElement>('[aria-label="Produto"]')!
+  const qty = container.querySelector<HTMLInputElement>('[aria-label="Quantidade"]')!
+  const cost = container.querySelector<HTMLInputElement>('[aria-label="Custo unitário"]')!
+  const change = (element: HTMLSelectElement | HTMLInputElement, value: string) => React.act(() => {
+    element.value = value
+    Simulate.change(element)
+  })
+  change(supplier, supplierA)
+  change(product, p1)
+  expect(cost.value).toBe('10')
+  change(qty, '12')
+  clickLabel(container, 'Adicionar item')
+  const second = (label: string) => container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)[1]!
+  change(second('Produto'), p1)
+  change(second('Quantidade'), '12')
+  // Duas linhas de 12 usam a faixa de 12, mesmo que o estoque receba o total consolidado.
+  expect([cost.value, second('Custo unitário').value]).toEqual(['8', '8'])
+  change(qty, '24')
+  expect([cost.value, second('Custo unitário').value]).toEqual(['7', '8'])
+  React.act(() => container.querySelectorAll<HTMLButtonElement>('[aria-label="Remover item"]')[1]!.click())
+  change(qty, '23')
+  expect(cost.value).toBe('8')
+  change(qty, '24')
+  expect(cost.value).toBe('7')
+  expect(container.textContent).toContain('Faixa de Fornecedor A a partir de 24 un')
+  change(cost, '7,50')
+  change(qty, '2')
+  expect(cost.value).toBe('7,50')
+  expect(container.textContent).toContain('Custo manual')
+  clickLabel(container, 'Usar custo sugerido')
+  expect(cost.value).toBe('8')
+  change(cost, '11')
+  change(supplier, supplierB)
+  expect(cost.value).toBe('10')
+  expect(container.textContent).not.toContain('Custo manual')
+  change(qty, '24')
+  expect(cost.value).toBe('6')
+  change(cost, '0')
+  change(product, p2)
+  expect(cost.value).toBe('5')
+  change(cost, '0')
+  change(qty, '25')
+  expect(cost.value).toBe('0')
+  change(cost, '4,50')
+  clickLabel(container, 'Registrar compra')
+  const purchase = store().data.purchases[0]!
+  expect(purchase).toMatchObject({ supplierId: supplierB, total: 112.5, items: [{ productId: p2, cost: 4.5, qty: 25 }] })
+  expect(store().data.accounts.find(a => a.sourceId === purchase.id)?.amount).toBe(112.5)
+  unmount()
+})
+
+test('subtotais visíveis de dois produtos a R$ 0,335 fecham com a compra e a conta a pagar', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { store, container, unmount } = renderPage(React.createElement(Purchases))
+  try {
+    const products: string[] = []
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      for (const sku of ['A', 'B']) {
+        products.push(store().addProduct({ sku, name: sku, category: 'G', unit: 'un', cost: 1, price: 2, stock: 0, minStock: 0 }))
+      }
+    })
+    clickLabel(container, 'Adicionar item')
+    for (const [i, id] of products.entries()) {
+      for (const [field, value] of [['Produto', id], ['Quantidade', '1'], ['Custo unitário', '0,335']]) {
+        const input = container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(`[aria-label="${field}"]`)[i]!
+        React.act(() => { input.value = value; Simulate.change(input) })
+      }
+    }
+    const visible = [...container.querySelectorAll('p')].map(p => p.textContent).filter(s => s?.startsWith('Subtotal:'))
+    const formTotal = [...container.querySelectorAll('span')].find(s => s.textContent === 'Total da compra')?.nextElementSibling?.textContent
+    clickLabel(container, 'Registrar compra')
+    const purchase = store().data.purchases[0]!
+    expect(purchase.total).toBe(0.67)
+    expect(purchase.items.map(i => i.cost)).toEqual([0.335, 0.335])
+    expect(store().data.products.map(p => [p.stock, p.cost])).toEqual([[1, 0.335], [1, 0.335]])
+    expect(store().data.accounts.find(a => a.sourceId === purchase.id)?.amount).toBe(0.67)
+    const brl = (n: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n)
+    expect(formTotal).toBe(brl(0.67))
+    expect(visible).toEqual([`Subtotal: ${brl(0.34)}`, `Subtotal: ${brl(0.33)}`])
+  } finally {
+    unmount()
+  }
+})
+
+test('o PDV mantém o cliente e o vencimento ao vender um carrinho misto no atacado a prazo', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const seed = renderPage(React.createElement('div'))
+  let customerId = ''
+  React.act(() => {
+    const result = seed.store().addContact(customerInput())
+    if (!result.ok) throw new Error(result.message)
+    customerId = result.id
+    const item = { category: 'Geral', unit: 'un', cost: 8, price: 14, stock: 25, minStock: 0 }
+    seed.store().addProduct({ ...item, name: 'Caixa', sku: 'CX', wholesalePrice: 12 })
+    seed.store().addProduct({ ...item, name: 'Avulso', sku: 'AV', price: 5 })
+    seed.store().updateSettings({ currency: 'BRL' })
+  })
+  seed.unmount()
+  const { container, store, unmount } = renderPage(React.createElement(Sales), { kind: 'sale', customerId })
+  const cart = container.querySelector<HTMLElement>('#pos-cart')!
+  const retail = [...cart.querySelectorAll('button')].find(b => b.textContent === 'Varejo')!
+  const total = () => cart.querySelector('.display.num')?.textContent
+  expect(retail.getAttribute('aria-pressed')).toBe('true')
+  for (let i = 0; i < 10; i++) clickLabel(container, 'Caixa')
+  expect(total()).toBe(money(140))
+  clickLabel(cart, 'Atacado')
+  expect(total()).toBe(money(120))
+  clickLabel(container, 'Avulso')
+  const [box, single] = cart.querySelectorAll('li')
+  expect(box!.textContent).toContain(money(120))
+  expect(single!.textContent).toContain(money(5))
+  expect(single!.textContent).toContain('Sem preço de atacado · usando varejo')
+  expect(cart.querySelectorAll('li')).toHaveLength(2)
+  clickLabel(cart, 'Varejo')
+  expect(total()).toBe(money(145))
+  expect(cart.textContent).not.toContain('Sem preço de atacado')
+  clickLabel(cart, 'Atacado')
+  React.act(() => box!.querySelector<HTMLButtonElement>('button[aria-label="Diminuir"]')!.click())
+  expect(total()).toBe(money(113))
+  expect(cart.querySelector('select')?.value).toBe(customerId)
+  clickLabel(cart.querySelector<HTMLElement>('[role="group"][aria-label="Pagamento"]')!, 'A prazo')
+  const dueDate = cart.querySelector<HTMLInputElement>('input[placeholder="DD/MM/AAAA"]')!
+  React.act(() => { dueDate.value = '17/02/2027'; Simulate.change(dueDate) })
+  clickLabel(cart, 'Registrar venda a prazo')
+  const sale = store().data.sales[0]!
+  expect(sale).toMatchObject({
+    customerId, method: 'prazo', total: 113, items: [{ qty: 9, price: 12 }, { qty: 1, price: 5 }],
+  })
+  expect(store().data.accounts.find(a => a.id === sale.accountId)).toMatchObject({
+    kind: 'receivable', status: 'open', sourceId: sale.id, contactId: customerId, currency: 'BRL', amount: 113, dueDate: '2027-02-17',
+  })
+  expect(store().data.entries.some(e => e.sourceId === sale.id)).toBe(false)
+  expect(retail.getAttribute('aria-pressed')).toBe('true')
+  unmount()
+})
+
+test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,335', async () => {
+  const { saleNote } = await import('../src/lib/note')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  React.act(() => {
+    store().updateSettings({ currency: 'BRL' })
+    for (const sku of ['CA', 'CB']) {
+      store().addProduct({ sku, name: sku, category: 'Geral', unit: 'un', stock: 5, minStock: 0,
+        cost: 0.10, price: 1, wholesalePrice: 0.335 })
+    }
+  })
+  const cart = container.querySelector<HTMLElement>('#pos-cart')!
+  clickLabel(cart, 'Atacado')
+  clickLabel(container, 'CA')
+  clickLabel(container, 'CB')
+  const cartLines = [...cart.querySelectorAll('li .num.text-xs')].map(line => line.textContent?.split(' · ').at(-1))
+  const cartTotal = cart.querySelector('.display.num')?.textContent
+  clickLabel(cart, 'Registrar e confirmar pagamento')
+  const sale = store().data.sales[0]!
+  const receipt = new DOMParser().parseFromString(saleNote(sale, store().data.settings), 'text/html')
+  const receiptLines = [...receipt.querySelectorAll('table:not(.meta) tbody tr td:last-child')].map(td => td.textContent)
+  expect(sale.items.map(i => i.price)).toEqual([0.335, 0.335])
+  expect(sale.cogs).toBe(0.20)
+  expect(store().data.entries.find(e => e.sourceId === sale.id)).toMatchObject({ type: 'in', amount: 0.67 })
+  expect(receipt.querySelector('table:not(.meta) tbody tr td:nth-child(3)')?.textContent).toContain('0,335')
+  expect({ cartTotal, saved: sale.total, receiptTotal: receipt.querySelector('.grand .num')?.textContent })
+    .toEqual({ cartTotal: money(0.67), saved: 0.67, receiptTotal: money(0.67) })
+  expect({ cartLines, receiptLines }).toEqual({
+    cartLines: [money(0.34), money(0.33)], receiptLines: [money(0.34), money(0.33)],
+  })
+  expect(receipt.querySelector('.divergence')).toBeNull()
+
+  const inconsistent = new DOMParser().parseFromString(saleNote({ ...sale, total: 0.68 }, store().data.settings), 'text/html')
+  expect(inconsistent.querySelector('.sub .num')?.textContent).toBe(money(0.67))
+  expect(inconsistent.querySelector('.grand .num')?.textContent).toBe(money(0.68))
+  expect(inconsistent.querySelector('.divergence')?.textContent).toContain(money(0.01))
+  unmount()
 })
