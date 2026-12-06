@@ -145,7 +145,7 @@ export function InsightsPanel({ shipments, from, periodText, onOpen }: { shipmen
                     <td className={`${td} font-medium`}>{p.carrier || t('Sem transportadora', 'No carrier')}</td>
                     <td className={`${td} num text-right`}>{p.handled}</td>
                     <td className={`${td} num text-right`}>{p.delivered}</td>
-                    <td className={`${td} num text-right`} title={p.onTimeSample ? `${p.onTimeSample} ${t('entregas medidas', 'measured deliveries')}` : t('Sem entregas com data prevista', 'No deliveries with an estimated date')}>
+                    <td className={`${td} num text-right`} title={p.onTimeSample ? `${p.onTimeSample} ${t('entregas avaliadas pela previsão inicial', 'deliveries measured against the initial ETA')}` : t('Sem entregas com previsão inicial', 'No deliveries with an initial ETA')}>
                       {pct(p.onTimeRate)}
                     </td>
                     <td className={`${td} num text-right`}>{p.avgTransitDays === null ? '—' : `${num(p.avgTransitDays)} ${t('dias', 'days')}`}</td>

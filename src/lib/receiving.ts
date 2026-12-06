@@ -243,7 +243,8 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       if (!l.productId || l.acceptedQty <= 0) continue
       const addedQty = previouslyCounted ? Math.max(0, l.acceptedQty - l.expectedQty) : l.acceptedQty
       if (addedQty <= 0) continue
-      const product = products.find((p) => p.id === l.productId)
+      const environment = cur.environment ?? env
+      const product = products.find(p => p.id === l.productId && (!p.environment || p.environment === environment))
       if (!product) return fail('unknown_product')
       // Produto na compra: aloca por linha; excedente é valorizado pelo custo atual. Fora da compra: custo atual.
       let value: number
@@ -257,7 +258,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
         if (previouslyCounted) hasExcess = true
       }
       products = products.map((p) =>
-        p.id === l.productId
+        p === product
           ? { ...p, stock: round2(p.stock + addedQty), cost: weightedAverageFromValue(p.stock, p.cost, addedQty, value) }
           : p,
       )

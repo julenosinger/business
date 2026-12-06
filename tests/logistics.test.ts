@@ -1,3 +1,5 @@
+import { shipmentIncidents, updateIncidentFollowUp } from '../src/lib/control-tower'
+import { originalDeadline } from '../src/lib/logistics'
 import { describe, expect, test } from 'bun:test'
 import {
   addDocument,
@@ -461,5 +463,58 @@ describe('results helpers', () => {
     expect(sortShipments(d.shipments, 'id', 'desc').map((s) => s.id)).toEqual([...idsAsc].reverse())
     const byStatus = sortShipments(d.shipments, 'status', 'asc').map((s) => s.status)
     expect(byStatus[0]).toBe('draft')
+  })
+})
+
+describe('Torre de controle', () => {
+  test('edição e remoção da previsão preservam o prazo usado no relatório', () => {
+    const { d, id } = created()
+    for (const estimatedDelivery of [undefined, '2026-12-01']) {
+      const edit = updateShipment(d, id, input({ estimatedDelivery }), NOW, 'tester')
+      if (!edit.ok) throw new Error(edit.errors.join(','))
+      const s = { ...edit.data.shipments[0]!, status: 'delivered' as const, deliveredAt: '2026-11-27' }
+      expect(punctuality(s)).toEqual({ onTime: false, daysLate: 2 })
+      expect(kpis([s], { from: '' }, TODAY).onTimeRate).toBe(0)
+    }
+  })
+
+  test('backup anterior usa a previsão preservada e reconhece uma edição sem histórico de valores', () => {
+    const s = { ...created().d.shipments[0]!, promisedDelivery: undefined }
+    expect(originalDeadline(s)).toBe(s.estimatedDelivery)
+    s.events = [...s.events, { ...s.events[0]!, kind: 'edit', fields: ['estimatedDelivery'] }]
+    expect(originalDeadline(s)).toBeNull()
+    expect(punctuality({ ...s, status: 'delivered', deliveredAt: TODAY })).toBeNull()
+  })
+
+  test('uma nova transição para exceção reabre o caso, uma nota de rastreio não', () => {
+    const s = { ...created().d.shipments[0]!, status: 'exception' as const }
+    const first = { ...s.events[0]!, kind: 'status' as const, toStatus: s.status, id: 'exception-1' }
+    s.events.push(first)
+    const closed = updateIncidentFollowUp(s, 'exception', [], { status: 'resolved' }, NOW)
+    const tracked = { ...s, incidentFollowUp: { exception: closed }, events: [...s.events, { ...first, kind: 'tracking' as const, id: 'note' }] }
+    const status = () => shipmentIncidents([tracked], [], TODAY).find(i => i.reason === 'exception')!.followUp
+    expect(status()).toEqual(closed)
+    tracked.events.push({ ...first, id: 'exception-2' })
+    expect(status()).toEqual({ status: 'open', history: [closed.resolution!] })
+  })
+
+  test('duas redes com o mesmo código mantêm filas e evidências independentes', () => {
+    const s = { ...created().d.shipments[0]!, status: 'delivered' as const }
+    const receipt = { id: 'GR-0001', shipmentId: s.id, orgId: s.orgId, environment: s.environment, lines: [
+      { itemId: 'i', sku: '', name: 'Item', expectedQty: 3, receivedQty: 3, acceptedQty: 2, damagedQty: 1, discrepancy: 'damaged' as const },
+    ], stockMode: 'posted' as const, notes: '', receivedAt: NOW, receivedBy: 'tester' }
+    const other = { ...s, environment: 'testnet' as const }
+    expect(shipmentIncidents([s, other], [receipt], TODAY).map(i => [i.shipment.environment, i.reason, i.damage]))
+      .toEqual([['mainnet', 'damage', 1]])
+  })
+
+  test('ordena e consolida atrasos, avarias e checklist usando dados da mesma operação', () => {
+    const s = { ...created().d.shipments[0]!, status: 'delayed' as const, estimatedDelivery: '2026-12-02' }
+    const receipt = { id: 'r', orgId: s.orgId, environment: s.environment, shipmentId: s.id, receivedAt: NOW,
+      receivedBy: 'tester', notes: '', stockMode: 'posted' as const, lines: [{ itemId: 'i', sku: '', name: 'Item', expectedQty: 3,
+        receivedQty: 3, damagedQty: 1, acceptedQty: 2, discrepancy: 'damaged' as const }] }
+    const issues = shipmentIncidents([s], [receipt, receipt, { ...receipt, id: 'r2' }, { ...receipt, id: 'r3', environment: 'testnet' }, { ...receipt, id: 'r4', orgId: 'other' }], '2026-12-04')
+    expect(issues.map(i => i.reason)).toEqual(['damage', 'delay', 'documents', 'stalled'])
+    expect(issues[0]!.damage).toBe(2)
   })
 })

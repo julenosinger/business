@@ -2,6 +2,7 @@ import type { AppData } from './types'
 import { emptyData } from './store'
 import { normalizeLedger } from './accounting/engine'
 import { iso } from './format'
+import { validSupplierCostTables } from './supplier-costs'
 import { t } from './i18n'
 
 const LAST_KEY = 'gbos:lastBackup'
@@ -40,7 +41,7 @@ export function exportBackup(data: AppData): void {
 
 export type ParseResult = { ok: true; data: AppData; counts: { products: number; sales: number; accounts: number } } | { ok: false; error: string }
 
-const LIST_KEYS = ['products', 'moves', 'contacts', 'entries', 'accounts', 'sales', 'employees', 'treasuryOps', 'requests', 'shipments', 'purchases', 'receipts', 'carriers', 'returns', 'paymentIntents', 'paymentAttempts', 'paymentReservations'] as const
+const LIST_KEYS = ['supplierCostTables', 'products', 'moves', 'contacts', 'entries', 'accounts', 'sales', 'employees', 'treasuryOps', 'requests', 'shipments', 'purchases', 'receipts', 'carriers', 'returns', 'paymentIntents', 'paymentAttempts', 'paymentReservations'] as const
 
 export function parseBackup(text: string): ParseResult {
   let raw: unknown
@@ -63,6 +64,9 @@ export function parseBackup(text: string): ParseResult {
       return { ok: false, error: t(`Campo inválido no backup: ${key}.`, `Invalid field in backup: ${key}.`) }
     }
     ;(next as unknown as Record<string, unknown>)[key] = value
+  }
+  if (!validSupplierCostTables(next.supplierCostTables)) {
+    return { ok: false, error: t('Tabela de custos por fornecedor inválida no backup.', 'Invalid supplier cost table in backup.') }
   }
   if (body.settings && typeof body.settings === 'object') {
     next.settings = { ...base.settings, ...(body.settings as Partial<AppData['settings']>) }

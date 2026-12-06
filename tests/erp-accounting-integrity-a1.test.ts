@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { businessDate, validTimeZone } from '../src/lib/business-date'
-import { parseMinor, merchandiseValue } from '../src/lib/accounting/money'
+import { parseMinor, merchandiseValue, merchandiseBreakdown } from '../src/lib/accounting/money'
 import { gatewayConfigFor } from '../src/lib/gateway-config'
 import { verifyDeposit } from '../src/lib/gateway-deposit-proof'
 import { depositFixture, institution, operator } from './gateway-proof-fixture'
@@ -45,4 +45,13 @@ test('commercial products use atomic amounts, weighted inventory rounds on the t
   expect(merchandiseValue([{ quantity: .5, unitValue: .000001 }], 'USDC')).toBeNull()
   expect(merchandiseValue([{ quantity: .5, unitValue: .000001 }], 'USDC', true)).toBe(.000001)
   expect(merchandiseValue([{ quantity: 4, unitValue: .1 }, { quantity: 6, unitValue: .1 }], 'EUR')).toBe(1)
+})
+
+test('purchase display carries rounding across fractional quantities and enforces USDC precision on the aggregate', () => {
+  const lines = [1.005, 0, 1.005, 0.005].map(unitValue => ({ quantity: 0.5, unitValue }))
+  expect(merchandiseBreakdown(lines, 'BRL')).toEqual({ total: 1.01, subtotals: [50n, 0n, 51n, 0n] })
+  const halfMicro = { quantity: 0.5, unitValue: 0.000001 }
+  expect(merchandiseBreakdown([halfMicro], 'USDC')).toBeNull()
+  expect(merchandiseBreakdown([halfMicro, halfMicro], 'USDC')).toEqual({ total: 0.000001, subtotals: [1n, 0n] })
+  expect(merchandiseBreakdown([{ quantity: 1, unitValue: NaN }], 'BRL')).toBeNull()
 })

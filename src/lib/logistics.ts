@@ -303,6 +303,7 @@ export function createShipment(d: AppData, input: ShipmentInput, now: string, ac
     id,
     orgId: DEFAULT_ORG,
     ...value,
+    promisedDelivery: value.estimatedDelivery,
     packages: withIds(value.packages),
     items: withIds(value.items),
     status: 'draft',
@@ -335,9 +336,11 @@ export function updateShipment(d: AppData, id: string, input: ShipmentInput, now
   })
   if (changed.length === 0) return { ok: true, data: d, value: { changed: [] } }
 
+  const deadline = originalDeadline(cur)
   const next: Shipment = {
     ...cur,
     ...value,
+    promisedDelivery: deadline === undefined ? value.estimatedDelivery : deadline,
     direction: cur.direction,
     packages: changed.includes('packages') ? withIds(value.packages) : cur.packages,
     items: changed.includes('items') ? withIds(value.items) : cur.items,
@@ -530,13 +533,13 @@ export function kpiSet(shipments: readonly Shipment[], key: KpiKey, period: Peri
     case 'freight':
       return shipments.filter((s) => (!period.from || dateOf(s.createdAt) >= period.from) && s.status !== 'cancelled' && s.freightCost > 0)
     case 'onTime':
-      return deliveredInPeriod(shipments, period).filter((s) => !!s.estimatedDelivery)
+      return deliveredInPeriod(shipments, period).filter((s) => !!originalDeadline(s))
   }
 }
 
 export function kpis(shipments: readonly Shipment[], period: Period, today: string): LogisticsKpis {
   const withEta = kpiSet(shipments, 'onTime', period, today)
-  const onTime = withEta.filter((s) => (s.deliveredAt ?? '') <= (s.estimatedDelivery ?? ''))
+  const onTime = withEta.filter((s) => punctuality(s)?.onTime)
   const durations = kpiSet(shipments, 'delivered', period, today).flatMap((s) => {
     const start = dispatchedOn(s)
     return start && s.deliveredAt ? [Math.max(0, dayDiff(start, s.deliveredAt))] : []
@@ -573,6 +576,12 @@ export function freightBreakdown(set: readonly Shipment[]): FreightBreakdown {
   return { byCurrency, byCarrier: [...carriers.values()].sort((a, b) => b.total - a.total) }
 }
 
+export function originalDeadline(s: Shipment): string | null | undefined {
+  if (s.promisedDelivery !== undefined) return s.promisedDelivery
+  if (s.events.some(e => e.kind === 'edit' && e.fields?.includes('estimatedDelivery'))) return null
+  return s.estimatedDelivery
+}
+
 export interface Punctuality {
   onTime: boolean
   /** Dias de atraso na entrega (0 quando no prazo). */
@@ -581,8 +590,9 @@ export interface Punctuality {
 
 /** Pontualidade de uma entrega. Null quando faltam a data prevista ou a data real. */
 export function punctuality(s: Shipment): Punctuality | null {
-  if (s.status !== 'delivered' || !s.deliveredAt || !s.estimatedDelivery) return null
-  const late = dayDiff(s.estimatedDelivery, s.deliveredAt)
+  const deadline = originalDeadline(s)
+  if (s.status !== 'delivered' || !s.deliveredAt || !deadline) return null
+  const late = dayDiff(deadline, s.deliveredAt)
   return { onTime: late <= 0, daysLate: Math.max(0, late) }
 }
 

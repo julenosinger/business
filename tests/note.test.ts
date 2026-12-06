@@ -138,3 +138,50 @@ describe('notas — campos extras e moeda', () => {
     expect(html).not.toContain('USDC')
   })
 })
+
+describe('subtotais do comprovante de compra', () => {
+  function receipt(costs: number[], total: number, currency: Settings['currency'] = 'BRL') {
+    const purchase: PurchaseRef = { id: 'P', date: '2026-12-01', createdAt: '2026-12-01', supplierName: 'F',
+      items: costs.map((cost, i) => ({ name: 'Item ' + i, sku: '', productId: String(i), qty: 1, cost })),
+      total, stockPosted: true }
+    const doc = new DOMParser().parseFromString(purchaseNote(purchase, { ...settings, currency }), 'text/html')
+    return {
+      rows: [...doc.querySelectorAll('thead + tbody tr')].map(row => row.lastElementChild?.textContent?.replace(/\s/g, '')),
+      unit: doc.querySelector('thead + tbody tr td:nth-child(3)')?.textContent?.replace(/\s/g, ''),
+      summary: [...doc.querySelectorAll('.summary .num')].map(el => el.textContent?.replace(/\s/g, '')),
+      warning: doc.querySelector('.divergence')?.textContent,
+    }
+  }
+
+  test('usa o custo confirmado e mantém a divergência de um centavo em um registro antigo', () => {
+    const rows = ['R$0,34', 'R$0,33', 'R$0,00']
+    expect(receipt([0.335, 0.335, 0], 0.67)).toEqual({ rows, unit: 'R$0,335', summary: ['R$0,67', 'R$0,67'], warning: undefined })
+    const old = receipt([0.335, 0.335, 0], 0.68)
+    expect(old.rows).toEqual(rows)
+    expect(old.summary).toEqual(['R$0,67', 'R$0,68'])
+    expect(old.warning).toContain('difere')
+    expect(receipt([0.1, 0.2], 0.1 + 0.2).warning).toBeUndefined()
+    expect(receipt([1], 1.005).warning).toContain('0,01')
+  })
+
+  test('compara USDC por micro-unidade e sinaliza uma soma que não cabe na moeda', () => {
+    const costs = [0.1234565, 0.0000005]
+    const valid = receipt(costs, 0.123457, 'USDC')
+    expect(valid.rows).toEqual(['0,123457USDC', '0,00USDC'])
+    expect(valid.summary).toEqual(['0,123457USDC', '0,123457USDC'])
+    expect(valid.warning).toBeUndefined()
+    const mismatch = receipt(costs, 0.123458, 'USDC')
+    expect(mismatch.warning).toContain('0,000001 USDC')
+    expect(receipt([0.1234565], 0.123457, 'USDC').warning).toContain('não é representável')
+  })
+})
+
+test('comprovante compara totais históricos à precisão da moeda', () => {
+  const sale: Sale = { id: 'legado', date: '2026-08-01', method: 'pix', customerName: 'Ana', total: 1.005, cogs: 0,
+    items: [{ productId: 'p', name: 'Produto', qty: 1, price: 1, cost: 0 }] }
+  const doc = (s: Sale) => new DOMParser().parseFromString(saleNote(s, settings), 'text/html')
+  const note = doc(sale)
+  expect(note.querySelector('.grand .num')?.textContent).toContain('1,01')
+  expect(note.querySelector('.divergence')?.textContent).toContain('0,01')
+  expect(doc({ ...sale, total: 1 + Number.EPSILON }).querySelector('.divergence')).toBeNull()
+})

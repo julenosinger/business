@@ -2,7 +2,7 @@ import { remainingPurchaseAllocation } from './receiving'
 // Análises de logística (fase 1D). Módulo puro: só lê os registros e aplica regras simples e transparentes.
 // Nada aqui é "inteligência artificial" nem previsão garantida, e nada altera estoque, financeiro ou remessas.
 import type { AppData, Shipment } from './types'
-import { ACTIVE_STATUSES, MOVING_STATUSES, dateOf, dispatchedOn, isOverdue, lastTrackingEvent, round2 } from './logistics'
+import { ACTIVE_STATUSES, MOVING_STATUSES, dateOf, dispatchedOn, isOverdue, lastTrackingEvent, originalDeadline, punctuality, round2 } from './logistics'
 import { freightTotal, freightVariance } from './freight'
 import { countryCode } from './international'
 
@@ -46,8 +46,8 @@ export function carrierPerformance(shipments: readonly Shipment[], from: string)
   }
   const rows = [...groups.entries()].map(([carrier, list]): CarrierPerformance => {
     const delivered = list.filter((s) => s.status === 'delivered' && s.deliveredAt)
-    const withEta = delivered.filter((s) => !!s.estimatedDelivery)
-    const onTime = withEta.filter((s) => (s.deliveredAt ?? '') <= (s.estimatedDelivery ?? ''))
+    const withEta = delivered.filter((s) => !!originalDeadline(s))
+    const onTime = withEta.filter((s) => punctuality(s)?.onTime)
     const days = delivered.flatMap((s) => {
       const start = dispatchedOn(s)
       return start && s.deliveredAt ? [Math.max(0, dayDiff(start, s.deliveredAt))] : []

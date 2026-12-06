@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { shipmentIncidents } from '../src/lib/control-tower'
 import type { Store } from '../src/lib/store'
 
 try {
@@ -193,6 +194,136 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     unmount()
   })
 
+  test('avarias em parciais mantêm uma ocorrência ativa e preservam as resoluções após recarga', () => {
+    let { store, unmount, pid, shipment } = setup()
+    const receive = (operationId: string, damagedQty: number) => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      operationId, notes: 'Avaria na conferência', lines: [{ itemId: shipment.items[0]!.id, receivedQty: 3, damagedQty }],
+    }))
+    const queue = () => shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    const track = (patch: { status?: 'working' | 'resolved' | 'open'; assignee?: string }) => {
+      const before = store().data
+      expect(commit(store, s => s.trackIncident(shipment.id, 'damage', patch))).toBe(true)
+      expect({ ...store().data, shipments: before.shipments }).toEqual(before)
+    }
+    const reload = () => {
+      unmount()
+      ;({ store, unmount } = renderStore())
+    }
+    expect(receive('partial-1', 1).ok).toBe(true)
+    const first = store().data.receipts[0]!.id
+    track({ status: 'resolved', assignee: 'owner' })
+    const resolution = queue()[0]!.followUp.resolution!
+    expect(resolution).toEqual({ evidenceIds: [first], assignee: 'owner', at: expect.any(String) })
+    reload()
+    expect(queue()[0]!.followUp.status).toBe('resolved')
+    const beforeRetry = store().data
+    expect(receive('partial-1', 1).ok).toBe(false)
+    expect(store().data).toBe(beforeRetry)
+
+    expect(receive('partial-2', 2).ok).toBe(true)
+    const second = store().data.receipts[0]!.id
+    expect(queue()).toHaveLength(1)
+    expect(queue()[0]).toMatchObject({ reason: 'damage', damage: 2, followUp: { status: 'open', history: [resolution] } })
+    reload()
+    expect(queue().filter(i => i.followUp.status !== 'resolved')).toHaveLength(1)
+    track({ status: 'working', assignee: 'owner' })
+    expect(receive('partial-3', 1).ok).toBe(true)
+    const third = store().data.receipts[0]!.id
+    expect(queue()).toHaveLength(1)
+    expect(queue()[0]).toMatchObject({ damage: 3, followUp: { status: 'working', assignee: 'owner', history: [resolution] } })
+    expect(store().data.products.find(p => p.id === pid)?.stock).toBe(5)
+    expect(store().data.moves.map(m => m.qty).sort()).toEqual([1, 2, 2])
+    track({ status: 'resolved' })
+    reload()
+    expect(queue()[0]!.followUp.resolution?.evidenceIds.sort()).toEqual([second, third].sort())
+    expect(queue()[0]!.followUp.history).toEqual([resolution])
+    const latest = queue()[0]!.followUp.resolution!
+    track({ status: 'open' })
+    expect(queue()[0]).toMatchObject({ damage: 3, followUp: { history: [resolution, latest] } })
+    unmount()
+  })
+
+  test.each(['open', 'working'] as const)('reabertura manual para %s preserva a primeira resolução após recarregar e resolver novamente', (status) => {
+    const { shipment, ...initial } = setup()
+    let { store, unmount } = initial
+    const receive = (operationId: string, damagedQty: number) => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      operationId, lines: [{ itemId: shipment.items[0]!.id, receivedQty: 3, damagedQty }], notes: 'Conferência com avaria',
+    }))
+    const incident = () => {
+      const rows = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+      expect(rows).toHaveLength(1)
+      return rows[0]!
+    }
+    const track = (patch: Parameters<Store['trackIncident']>[2]) => {
+      const before = store().data
+      expect(commit(store, s => s.trackIncident(shipment.id, 'damage', patch))).toBe(true)
+      expect({ ...store().data, shipments: before.shipments }).toEqual(before)
+    }
+    try {
+      expect(receive('first', 2).ok).toBe(true)
+      const first = store().data.receipts[0]!.id
+      const morning = '2026-12-05T10:00:00.000Z'
+      const afternoon = '2026-12-05T14:00:00.000Z'
+      setSystemTime(new Date(morning))
+      track({ assignee: 'owner' })
+      track({ status: 'resolved' })
+      const firstResolution = { at: morning, assignee: 'owner', evidenceIds: [first] }
+      expect(incident().followUp.resolution).toEqual(firstResolution)
+
+      track({ status })
+      track({ status })
+      unmount()
+      ;({ store, unmount } = renderStore())
+      expect(incident().followUp.resolution).toBeUndefined()
+      expect(incident()).toMatchObject({ damage: 2, followUp: { status, assignee: 'owner' } })
+      expect(receive('first', 2).ok).toBe(false)
+      setSystemTime(new Date(afternoon))
+      track({ status: 'resolved' })
+      track({ status: 'resolved' })
+      const secondResolution = { at: afternoon, assignee: 'owner', evidenceIds: [first] }
+      expect(incident().followUp.resolution).toEqual(secondResolution)
+      expect(incident().followUp.history).toEqual([firstResolution])
+      expect(incident().damage).toBe(2)
+
+      expect(receive('second', 1).ok).toBe(true)
+      expect(incident()).toMatchObject({ damage: 1, followUp: { status: 'open', history: [firstResolution, secondResolution] } })
+      track({ status: 'resolved' })
+      expect(incident().followUp.resolution?.evidenceIds).toEqual([store().data.receipts[0]!.id])
+    } finally {
+      setSystemTime()
+      unmount()
+    }
+  })
+
+  test('resolução legada cobre somente as evidências existentes ao restaurar o backup v1', async () => {
+    const { parseBackup } = await import('../src/lib/backup')
+    const { store, unmount, shipment, lines } = setup()
+    const receive = () => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      lines: lines(3).map(line => ({ ...line, damagedQty: 1 })), notes: 'Parcial com avaria',
+    }))
+    expect(receive().ok).toBe(true)
+    const d = store().data
+    const first = d.receipts[0]!.id
+    const backup = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: {
+      ...d, shipments: [{ ...d.shipments[0]!, incidentFollowUp: { damage: { status: 'resolved', assignee: 'owner' } } }],
+    } }))
+    if (!backup.ok) throw new Error(backup.error)
+    commit(store, s => s.importData(backup.data))
+    const saved = store().data.shipments[0]!.incidentFollowUp!.damage!
+    expect(saved.status).toBe('resolved')
+    expect(saved.resolution).toEqual({ evidenceIds: [first], assignee: 'owner' })
+    expect(receive().ok).toBe(true)
+    const [row] = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    expect(row).toMatchObject({ damage: 1, followUp: { status: 'open', history: [saved.resolution] } })
+
+    commit(store, s => s.importData(backup.data))
+    expect(commit(store, s => s.trackIncident(shipment.id, 'damage', { status: 'open' }))).toBe(true)
+    const [reopened] = shipmentIncidents(store().data.shipments, store().data.receipts, '2026-12-05')
+    expect(reopened).toMatchObject({ damage: 1, followUp: { assignee: 'owner', status: 'open' } })
+    expect(reopened!.followUp.history).toEqual([{ evidenceIds: [first], assignee: 'owner' }])
+    unmount()
+  })
+
   test('excedente sem confirmação é rejeitado e não soma estoque', () => {
     const { store, unmount, pid, shipment, lines } = setup()
     const res = commit(store, (s) => s.receiveShipmentGoods(shipment.id, { lines: lines(12), notes: 'Excedente' }))
@@ -228,4 +359,112 @@ describe('PURCHASE-LOGISTICS 1.1 — recebimentos parciais e excedentes', () => 
     expect(store().data.receipts).toHaveLength(1)
     unmount()
   })
+})
+
+describe('custos de compra por fornecedor', () => {
+  const setup = () => {
+    const ctx = renderStore()
+    const supplierId = addSupplier(ctx.store)
+    const productId = commit(ctx.store, s => s.addProduct({
+      sku: 'T1', name: 'Produto', category: 'Geral', unit: 'kg', price: 16,
+      cost: 10, stock: 12, minStock: 0, purchasePrice: 11, wholesalePrice: 12, primarySupplierId: supplierId,
+    }))
+    const table = { environment: 'mainnet' as const, supplierId, productId, unit: 'kg', currency: 'BRL' as const,
+      tiers: [{ minQty: 24, unitCost: 7 }, { minQty: 1, unitCost: 8 }] }
+    commit(ctx.store, s => s.updateSettings({ currency: 'BRL' }))
+    return { ...ctx, table }
+  }
+
+  test('valida faixas e escopo antes de gravar e restaura backups com e sem a tabela', async () => {
+    const { parseBackup } = await import('../src/lib/backup')
+    const { store, table, unmount } = setup()
+    const d = store().data
+    commit(store, s => s.importData({ ...d, contacts: [...d.contacts,
+      { ...d.contacts[0]!, id: 'outro', environment: 'testnet' }, { ...d.contacts[0]!, id: 'cliente', kind: 'customer' }],
+      products: [...d.products, { ...d.products[0]!, id: 'outro-p', environment: 'testnet' }] }))
+    const before = store().data
+    for (const patch of [
+      { tiers: [{ minQty: 0, unitCost: 0 }] }, { tiers: [{ minQty: Infinity, unitCost: 1 }] },
+      { tiers: [{ minQty: 1, unitCost: -1 }] }, { tiers: [{ minQty: 1, unitCost: NaN }] },
+      { tiers: [...table.tiers, { minQty: 1, unitCost: 9 }] }, { environment: 'testnet' as const },
+      { supplierId: 'outro' }, { supplierId: 'cliente' }, { productId: 'outro-p' }, { currency: 'USD' as const }, { unit: 'cx' },
+    ]) expect(commit(store, s => s.saveSupplierCostTable({ ...table, ...patch }))).toBe(false)
+    expect(store().data).toEqual(before)
+
+    expect(commit(store, s => s.saveSupplierCostTable(table))).toBe(true)
+    const after = store().data
+    expect(after).toEqual({ ...before, supplierCostTables: [{ ...table, tiers: [...table.tiers].reverse() }] })
+    const snapshot = (data: unknown) => parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data }))
+    const restored = snapshot(after)
+    expect(restored.ok && restored.data.supplierCostTables).toEqual(after.supplierCostTables)
+    expect(snapshot({ ...after, supplierCostTables: [table, table] }).ok).toBe(false)
+    const { supplierCostTables: _tables, ...oldData } = before
+    const legacy = snapshot(oldData)
+    expect(legacy.ok && legacy.data.supplierCostTables).toEqual([])
+    expect(legacy.ok && legacy.data.products).toEqual(before.products)
+    unmount()
+    const reloaded = renderStore()
+    expect(reloaded.store().data.supplierCostTables).toEqual(after.supplierCostTables)
+    expect(commit(reloaded.store, s => s.saveSupplierCostTable({ ...table, tiers: [] }))).toBe(true)
+    expect(reloaded.store().data.supplierCostTables).toEqual([])
+    reloaded.unmount()
+  })
+
+  test('alterar e remover a tabela mantém o par com os mesmos IDs de outro ambiente', () => {
+    const { store, table, unmount } = setup()
+    const d = store().data
+    const archived = { ...table, environment: 'testnet' as const }
+    commit(store, s => s.importData({ ...d, supplierCostTables: [archived],
+      contacts: [...d.contacts, { ...d.contacts[0]!, environment: 'testnet' }],
+      products: [...d.products, { ...d.products[0]!, environment: 'testnet' }] }))
+    expect(commit(store, s => s.saveSupplierCostTable(table))).toBe(true)
+    expect(store().data.supplierCostTables).toHaveLength(2)
+    commit(store, s => s.removeContact(table.supplierId))
+    expect(store().data.supplierCostTables).toEqual([archived])
+    expect(store().data.contacts.map(c => c.environment)).toEqual(['testnet'])
+    commit(store, s => s.removeProduct(table.productId))
+    expect(store().data.supplierCostTables).toEqual([archived])
+    expect(store().data.products.map(p => p.environment)).toEqual(['testnet'])
+    unmount()
+  })
+
+  for (const awaitReceipt of [false, true]) {
+    test('custo confirmado e obrigação preservados · ' + (awaitReceipt ? 'recebimentos parciais' : 'entrada imediata'), async () => {
+      const { purchaseCostTier } = await import('../src/lib/supplier-costs')
+      const { store, table, unmount } = setup()
+      commit(store, s => s.saveSupplierCostTable(table))
+      const p = store().data.products[0]!
+      const data = store().data
+      const archivedProduct = { ...p, environment: 'testnet' as const, name: 'Produto de outro ambiente', stock: 90, cost: 50 }
+      const archivedSupplier = { ...data.contacts[0]!, environment: 'testnet' as const, name: 'Fornecedor de outro ambiente' }
+      commit(store, s => s.importData({ ...data, products: [archivedProduct, ...data.products], contacts: [archivedSupplier, ...data.contacts] }))
+      const currentProduct = () => store().data.products.find(item => item.id === p.id && item.environment === 'mainnet')
+      const tier = purchaseCostTier(table, p, 'BRL', 24)!
+      expect(tier.unitCost).toBe(7)
+      expect(commit(store, s => s.recordPurchase({ supplierId: table.supplierId, paidNow: false, dueDate: '2027-01-01',
+        awaitReceipt, items: [{ productId: p.id, qty: 24, cost: tier.unitCost }] }))).toBe(true)
+      const original = store().data.purchases[0]!
+      const account = store().data.accounts.find(a => a.sourceId === original.id)!
+      expect(original.supplierName).toBe(data.contacts[0]!.name)
+      expect(original.items[0]).toMatchObject({ name: p.name, cost: 7 })
+      expect(original.total).toBe(168)
+      expect(account).toMatchObject({ kind: 'payable', status: 'open', amount: 168, currency: 'BRL', contactId: table.supplierId })
+      commit(store, s => s.saveSupplierCostTable({ ...table, tiers: [{ minQty: 1, unitCost: 3 }] }))
+      if (awaitReceipt) {
+        expect(currentProduct()).toMatchObject({ stock: 12, cost: 10 })
+        const shipment = store().data.shipments[0]!
+        const receive = () => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+          lines: [{ itemId: shipment.items[0]!.id, receivedQty: 12, damagedQty: 0 }], notes: 'Recebimento em duas etapas',
+        }))
+        expect(receive().ok).toBe(true)
+        expect(currentProduct()).toMatchObject({ stock: 24, cost: 8.5 })
+        expect(receive().ok).toBe(true)
+      }
+      expect(currentProduct()).toMatchObject({ stock: 36, cost: 8, purchasePrice: 11, wholesalePrice: 12 })
+      expect(store().data.products.find(item => item.environment === 'testnet')).toEqual(archivedProduct)
+      expect(store().data.purchases[0]!.items).toEqual(original.items)
+      expect(store().data.accounts.find(a => a.id === account.id)).toEqual(account)
+      unmount()
+    })
+  }
 })

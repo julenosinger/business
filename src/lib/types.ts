@@ -1,6 +1,20 @@
 /** Ambiente operacional/financeiro de origem de um registro. `unassigned` = legado sem classificação. */
 export type Environment = NetworkId | 'unassigned'
 
+export interface SupplierCostTier {
+  minQty: number
+  unitCost: number
+}
+
+export interface SupplierCostTable {
+  environment: NetworkId
+  supplierId: string
+  productId: string
+  unit: string
+  currency: CurrencyCode
+  tiers: SupplierCostTier[]
+}
+
 export interface Product {
   id: string
   sku: string
@@ -769,7 +783,26 @@ export interface GoodsReceipt {
   environment?: Environment
 }
 
+export type IncidentReason = 'exception' | 'delay' | 'damage' | 'documents' | 'stalled' | 'no_tracking' | 'awaiting_receipt'
+export interface IncidentResolution {
+  evidenceIds: string[]
+  assignee?: string
+  at?: string
+}
+
+export interface IncidentFollowUp {
+  /** Evidence in history that still belongs to the manually reopened case. */
+  reopenedEvidenceIds?: string[]
+  resolution?: IncidentResolution
+  history?: IncidentResolution[]
+  assignee?: string
+  status: 'open' | 'working' | 'resolved'
+}
+
 export interface Shipment {
+  /** First recorded ETA. Null means earlier edits make the original date unknowable. */
+  promisedDelivery?: string | null
+  incidentFollowUp?: Partial<Record<IncidentReason, IncidentFollowUp>>
   /** Código único e legível (SHP-0001). */
   id: string
   /** Referência de organização, preparada para multiempresa. */
@@ -815,6 +848,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  supplierCostTables: SupplierCostTable[]
   products: Product[]
   moves: StockMove[]
   contacts: Contact[]

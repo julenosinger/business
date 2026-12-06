@@ -9,6 +9,8 @@ import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { CountBars } from '@/components/logistics/CountBars'
+import { ControlTower } from '@/components/logistics/ControlTower'
+import { shipmentIncidents } from '@/lib/control-tower'
 import { ShipmentDrawer } from '@/components/logistics/ShipmentDrawer'
 import { ShipmentForm } from '@/components/logistics/ShipmentForm'
 import { CarriersPanel } from '@/components/logistics/CarriersPanel'
@@ -17,10 +19,10 @@ import { ReturnRequestModal, ReturnsPanel } from '@/components/logistics/Returns
 import { InsightsPanel } from '@/components/logistics/InsightsPanel'
 import { isReturnFinal } from '@/lib/returns'
 import { ShipmentResults, type ResultFilters } from '@/components/logistics/ShipmentResults'
-import { StatusBadge, dateTimeText, eventDetail, eventTitle, formatAmount, statusColor, statusLabel } from '@/components/logistics/labels'
+import { StatusBadge, dateTimeText, eventDetail, eventSource, eventTitle, formatAmount, statusColor, statusLabel } from '@/components/logistics/labels'
 import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
-import { carriersForEnvironment, returnsForEnvironment, shipmentsForEnvironment } from '@/lib/selectors'
+import { carriersForEnvironment, receiptsForEnvironment, returnsForEnvironment, shipmentsForEnvironment } from '@/lib/selectors'
 import { ALL_STATUSES, MOVING_STATUSES, alerts, eventFeed, isOverdue, kpiSet, kpis, statusCounts, upcoming, type AlertReason, type KpiKey } from '@/lib/logistics'
 import { addDays, fmtDate, num, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -48,7 +50,7 @@ export function Logistics() {
   const [filters, setFilters] = useState<ResultFilters>({ q: '', status: 'all', dir: 'all' })
   const [openId, setOpenId] = useState<string | null>(null)
   const [form, setForm] = useState<Shipment | 'new' | null>(null)
-  const [tab, setTab] = useState<'overview' | 'carriers' | 'freight' | 'returns' | 'insights'>('overview')
+  const [tab, setTab] = useState<'tower' | 'overview' | 'carriers' | 'freight' | 'returns' | 'insights'>('tower')
   const [returnModal, setReturnModal] = useState<{ open: boolean; shipmentId: string | null }>({ open: false, shipmentId: null })
 
   const shipments = shipmentsForEnvironment(data, network)
@@ -62,6 +64,9 @@ export function Logistics() {
   const feed = eventFeed(shipments, 8)
   const next = upcoming(shipments, 5)
   const alertList = alerts(shipments, todayStr)
+  const incidents = shipmentIncidents(shipments, receiptsForEnvironment(data, network), todayStr)
+  const openCount = incidents.filter(i => i.followUp.status !== 'resolved').length
+  const arrivals = upcoming(shipments.filter(s => s.estimatedDelivery && s.estimatedDelivery >= todayStr), 5)
   const drafts = counts.draft
   const openShipment = shipments.find((s) => s.id === openId) ?? null
 
@@ -102,7 +107,8 @@ export function Logistics() {
   const periodText = period === 'all' ? t('em todo o histórico', 'in all history') : t(`nos últimos ${days} dias`, `in the last ${days} days`)
 
   const pick = (key: KpiKey) => {
-    setKpi((cur) => (cur === key ? null : key))
+    setTab('overview')
+    setKpi((cur) => (tab === 'overview' && cur === key ? null : key))
     // No celular a lista fica abaixo dos cartões: leva o usuário até ela sem recarregar a página.
     window.setTimeout(() => {
       const el = document.getElementById('shipment-results')
@@ -126,7 +132,7 @@ export function Logistics() {
     <div className="space-y-4 sm:space-y-5">
       <PageTop
         title={t('Logística Global', 'Global Logistics')}
-        subtitle={t('Remessas, rastreamento e entregas em um só lugar. Os eventos de rastreio são informados manualmente.', 'Shipments, tracking and deliveries in one place. Tracking events are entered manually.')}
+        subtitle={t('Acompanhe remessas e resolva ocorrências.', 'Track shipments and resolve incidents.')}
         actions={
           <>
             <PillTabs
@@ -163,7 +169,8 @@ export function Logistics() {
         value={tab}
         onChange={(v) => setTab(v)}
         items={[
-          { id: 'overview', label: t('Visão geral', 'Overview') },
+          { id: 'tower', label: t('Torre de controle', 'Control tower') },
+          { id: 'overview', label: t('Remessas', 'Shipments') },
           { id: 'carriers', label: `${t('Transportadoras', 'Carriers')} (${carrierCount})` },
           { id: 'freight', label: t('Custos de frete', 'Freight costs') },
           { id: 'returns', label: `${t('Devoluções', 'Returns')} (${returnCount})` },
@@ -171,22 +178,15 @@ export function Logistics() {
         ]}
       />
 
-      {tab === 'overview' ? (
+      {tab === 'tower' || tab === 'overview' ? (
         <>
-      <div role="group" aria-label={t('Indicadores de logística. Clique para filtrar as remessas.', 'Logistics indicators. Click to filter shipments.')} id="logistics-kpis" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3 2xl:grid-cols-6">
+      <div role="group" aria-label={t('Indicadores de logística. Clique para filtrar as remessas.', 'Logistics indicators. Click to filter shipments.')} id="logistics-kpis" className={`grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-3 ${tab === 'tower' ? 'xl:grid-cols-5' : '2xl:grid-cols-6'}`}>
         <KpiTile tone="sky" icon={<PackageCheck size={20} />} label={t('Remessas ativas', 'Active shipments')} onClick={() => pick('active')} selected={kpi === 'active'} value={String(k.active)} sub={count(drafts, t('rascunho', 'draft'), t('rascunhos', 'drafts'))} />
         <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Em trânsito', 'In transit')} onClick={() => pick('moving')} selected={kpi === 'moving'} value={String(k.moving)} sub={t('despachadas ou a caminho', 'dispatched or on the way')} />
+        {tab === 'tower' ? <KpiTile tone="bad" icon={<AlertTriangle size={20} />} label={t('Ocorrências abertas', 'Open incidents')} value={String(openCount)} /> : <>
         <KpiTile tone="ok" icon={<CheckCircle2 size={20} />} label={t('Entregues', 'Delivered')} onClick={() => pick('delivered')} selected={kpi === 'delivered'} value={String(k.delivered)} sub={period === 'all' ? t('em todo o histórico', 'all time') : t(`nos últimos ${days} dias`, `in the last ${days} days`)} />
         <KpiTile tone="bad" icon={<AlertTriangle size={20} />} label={t('Atrasos e exceções', 'Delays and exceptions')} onClick={() => pick('problems')} selected={kpi === 'problems'} value={String(k.problems)} valueTone={k.problems ? 'bad' : undefined} sub={k.problems ? t('precisam de atenção', 'need attention') : t('Nada pendente', 'Nothing pending')} />
-        <KpiTile
-          tone="warn"
-          icon={<Wallet size={20} />}
-          label={t('Custo de frete', 'Freight costs')}
-          onClick={() => pick('freight')}
-          selected={kpi === 'freight'}
-          value={freightCurrency ? formatAmount(k.freightByCurrency[freightCurrency] ?? 0, freightCurrency) : '—'}
-          sub={otherFreight.length ? otherFreight.map(([c, v]) => formatAmount(v, c)).join(' · ') : freightCurrency ? t('remessas criadas no período', 'shipments created in the period') : t('Sem frete registrado', 'No freight recorded')}
-        />
+        </>}
         <KpiTile
           tone="ok"
           icon={<Gauge size={20} />}
@@ -194,7 +194,16 @@ export function Logistics() {
           onClick={() => pick('onTime')}
           selected={kpi === 'onTime'}
           value={k.onTimeRate === null ? '—' : `${num(k.onTimeRate)}%`}
-          sub={k.onTimeRate === null ? t('Sem entregas com data prevista', 'No deliveries with an estimated date') : count(k.onTimeSample, t('entrega avaliada', 'delivery measured'), t('entregas avaliadas', 'deliveries measured'))}
+          sub={k.onTimeRate === null ? t('Sem entregas com previsão inicial', 'No deliveries with an initial ETA') : t(`Pela previsão inicial · ${k.onTimeSample}`, `Against initial ETA · ${k.onTimeSample}`)}
+        />
+        <KpiTile
+          tone="warn"
+          icon={<Wallet size={20} />}
+          label={t('Frete no período', 'Freight in period')}
+          onClick={() => pick('freight')}
+          selected={kpi === 'freight'}
+          value={freightCurrency ? formatAmount(k.freightByCurrency[freightCurrency] ?? 0, freightCurrency) : '—'}
+          sub={otherFreight.length ? otherFreight.map(([c, v]) => formatAmount(v, c)).join(' · ') : freightCurrency ? t('remessas criadas no período', 'shipments created in the period') : t('Sem frete registrado', 'No freight recorded')}
         />
       </div>
 
@@ -211,6 +220,8 @@ export function Logistics() {
             }
           />
         </TCard>
+      ) : tab === 'tower' ? (
+        <ControlTower incidents={incidents} arrivals={arrivals} onOpen={setOpenId} />
       ) : (
         <>
           <ShipmentResults
@@ -261,7 +272,7 @@ export function Logistics() {
                         </p>
                         {eventDetail(f.event) ? <p className="text-xs text-muted">{eventDetail(f.event)}</p> : null}
                         <p className="text-xs text-subtle">
-                          {dateTimeText(f.when)} · {t('Manual', 'Manual')} · {f.event.actor}
+                          {dateTimeText(f.when)} · {eventSource(f.event)} · {f.event.actor}
                         </p>
                       </div>
                     </li>

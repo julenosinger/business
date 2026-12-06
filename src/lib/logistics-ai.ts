@@ -9,7 +9,7 @@
 //     tudo o que não segue o formato e o vocabulário fixos.
 // Hoje existe um único provedor, `rulesProvider`, que usa regras locais. Não há modelo de IA conectado.
 import type { AppData, Shipment } from './types'
-import { ACTIVE_STATUSES, MOVING_STATUSES, dateOf, round2 } from './logistics'
+import { ACTIVE_STATUSES, MOVING_STATUSES, dateOf, originalDeadline, round2 } from './logistics'
 import { freightTotal } from './freight'
 import { countryCode } from './international'
 import { incomingByProduct, lastActivityDate } from './analytics'
@@ -21,6 +21,7 @@ export interface SnapshotShipment {
   carrierId?: string
   lane: string
   createdOn: string
+  promisedDelivery?: string | null
   estimatedDelivery?: string
   deliveredOn?: string
   lastActivityOn: string
@@ -58,6 +59,7 @@ export function buildSnapshot(d: AppData, today: string): LogisticsSnapshot {
       carrierId: s.carrierId,
       lane: `${countryCode(s.origin.country) || '?'}>${countryCode(s.destination.country) || '?'}`,
       createdOn: dateOf(s.createdAt),
+      promisedDelivery: originalDeadline(s),
       estimatedDelivery: s.estimatedDelivery,
       deliveredOn: s.deliveredAt,
       lastActivityOn: lastActivityDate(s),
@@ -144,9 +146,10 @@ export const rulesProvider: LogisticsAiProvider = {
     // Comparação de transportadoras: precisa de pelo menos 3 entregas com data prevista em cada uma.
     const perCarrier = new Map<string, { on: number; n: number }>()
     for (const s of snap.shipments) {
-      if (s.status !== 'delivered' || !s.carrierId || !s.estimatedDelivery || !s.deliveredOn) continue
+      const deadline = s.promisedDelivery === undefined ? s.estimatedDelivery : s.promisedDelivery
+      if (s.status !== 'delivered' || !s.carrierId || !deadline || !s.deliveredOn) continue
       const c = perCarrier.get(s.carrierId) ?? { on: 0, n: 0 }
-      perCarrier.set(s.carrierId, { on: c.on + (s.deliveredOn <= s.estimatedDelivery ? 1 : 0), n: c.n + 1 })
+      perCarrier.set(s.carrierId, { on: c.on + (s.deliveredOn <= deadline ? 1 : 0), n: c.n + 1 })
     }
     const ranked = [...perCarrier.entries()].filter(([, v]) => v.n >= 3).map(([id, v]) => ({ id, rate: Math.round((v.on / v.n) * 100) })).sort((a, b) => b.rate - a.rate)
     const best = ranked[0]
