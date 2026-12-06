@@ -3,7 +3,7 @@ import { AlertTriangle, CalendarClock, FileText, Plus, ShoppingBag, Store, Trash
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { SupplierCostModal } from '@/components/SupplierCostModal'
-import { merchandiseValue } from '@/lib/accounting/money'
+import { merchandiseBreakdown } from '@/lib/accounting/money'
 import { purchaseCostTier } from '@/lib/supplier-costs'
 import { DateField } from '@/components/DateField'
 import { isValidIso } from '@/lib/dates'
@@ -16,7 +16,7 @@ import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, entriesForEnvironment, inPeriod, monthPeriod, productsForEnvironment } from '@/lib/selectors'
-import { addDays, daysUntil, fmtDate, money, parseNum, today } from '@/lib/format'
+import { formatMinorCurrency, addDays, daysUntil, fmtDate, money, parseNum, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { CAT_PURCHASE, type Account } from '@/lib/types'
 import { accountNote, openNote, purchaseNote } from '@/lib/note'
@@ -168,7 +168,11 @@ export function Purchases() {
     return { ...line, product, tier, cost, q, c: parseNum(cost) }
   })
   const validLine = (line: typeof parsed[number]) => !!line.product && Number.isFinite(line.q) && line.q > 0 && Number.isFinite(line.c) && line.c >= 0
-  const total = merchandiseValue(parsed.filter(validLine).map(line => ({ quantity: line.q, unitValue: line.c })), data.settings.currency)
+  // As linhas incompletas não contribuem para o total parcial e mantêm seu lugar no formulário.
+  const amounts = merchandiseBreakdown(parsed.map(line => validLine(line)
+    ? { quantity: line.q, unitValue: line.c }
+    : { quantity: 0, unitValue: 0 }), data.settings.currency)
+  const total = amounts?.total ?? null
   const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
   const submit = () => {
@@ -223,7 +227,7 @@ export function Purchases() {
     const account = data.accounts.find((a) => a.id === h.id)
     const purchase = account?.sourceId ? data.purchases.find((p) => p.id === account.sourceId) : undefined
     if (purchase) {
-      openNote(purchaseNote(purchase, data.settings))
+      openNote(purchaseNote(purchase, { ...data.settings, currency: account?.currency ?? data.settings.currency }))
       return
     }
     if (account) {
@@ -233,7 +237,8 @@ export function Purchases() {
     const entry = data.entries.find((e) => e.id === h.id)
     const linked = entry?.sourceId ? data.purchases.find((p) => p.id === entry.sourceId) : undefined
     if (linked) {
-      openNote(purchaseNote(linked, data.settings))
+      const payable = scopedAccounts.find(a => a.source === 'purchase' && a.sourceId === linked.id)
+      openNote(purchaseNote(linked, { ...data.settings, currency: payable?.currency ?? data.settings.currency }))
       return
     }
     // Legado sem compra vinculada: comprovante simples da conta.
@@ -295,7 +300,7 @@ export function Purchases() {
 
                 <div className="space-y-3">
                   <span className="label block">{t('Itens', 'Items')}</span>
-                  {parsed.map((l) => (
+                  {parsed.map((l, index) => (
                     <div key={l.key} className="rounded-xl border border-line bg-fill/5 p-2.5">
                       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_40px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_76px_100px_40px]">
                         <select
@@ -340,7 +345,7 @@ export function Purchases() {
                         {l.manualCost !== undefined && <Button small variant="ghost" onClick={() => patch(l.key, { manualCost: undefined })}>{t('Usar custo sugerido', 'Use suggested cost')}</Button>}
                         {supplier && <Button small variant="ghost" onClick={() => setCostProductId(l.productId)}>{t('Faixas de custo', 'Purchase cost tiers')}</Button>}
                       </div>}
-                      {l.q > 0 && l.c >= 0 ? <p className="num mt-1.5 text-right text-xs text-subtle">{t('Subtotal', 'Subtotal')}: {money(l.q * l.c)}</p> : null}
+                      {validLine(l) && amounts && <p className="num mt-1.5 text-right text-xs text-subtle">{t('Subtotal', 'Subtotal')}: {formatMinorCurrency(amounts.subtotals[index], data.settings.currency)}</p>}
                     </div>
                   ))}
                   <Button variant="ghost" small onClick={() => setLines((ls) => [...ls, { key: seq++, productId: '', qty: '' }])}>

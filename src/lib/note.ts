@@ -12,7 +12,8 @@
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
-import { formatCurrency, fmtDate, num, round2 } from './format'
+import { merchandiseBreakdown, merchandiseValue } from './accounting/money'
+import { formatCurrency, formatMinorCurrency, fmtDate, num, round2 } from './format'
 import { getLang, locale, t } from './i18n'
 import { BRAND_NAME } from './brand'
 
@@ -98,18 +99,25 @@ const CSS = `
 `
 
 function renderNote(settings: Settings, p: NotePayload): string {
-  const integrity = noteIntegrity(p.total, p.items)
+  const amounts = p.kind === 'purchase'
+    ? merchandiseBreakdown(p.items.map(i => ({ quantity: i.qty, unitValue: i.unitValue })), settings.currency)
+    : undefined
+  // Registros antigos podem trazer mais casas ou resíduos de ponto flutuante no total salvo.
+  const recorded = amounts ? merchandiseValue([{ quantity: 1, unitValue: p.total }], settings.currency, true) ?? p.total : p.total
+  const integrity = amounts
+    ? { itemsTotal: amounts.total, diff: Math.abs(amounts.total - recorded), diverged: amounts.total !== recorded }
+    : noteIntegrity(p.total, p.items)
   const emittedAt = new Date().toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })
   const env = envLabel(p.environment)
 
   const itemRows = p.items.length
     ? p.items
         .map(
-          (i) =>
+          (i, index) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
             `<td class="num">${num(i.qty)}</td>` +
-            `<td class="num">${fmt(settings, i.unitValue)}</td>` +
-            `<td class="num">${fmt(settings, i.total)}</td></tr>`,
+            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind === 'purchase' ? 20 : undefined)}</td>` +
+            `<td class="num">${amounts ? formatMinorCurrency(amounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
     : ''
@@ -125,14 +133,16 @@ function renderNote(settings: Settings, p: NotePayload): string {
 
   const summarySection = p.items.length
     ? `<div class="summary">
-        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${fmt(settings, integrity.itemsTotal)}</span></div>
+        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${amounts === null ? '—' : fmt(settings, integrity.itemsTotal)}</span></div>
         <div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div>
       </div>`
     : `<div class="summary"><div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div></div>`
 
-  const divergence = integrity.diverged
-    ? `<div class="divergence">${t('Atenção: a soma dos itens difere do total da operação em', 'Note: the sum of items differs from the operation total by')} ${fmt(settings, integrity.diff)}. ${t('O valor da operação é o autoritativo.', 'The operation value is authoritative.')}</div>`
-    : ''
+  const divergence = amounts === null
+    ? `<div class="divergence">${t('A soma dos itens não é representável na moeda da compra. Confira o total registrado.', 'The item sum cannot be represented in the purchase currency. Check the recorded total.')}</div>`
+    : integrity.diverged
+      ? `<div class="divergence">${t('Atenção: a soma dos itens difere do total da operação em', 'Note: the sum of items differs from the operation total by')} ${fmt(settings, integrity.diff)}. ${t('O valor da operação é o autoritativo.', 'The operation value is authoritative.')}</div>`
+      : ''
 
   return `<!doctype html>
 <html lang="${getLang() === 'pt' ? 'pt-BR' : 'en'}">

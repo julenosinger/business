@@ -438,6 +438,16 @@ test('Compras recalcula a sugestão por vínculo e preserva o custo digitado at�
   change(supplier, supplierA)
   change(product, p1)
   expect(cost.value).toBe('10')
+  change(qty, '12')
+  clickLabel(container, 'Adicionar item')
+  const second = (label: string) => container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)[1]!
+  change(second('Produto'), p1)
+  change(second('Quantidade'), '12')
+  // Duas linhas de 12 usam a faixa de 12, mesmo que o estoque receba o total consolidado.
+  expect([cost.value, second('Custo unitário').value]).toEqual(['8', '8'])
+  change(qty, '24')
+  expect([cost.value, second('Custo unitário').value]).toEqual(['7', '8'])
+  React.act(() => container.querySelectorAll<HTMLButtonElement>('[aria-label="Remover item"]')[1]!.click())
   change(qty, '23')
   expect(cost.value).toBe('8')
   change(qty, '24')
@@ -467,4 +477,38 @@ test('Compras recalcula a sugestão por vínculo e preserva o custo digitado at�
   expect(purchase).toMatchObject({ supplierId: supplierB, total: 112.5, items: [{ productId: p2, cost: 4.5, qty: 25 }] })
   expect(store().data.accounts.find(a => a.sourceId === purchase.id)?.amount).toBe(112.5)
   unmount()
+})
+
+test('subtotais visíveis de dois produtos a R$ 0,335 fecham com a compra e a conta a pagar', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { store, container, unmount } = renderPage(React.createElement(Purchases))
+  try {
+    const products: string[] = []
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      for (const sku of ['A', 'B']) {
+        products.push(store().addProduct({ sku, name: sku, category: 'G', unit: 'un', cost: 1, price: 2, stock: 0, minStock: 0 }))
+      }
+    })
+    clickLabel(container, 'Adicionar item')
+    for (const [i, id] of products.entries()) {
+      for (const [field, value] of [['Produto', id], ['Quantidade', '1'], ['Custo unitário', '0,335']]) {
+        const input = container.querySelectorAll<HTMLInputElement | HTMLSelectElement>(`[aria-label="${field}"]`)[i]!
+        React.act(() => { input.value = value; Simulate.change(input) })
+      }
+    }
+    const visible = [...container.querySelectorAll('p')].map(p => p.textContent).filter(s => s?.startsWith('Subtotal:'))
+    const formTotal = [...container.querySelectorAll('span')].find(s => s.textContent === 'Total da compra')?.nextElementSibling?.textContent
+    clickLabel(container, 'Registrar compra')
+    const purchase = store().data.purchases[0]!
+    expect(purchase.total).toBe(0.67)
+    expect(purchase.items.map(i => i.cost)).toEqual([0.335, 0.335])
+    expect(store().data.products.map(p => [p.stock, p.cost])).toEqual([[1, 0.335], [1, 0.335]])
+    expect(store().data.accounts.find(a => a.sourceId === purchase.id)?.amount).toBe(0.67)
+    const brl = (n: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n)
+    expect(formTotal).toBe(brl(0.67))
+    expect(visible).toEqual([`Subtotal: ${brl(0.34)}`, `Subtotal: ${brl(0.33)}`])
+  } finally {
+    unmount()
+  }
 })
