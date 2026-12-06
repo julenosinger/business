@@ -36,6 +36,7 @@ const { Sales } = await import('../src/pages/Sales')
 const { Finance } = await import('../src/pages/Finance')
 const { Purchases } = await import('../src/pages/Purchases')
 const { setNetwork } = await import('../src/lib/network')
+const { money } = await import('../src/lib/format')
 const { setLang } = await import('../src/lib/i18n')
 
 let captured: Store | null = null
@@ -405,4 +406,47 @@ describe('Navegação perfil → módulo (integração real)', () => {
     expect([...container.querySelectorAll('select')].some((s) => s.value === aId)).toBe(false)
     unmount()
   })
+})
+
+test('o PDV mantém o cliente do perfil ao trocar os preços de um carrinho misto', () => {
+  const seed = renderPage(React.createElement('div'))
+  let customerId = ''
+  React.act(() => {
+    const result = seed.store().addContact(customerInput())
+    if (!result.ok) throw new Error(result.message)
+    customerId = result.id
+    const item = { category: 'Geral', unit: 'un', cost: 8, price: 14, stock: 25, minStock: 0 }
+    seed.store().addProduct({ ...item, name: 'Caixa', sku: 'CX', wholesalePrice: 12 })
+    seed.store().addProduct({ ...item, name: 'Avulso', sku: 'AV', price: 5 })
+    seed.store().updateSettings({ currency: 'BRL' })
+  })
+  seed.unmount()
+  const { container, store, unmount } = renderPage(React.createElement(Sales), { kind: 'sale', customerId })
+  const cart = container.querySelector<HTMLElement>('#pos-cart')!
+  const retail = [...cart.querySelectorAll('button')].find(b => b.textContent === 'Varejo')!
+  const total = () => cart.querySelector('.display.num')?.textContent
+  expect(retail.getAttribute('aria-pressed')).toBe('true')
+  for (let i = 0; i < 10; i++) clickLabel(container, 'Caixa')
+  expect(total()).toBe(money(140))
+  clickLabel(cart, 'Atacado')
+  expect(total()).toBe(money(120))
+  clickLabel(container, 'Avulso')
+  const [box, single] = cart.querySelectorAll('li')
+  expect(box!.textContent).toContain(money(120))
+  expect(single!.textContent).toContain(money(5))
+  expect(single!.textContent).toContain('Sem preço de atacado · usando varejo')
+  expect(cart.querySelectorAll('li')).toHaveLength(2)
+  clickLabel(cart, 'Varejo')
+  expect(total()).toBe(money(145))
+  expect(cart.textContent).not.toContain('Sem preço de atacado')
+  clickLabel(cart, 'Atacado')
+  React.act(() => box!.querySelector<HTMLButtonElement>('button[aria-label="Diminuir"]')!.click())
+  expect(total()).toBe(money(113))
+  expect(cart.querySelector('select')?.value).toBe(customerId)
+  clickLabel(cart, 'Registrar e confirmar pagamento')
+  expect(store().data.sales[0]).toMatchObject({
+    customerId, total: 113, items: [{ qty: 9, price: 12 }, { qty: 1, price: 5 }],
+  })
+  expect(retail.getAttribute('aria-pressed')).toBe('true')
+  unmount()
 })

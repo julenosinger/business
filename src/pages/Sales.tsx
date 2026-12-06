@@ -14,6 +14,7 @@ import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { addDays, fmtDate, money, num, today } from '@/lib/format'
+import { salePrice, saleTotal, type SalePriceMode } from '@/lib/sale-pricing'
 import { quantityError, type QuantityError } from '@/lib/quantity'
 import { t } from '@/lib/i18n'
 import type { PayMethod, Sale } from '@/lib/types'
@@ -31,7 +32,10 @@ export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
   const { profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
-  const catalogProducts = productsForEnvironment(data, network)
+  const [priceMode, setPriceMode] = useState<SalePriceMode>('retail')
+  const catalogProducts = useMemo(() => productsForEnvironment(data, network).map(p => ({
+    ...p, ...salePrice(p, priceMode),
+  })), [data, network, priceMode])
   const scopedSales = salesForEnvironment(data, network)
   const [limit, setLimit] = useState(20)
   const [q, setQ] = useState('')
@@ -71,9 +75,10 @@ export function Sales() {
 
   const lines = Object.entries(cart).flatMap(([id, qty]) => {
     const p = catalogProducts.find((x) => x.id === id)
-    return p ? [{ p, qty }] : []
+    return p ? [{ p, qty, price: p.unitPrice }] : []
   })
-  const total = lines.reduce((s, l) => s + l.qty * l.p.price, 0)
+  const total = saleTotal(lines, data.settings.currency)
+  const formattedTotal = total === null ? '—' : money(total)
   const overStock = lines.some((l) => l.qty > l.p.stock)
   const itemCount = lines.reduce((s, l) => s + l.qty, 0)
   // Linhas com quantidade digitada inválida (vazio/zero/negativo/científico/acima do estoque) bloqueiam a finalização.
@@ -149,16 +154,17 @@ export function Sales() {
   }
 
   const finish = () => {
-    if (lines.length === 0 || overStock || hasInvalidQty) return
+    if (lines.length === 0 || total === null || overStock || hasInvalidQty) return
     const result = recordSale({
       customerId: customerId || undefined,
       method,
       dueDate: method === 'prazo' ? dueDate : undefined,
       intentId,
-      items: lines.map((l) => ({ productId: l.p.id, qty: l.qty, price: l.p.price })),
+      items: lines.map((l) => ({ productId: l.p.id, qty: l.qty, price: l.price })),
     })
     // Só limpa o carrinho e confirma após sucesso efetivo (sem falso sucesso).
     if (!result.ok) return
+    setPriceMode('retail')
     setCart({})
     setDrafts({})
     setCustomerId('')
@@ -250,7 +256,7 @@ export function Sales() {
                       {inCart > 0 ? <span className="absolute right-2 top-2 rounded-full bg-violet px-2 py-0.5 text-xs font-bold text-accent-ink">{inCart}</span> : null}
                       <span className="pr-6 text-sm font-semibold leading-snug">{p.name}</span>
                       <span>
-                        <span className="num block text-sm text-accent">{money(p.price)}</span>
+                        <span className="num block text-sm text-accent">{money(p.unitPrice)}</span>
                         <span className={`text-xs ${low ? 'text-warn' : 'text-subtle'}`}>{out ? t('Sem estoque', 'Out of stock') : t(`${num(p.stock)} em estoque`, `${num(p.stock)} in stock`)}</span>
                       </span>
                     </button>
@@ -273,13 +279,14 @@ export function Sales() {
             <ul className="mt-3 space-y-2">
               {lines.map((l) => {
                 const err = drafts[l.p.id] !== undefined ? quantityError(drafts[l.p.id], l.p.stock) : null
+                const subtotal = saleTotal([l], data.settings.currency)
                 return (
                   <li key={l.p.id} className="rounded-xl bg-fill/5 p-2">
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
                         <div className="num text-xs text-subtle">
-                          {money(l.p.price)} {t('cada', 'each')} · {money(l.qty * l.p.price)}
+                          {money(l.price)} {t('cada', 'each')} · {money(subtotal ?? l.qty * l.price)}
                         </div>
                       </div>
                       <button aria-label={t('Diminuir', 'Decrease')} onClick={() => dec(l.p.id)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
@@ -302,6 +309,7 @@ export function Sales() {
                         <Trash2 size={14} />
                       </button>
                     </div>
+                    {l.p.retailFallback && <p className="mt-1.5 text-xs text-warn">{t('Sem preço de atacado · usando varejo', 'No wholesale price · using retail')}</p>}
                     {err ? <p className="mt-1.5 text-xs text-bad">{qtyMessage(err)}</p> : null}
                   </li>
                 )
@@ -310,6 +318,13 @@ export function Sales() {
           )}
 
           <div className="mt-4 space-y-3">
+            <div>
+              <span className="label mb-1.5 block">{t('Preço de venda', 'Sale price')}</span>
+              <PillTabs label={t('Preço de venda', 'Sale price')} value={priceMode} onChange={setPriceMode} items={[
+                { id: 'retail', label: t('Varejo', 'Retail') },
+                { id: 'wholesale', label: t('Atacado', 'Wholesale') },
+              ]} />
+            </div>
             <Field label={t('Cliente', 'Customer')}>
               <select className={inputCls} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
                 <option value="">{t('Consumidor final', 'Walk-in customer')}</option>
@@ -333,9 +348,10 @@ export function Sales() {
 
           <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
             <span className="text-sm text-muted">Total</span>
-            <span className="display num text-2xl font-semibold">{money(total)}</span>
+            <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
-          <Button className="mt-3 w-full" disabled={lines.length === 0 || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
+          {total === null && <p className="mt-2 text-xs text-bad">{t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.')}</p>}
+          <Button className="mt-3 w-full" disabled={lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
             <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
@@ -437,7 +453,7 @@ export function Sales() {
             <span className="flex items-center gap-2">
               <ShoppingCart size={16} className="text-violet" /> {itemCount} {itemCount === 1 ? t('item', 'item') : t('itens', 'items')}
             </span>
-            <span className="num">{money(total)}</span>
+            <span className="num">{formattedTotal}</span>
           </button>
         </div>
       ) : null}

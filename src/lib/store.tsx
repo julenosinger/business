@@ -59,6 +59,7 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
+import { saleTotal } from './sale-pricing'
 import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
 import { addContactTransition, addEmployeeTransition, updateContactTransition, updateEmployeeTransition, type SaveCode } from './save-transitions'
@@ -1504,7 +1505,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const saleId = uid()
-          const total = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.price })), d.settings.currency)
+          const total = saleTotal(items, d.settings.currency)
           const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
           if (total === null || cogs === null) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))

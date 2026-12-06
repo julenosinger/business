@@ -11,6 +11,10 @@ try {
 const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
+const { parseBackup } = await import('../src/lib/backup')
+const { salePrice, saleTotal } = await import('../src/lib/sale-pricing')
+const { saleNote } = await import('../src/lib/note')
+const { money } = await import('../src/lib/format')
 const { setNetwork } = await import('../src/lib/network')
 
 let captured: Store | null = null
@@ -164,6 +168,105 @@ describe('proteção de mutações financeiras (FIN-03.2.1)', () => {
     const ok = commit(store, (s) => s.updateAccount(id, { amount: 150, category: 'Impostos' }))
     expect(ok).toBe(true)
     expect(store().data.accounts.find((a) => a.id === id)?.amount).toBe(150)
+    unmount()
+  })
+})
+
+describe('preços do PDV', () => {
+  test('preço de atacado zero é válido, preço ausente ou inválido usa varejo', () => {
+    expect(salePrice({ price: 14, wholesalePrice: 0 }, 'wholesale')).toEqual({ unitPrice: 0, retailFallback: false })
+    for (const wholesalePrice of [undefined, -1, NaN, Infinity]) {
+      expect(salePrice({ price: 14, wholesalePrice }, 'wholesale')).toEqual({ unitPrice: 14, retailFallback: true })
+    }
+    expect(salePrice({ price: 14 }, 'retail')).toEqual({ unitPrice: 14, retailFallback: false })
+  })
+
+  for (const method of ['pix', 'cartao', 'dinheiro', 'prazo', 'usdc'] as const) {
+    test('preço registrado, estoque e cancelamento no atacado · ' + method, () => {
+      const { store, unmount } = renderStore()
+      const id = commit(store, s => s.addProduct(product({ price: 14, wholesalePrice: 12, cost: 8 })))
+      const { unitPrice } = salePrice(store().data.products[0]!, 'wholesale')
+      const items = [6, 4].map(qty => ({ productId: id, qty, price: unitPrice }))
+      const shown = saleTotal(items, store().data.settings.currency)
+      const result = commit(store, s => s.recordSale({ items, method }))
+      if (!result.ok) throw new Error('venda recusada')
+      const sale = store().data.sales[0]!
+      expect(shown).toBe(120)
+      expect(sale.total).toBe(shown)
+      expect(sale.items).toEqual([{ productId: id, name: 'Produto', qty: 10, price: 12, cost: 8 }])
+      expect(store().data.products[0]!.stock).toBe(90)
+      expect(sale.total - sale.cogs).toBe(40)
+
+      const posted = store().data.ledger.events.find(e => e.idempotencyKey === `sale:${sale.id}:recorded`)
+      expect(posted).toMatchObject({ status: 'posted', amountMinor: '120000000', payload: { cogsMinor: '80000000' } })
+
+      expect(commit(store, s => s.updateProduct(id, { price: 24, wholesalePrice: 20 }))).toBe(true)
+      const saved = store().data.sales[0]!
+      expect(saved).toEqual(sale)
+      const note = new DOMParser().parseFromString(saleNote(saved, store().data.settings), 'text/html')
+      const row = note.querySelector('table:not(.meta) tbody tr')!
+      expect(row.querySelectorAll('td')[2]!.textContent).toBe(money(12))
+      expect(row.querySelectorAll('td')[3]!.textContent).toBe(money(120))
+
+      const deferred = method === 'prazo' || method === 'usdc'
+      const account = store().data.accounts.find(a => a.id === result.accountId)
+      if (deferred) expect(account).toMatchObject({ amount: 120, kind: 'receivable', sourceId: sale.id })
+      else expect(store().data.entries.find(e => e.sourceId === sale.id)).toMatchObject({ type: 'in', amount: 120 })
+      commit(store, s => s.cancelSale(sale.id))
+      expect(store().data.products[0]!.stock).toBe(100)
+      expect(store().data.accounts.some(a => a.sourceId === sale.id)).toBe(false)
+      const refunds = store().data.entries.filter(e => e.sourceId === sale.id && e.type === 'out')
+      expect(refunds.map(e => e.amount)).toEqual(deferred ? [] : [120])
+      unmount()
+    })
+  }
+
+  test('backup v1 sem preço de atacado mantém a venda antiga e o varejo usa o custo médio do recebimento', () => {
+    const { store, unmount } = renderStore()
+    const legacy = { id: 'antiga', method: 'pix', date: '2026-01-10', customerName: 'Cliente',
+      items: [{ productId: 'p1', name: 'Produto', qty: 1, price: 11, cost: 4 }], total: 11, cogs: 4 }
+    const backup = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: {
+      products: [{ ...product({ price: 14, cost: 5, stock: 10 }), id: 'p1', environment: 'mainnet' }],
+      sales: [legacy], settings: { currency: 'BRL' },
+    } }))
+    if (!backup.ok) throw new Error(backup.error)
+    commit(store, s => s.importData(backup.data))
+    expect(commit(store, s => s.recordPurchase({ paidNow: false, awaitReceipt: true, dueDate: '2027-01-10',
+      items: [{ productId: 'p1', qty: 10, cost: 9 }] }))).toBe(true)
+    const shipment = store().data.shipments[0]!
+    expect(store().data.products[0]!.stock).toBe(10)
+    expect(commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      lines: [{ itemId: shipment.items[0]!.id, receivedQty: 10, damagedQty: 0 }], notes: '',
+    })).ok).toBe(true)
+    const received = store().data.products[0]!
+    expect(received).toMatchObject({ cost: 7, stock: 20, price: 14 })
+    const { unitPrice } = salePrice(received, 'retail')
+    const items = [{ productId: received.id, qty: 10, price: unitPrice }]
+    expect(commit(store, s => s.recordSale({ items, method: 'pix' })).ok).toBe(true)
+    expect(store().data.sales[0]).toMatchObject({ total: 140, cogs: 70, items: [{ qty: 10, cost: 7, price: 14 }] })
+    expect(store().data.sales[1]).toEqual(legacy)
+    unmount()
+  })
+
+  test('o total é arredondado no agregado da moeda e distingue zero de valor irrepresentável', () => {
+    const lines = [{ qty: 1, price: 0.005 }, { qty: 1, price: 0.005 }]
+    expect(saleTotal(lines, 'BRL')).toBe(0.01)
+    const tiny = [{ qty: 1, price: 0.0000001 }]
+    expect(saleTotal(tiny, 'USDC')).toBeNull()
+    expect(saleTotal([{ qty: 10, price: 0 }], 'USDC')).toBe(0)
+  })
+
+  test('o comprovante conserva a precisão de USDC da venda', () => {
+    const { store, unmount } = renderStore()
+    const id = commit(store, s => s.addProduct(product({ wholesalePrice: 1.000001 })))
+    const { unitPrice } = salePrice(store().data.products[0]!, 'wholesale')
+    const items = [{ productId: id, qty: 3, price: unitPrice }]
+    expect(commit(store, s => s.recordSale({ items, method: 'usdc' })).ok).toBe(true)
+    const sale = store().data.sales[0]!
+    const note = new DOMParser().parseFromString(saleNote(sale, store().data.settings), 'text/html')
+    expect(sale.total).toBe(3.000003)
+    expect(note.querySelector('.summary .sub .num')?.textContent).toBe(money(sale.total))
+    expect(note.querySelector('.summary .grand .num')?.textContent).toBe(money(sale.total))
     unmount()
   })
 })

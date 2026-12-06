@@ -11,6 +11,8 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
+import { saleTotal } from './sale-pricing'
+import { EXPONENT } from './accounting/money'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
 import { formatCurrency, fmtDate, num, round2 } from './format'
 import { getLang, locale, t } from './i18n'
@@ -97,8 +99,12 @@ const CSS = `
   }
 `
 
-function renderNote(settings: Settings, p: NotePayload): string {
-  const integrity = noteIntegrity(p.total, p.items)
+function renderNote(settings: Settings, p: NotePayload, saleItemsTotal?: number | null): string {
+  const integrity = saleItemsTotal == null ? noteIntegrity(p.total, p.items) : {
+    itemsTotal: saleItemsTotal,
+    diff: Math.abs(p.total - saleItemsTotal),
+    diverged: Math.abs(p.total - saleItemsTotal) >= 0.5 * 10 ** -EXPONENT[settings.currency],
+  }
   const emittedAt = new Date().toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })
   const env = envLabel(p.environment)
 
@@ -197,10 +203,10 @@ export function saleNote(sale: Sale, settings: Settings): string {
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: i.qty * i.price })),
+    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: saleTotal([i], settings.currency) ?? i.qty * i.price })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
     environment: sale.environment,
-  })
+  }, saleTotal(sale.items, settings.currency))
 }
 
 /** Nota de uma compra registrada. */
