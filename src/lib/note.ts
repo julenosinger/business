@@ -12,9 +12,9 @@
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
 import { saleBreakdown } from './sale-pricing'
-import { EXPONENT } from './accounting/money'
+import { merchandiseValue } from './accounting/money'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
-import { formatCurrency, formatSubtotal, fmtDate, num, round2 } from './format'
+import { formatCurrency, formatMinorCurrency, fmtDate, num, round2 } from './format'
 import { getLang, locale, t } from './i18n'
 import { BRAND_NAME } from './brand'
 
@@ -101,10 +101,12 @@ const CSS = `
 
 function renderNote(settings: Settings, p: NotePayload, saleAmounts?: ReturnType<typeof saleBreakdown>): string {
   const saleItemsTotal = saleAmounts?.total
+  // Compara o valor apresentado na precisão da moeda, inclusive para totais legados.
+  const recorded = saleItemsTotal == null ? p.total : merchandiseValue([{ quantity: 1, unitValue: p.total }], settings.currency, true) ?? p.total
   const integrity = saleItemsTotal == null ? noteIntegrity(p.total, p.items) : {
     itemsTotal: saleItemsTotal,
-    diff: Math.abs(p.total - saleItemsTotal),
-    diverged: Math.abs(p.total - saleItemsTotal) >= 0.5 * 10 ** -EXPONENT[settings.currency],
+    diff: Math.abs(recorded - saleItemsTotal),
+    diverged: recorded !== saleItemsTotal,
   }
   const emittedAt = new Date().toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })
   const env = envLabel(p.environment)
@@ -115,8 +117,8 @@ function renderNote(settings: Settings, p: NotePayload, saleAmounts?: ReturnType
           (i, index) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
             `<td class="num">${num(i.qty)}</td>` +
-            `<td class="num">${fmt(settings, i.unitValue)}</td>` +
-            `<td class="num">${saleAmounts ? formatSubtotal(saleAmounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
+            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind === 'sale' ? 20 : undefined)}</td>` +
+            `<td class="num">${saleAmounts ? formatMinorCurrency(saleAmounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
     : ''

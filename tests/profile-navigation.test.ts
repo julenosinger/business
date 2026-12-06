@@ -408,7 +408,8 @@ describe('Navegação perfil → módulo (integração real)', () => {
   })
 })
 
-test('o PDV mantém o cliente do perfil ao trocar os preços de um carrinho misto', () => {
+test('o PDV mantém o cliente e o vencimento ao vender um carrinho misto no atacado a prazo', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
   const seed = renderPage(React.createElement('div'))
   let customerId = ''
   React.act(() => {
@@ -443,10 +444,18 @@ test('o PDV mantém o cliente do perfil ao trocar os preços de um carrinho mist
   React.act(() => box!.querySelector<HTMLButtonElement>('button[aria-label="Diminuir"]')!.click())
   expect(total()).toBe(money(113))
   expect(cart.querySelector('select')?.value).toBe(customerId)
-  clickLabel(cart, 'Registrar e confirmar pagamento')
-  expect(store().data.sales[0]).toMatchObject({
-    customerId, total: 113, items: [{ qty: 9, price: 12 }, { qty: 1, price: 5 }],
+  clickLabel(cart.querySelector<HTMLElement>('[role="group"][aria-label="Pagamento"]')!, 'A prazo')
+  const dueDate = cart.querySelector<HTMLInputElement>('input[placeholder="DD/MM/AAAA"]')!
+  React.act(() => { dueDate.value = '17/02/2027'; Simulate.change(dueDate) })
+  clickLabel(cart, 'Registrar venda a prazo')
+  const sale = store().data.sales[0]!
+  expect(sale).toMatchObject({
+    customerId, method: 'prazo', total: 113, items: [{ qty: 9, price: 12 }, { qty: 1, price: 5 }],
   })
+  expect(store().data.accounts.find(a => a.id === sale.accountId)).toMatchObject({
+    kind: 'receivable', status: 'open', sourceId: sale.id, contactId: customerId, currency: 'BRL', amount: 113, dueDate: '2027-02-17',
+  })
+  expect(store().data.entries.some(e => e.sourceId === sale.id)).toBe(false)
   expect(retail.getAttribute('aria-pressed')).toBe('true')
   unmount()
 })
@@ -473,6 +482,8 @@ test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,33
   const receiptLines = [...receipt.querySelectorAll('table:not(.meta) tbody tr td:last-child')].map(td => td.textContent)
   expect(sale.items.map(i => i.price)).toEqual([0.335, 0.335])
   expect(sale.cogs).toBe(0.20)
+  expect(store().data.entries.find(e => e.sourceId === sale.id)).toMatchObject({ type: 'in', amount: 0.67 })
+  expect(receipt.querySelector('table:not(.meta) tbody tr td:nth-child(3)')?.textContent).toContain('0,335')
   expect({ cartTotal, saved: sale.total, receiptTotal: receipt.querySelector('.grand .num')?.textContent })
     .toEqual({ cartTotal: money(0.67), saved: 0.67, receiptTotal: money(0.67) })
   expect({ cartLines, receiptLines }).toEqual({

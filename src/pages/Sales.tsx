@@ -13,7 +13,7 @@ import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
-import { addDays, fmtDate, formatSubtotal, money, num, today } from '@/lib/format'
+import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { quantityError, type QuantityError } from '@/lib/quantity'
 import { t } from '@/lib/i18n'
@@ -257,7 +257,7 @@ export function Sales() {
                       {inCart > 0 ? <span className="absolute right-2 top-2 rounded-full bg-violet px-2 py-0.5 text-xs font-bold text-accent-ink">{inCart}</span> : null}
                       <span className="pr-6 text-sm font-semibold leading-snug">{p.name}</span>
                       <span>
-                        <span className="num block text-sm text-accent">{money(p.unitPrice)}</span>
+                        <span className="num block text-sm text-accent">{formatCurrency(p.unitPrice, data.settings.currency, 20)}</span>
                         <span className={`text-xs ${low ? 'text-warn' : 'text-subtle'}`}>{out ? t('Sem estoque', 'Out of stock') : t(`${num(p.stock)} em estoque`, `${num(p.stock)} in stock`)}</span>
                       </span>
                     </button>
@@ -286,7 +286,7 @@ export function Sales() {
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
                         <div className="num text-xs text-subtle">
-                          {money(l.price)} {t('cada', 'each')} · {breakdown ? formatSubtotal(breakdown.subtotals[index], data.settings.currency) : '—'}
+                          {formatCurrency(l.price, data.settings.currency, 20)} {t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
                       <button aria-label={t('Diminuir', 'Decrease')} onClick={() => dec(l.p.id)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">

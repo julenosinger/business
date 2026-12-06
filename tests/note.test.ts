@@ -138,3 +138,13 @@ describe('notas — campos extras e moeda', () => {
     expect(html).not.toContain('USDC')
   })
 })
+
+test('comprovante compara totais históricos à precisão da moeda', () => {
+  const sale: Sale = { id: 'legado', date: '2026-08-01', method: 'pix', customerName: 'Ana', total: 1.005, cogs: 0,
+    items: [{ productId: 'p', name: 'Produto', qty: 1, price: 1, cost: 0 }] }
+  const doc = (s: Sale) => new DOMParser().parseFromString(saleNote(s, settings), 'text/html')
+  const note = doc(sale)
+  expect(note.querySelector('.grand .num')?.textContent).toContain('1,01')
+  expect(note.querySelector('.divergence')?.textContent).toContain('0,01')
+  expect(doc({ ...sale, total: 1 + Number.EPSILON }).querySelector('.divergence')).toBeNull()
+})

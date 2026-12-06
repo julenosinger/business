@@ -25,25 +25,24 @@ export function currencyCode(): CurrencyCode {
  * Valor em qualquer moeda. USDC não é um código ISO 4217, então é escrito como número + "USDC", com 2 a 6 casas:
  * centavos ficam com 2 casas e um valor com mais precisão (até 6, a precisão do USDC) aparece inteiro, sem arredondar.
  */
-export function formatCurrency(value: number, code: CurrencyCode): string {
+export function formatCurrency(value: number, code: CurrencyCode, maximumFractionDigits?: number): string {
   const v = Number.isFinite(value) ? value : 0
-  if (code === 'USDC') return `${new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(v)} USDC`
+  if (code === 'USDC') return `${new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: maximumFractionDigits ?? 6 }).format(v)} USDC`
   try {
-    return new Intl.NumberFormat(locale(), { style: 'currency', currency: code }).format(v)
+    return new Intl.NumberFormat(locale(), { style: 'currency', currency: code, maximumFractionDigits }).format(v)
   } catch {
     return `${v.toFixed(2)} ${code}`
   }
 }
 
-/** Subtotal não negativo em unidades mínimas, sem perder centavos na conversão para number. */
-export function formatSubtotal(minor: bigint, code: CurrencyCode): string {
+/** Mantém a precisão das parcelas mesmo quando um centavo já não cabe num number. */
+export function formatMinorCurrency(minor: bigint, code: CurrencyCode): string {
   const decimal = formatDecimal(minor, code)
-  if (code === 'USDC') return `${usdcFmt(decimal)} USDC`
+  if (code === 'USDC') return usdcFmt(decimal) + ' USDC'
   const [whole, fraction] = decimal.split('.')
-  const integer = BigInt(whole).toLocaleString(locale())
-  return new Intl.NumberFormat(locale(), { style: 'currency', currency: code }).formatToParts(0)
-    .map(part => part.type === 'integer' ? integer : part.type === 'fraction' ? fraction : part.value)
-    .join('')
+  const formatter = new Intl.NumberFormat(locale(), { style: 'currency', currency: code })
+  return formatter.formatToParts(whole === '-0' ? -0 : BigInt(whole))
+    .map(part => part.type === 'fraction' ? fraction : part.value).join('')
 }
 
 export function money(value: number): string {

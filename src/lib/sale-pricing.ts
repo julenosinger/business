@@ -1,4 +1,4 @@
-import { merchandiseValue } from './accounting/money'
+import { merchandiseBreakdown, merchandiseValue } from './accounting/money'
 import type { CurrencyCode, Product, SaleItem } from './types'
 
 export type SalePriceMode = 'retail' | 'wholesale'
@@ -21,13 +21,6 @@ export function saleTotal(items: readonly PricedItem[], currency: CurrencyCode) 
   return merchandiseValue(items.map(merchandiseLine), currency)
 }
 
-/** A diferença entre acumulados arredondados distribui as frações na ordem registrada dos itens. */
 export function saleBreakdown(items: readonly PricedItem[], currency: CurrencyCode) {
-  const subtotals: bigint[] = []
-  let previous = 0n
-  const total = merchandiseValue(items.map(merchandiseLine), currency, false, cumulative => {
-    subtotals.push(cumulative - previous)
-    previous = cumulative
-  })
-  return total === null ? null : { total, subtotals }
+  return merchandiseBreakdown(items.map(merchandiseLine), currency)
 }
