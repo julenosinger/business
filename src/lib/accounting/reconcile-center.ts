@@ -191,6 +191,8 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       const entry = activeJournal(ledger, ev)
       const amount = fromNumber(s.total, currency)
       const cost = fromNumber(s.cogs, currency)
+      const serviceMinor = ev.payload.serviceMinor
+      const services = serviceMinor === undefined ? 0n : typeof serviceMinor === 'string' && /^\d+$/.test(serviceMinor) ? BigInt(serviceMinor) : null
       const account = data.accounts.find((a) => a.id === s.accountId)
       const onAccount = !!s.accountId || s.method === 'usdc' || s.method === 'prazo'
       const cash = data.entries.find((e) => e.id === entry?.links.cashEntryId && e.sourceId === s.id && e.sourceKind === 'sale' && e.amount === s.total && e.type === 'in')
@@ -198,9 +200,9 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       else if (s.canceledAt && entry) add({ ...base, currency, refs, state: 'review', reason: 'sale_canceled_unreversed' })
       else if (s.canceledAt && original?.journalEntryId && isReversed(ledger, original.journalEntryId)) add({ ...base, currency, refs, state: 'matched', reason: 'corrected' })
       else if (!entry) add({ ...base, currency, refs, state: 'review', reason: 'event_rejected' })
-      else if (amount === null || cost === null || ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
+      else if (amount === null || cost === null || services === null || services > amount || ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
         (onAccount ? !account || account.kind !== 'receivable' || account.amount !== s.total || (account.currency && account.currency !== currency) || entry.links.accountId !== account.id : !cash) ||
-        journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== -amount ||
+        journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== services - amount || journalNet(ledger, entry, 'revenue_services') !== -services ||
         journalNet(ledger, entry, 'cogs') !== cost || journalNet(ledger, entry, 'inventory') !== -cost) {
         add({ ...base, currency, refs, state: 'mismatch', reason: 'economic_mismatch' })
       } else add({ ...base, currency, refs, state: 'matched', reason: ev.payload.correctsEntryId ? 'corrected' : 'ok' })

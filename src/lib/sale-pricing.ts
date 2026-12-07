@@ -1,4 +1,4 @@
-import { merchandiseBreakdown, merchandiseValue } from './accounting/money'
+import { fromNumber, merchandiseBreakdown, merchandiseValue } from './accounting/money'
 import type { CurrencyCode, Product, SaleItem } from './types'
 
 export type SalePriceMode = 'retail' | 'wholesale'
@@ -23,4 +23,12 @@ export function saleTotal(items: readonly PricedItem[], currency: CurrencyCode) 
 
 export function saleBreakdown(items: readonly PricedItem[], currency: CurrencyCode) {
   return merchandiseBreakdown(items.map(merchandiseLine), currency)
+}
+
+/** Usa a mesma distribuição de centavos do comprovante, sem arredondar por tipo de item. */
+export function serviceRevenueMinor(items: readonly SaleItem[], total: number, currency: CurrencyCode): bigint | null {
+  if (!items.some(item => item.serviceId !== undefined)) return 0n
+  const breakdown = saleBreakdown(items, currency)
+  if (!breakdown || breakdown.total !== total || fromNumber(total, currency) === null) return null
+  return items.reduce((sum, item, index) => item.serviceId !== undefined ? sum + breakdown.subtotals[index] : sum, 0n)
 }

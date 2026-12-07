@@ -12,9 +12,10 @@ const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { parseBackup } = await import('../src/lib/backup')
-const { salePrice, saleTotal, saleBreakdown } = await import('../src/lib/sale-pricing')
+const { salePrice, saleTotal, saleBreakdown, serviceRevenueMinor } = await import('../src/lib/sale-pricing')
 const { saleNote } = await import('../src/lib/note')
 const { money } = await import('../src/lib/format')
+const { buildReconciliation } = await import('../src/lib/accounting/reconcile-center')
 const { setNetwork } = await import('../src/lib/network')
 
 let captured: Store | null = null
@@ -300,9 +301,19 @@ test('o comprovante sinaliza uma venda legada com soma irrepresentável em USDC'
 })
 
 describe('vendas de serviços', () => {
+  test('receita de serviços recebe os mesmos centavos do comprovante em uma venda mista', () => {
+    const line = { name: 'Item', qty: 1, price: 0.335, cost: 0 }
+    const service = { ...line, serviceId: 's' }
+    const product = { ...line, productId: 'p' }
+    expect(serviceRevenueMinor([product, service], 0.67, 'BRL')).toBe(33n)
+    expect(serviceRevenueMinor([service, product], 0.67, 'BRL')).toBe(34n)
+    expect(serviceRevenueMinor([product, service], 0.68, 'BRL')).toBeNull()
+  })
+
   test('serviço a prazo gera conta a receber sem estoque e preserva o comprovante após editar o catálogo', () => {
     const { store, unmount } = renderStore()
     try {
+      commit(store, s => s.updateSettings({ currency: 'BRL' }))
       const service = { name: 'Corte', price: 60, durationMinutes: 30, active: true }
       expect(commit(store, s => s.saveService(service))).toBe(true)
       const { id } = store().data.services[0]!
@@ -317,6 +328,13 @@ describe('vendas de serviços', () => {
       expect(store().data.accounts[0]).toMatchObject({ kind: 'receivable', amount: 60, sourceId: sale.id, dueDate: '2027-01-15' })
       expect(store().data.products).toEqual(before.products)
       expect(store().data.moves).toEqual(before.moves)
+      const event = store().data.ledger.events.find(e => e.idempotencyKey === `sale:${sale.id}:recorded`)!
+      expect(event).toMatchObject({ status: 'posted', currency: 'BRL', amountMinor: '6000', payload: { serviceMinor: '6000' } })
+      const journal = store().data.ledger.journal.find(j => j.id === event.journalEntryId)!
+      expect(journal.lines.map(line => [line.accountCode, line.side, line.amountMinor])).toEqual([
+        ['1100', 'debit', '6000'], ['4100', 'credit', '6000'],
+      ])
+      expect(buildReconciliation(store().data).find(item => item.key === `sale:${sale.id}`)).toMatchObject({ state: 'matched' })
       expect(commit(store, s => s.saveService({ ...service, name: 'Novo corte', price: 75, active: false }, id))).toBe(true)
       expect(saleNote(store().data.sales[0]!, store().data.settings)).toContain('>Corte</td>')
       expect(commit(store, s => s.recordSale({ method: 'pix', items: [{ serviceId: id, qty: 1, price: 75 }] }))).toEqual({ ok: false })
@@ -331,6 +349,7 @@ describe('vendas de serviços', () => {
   test('venda mista registra um único valor e restaura apenas o produto no cancelamento', () => {
     const { store, unmount } = renderStore()
     try {
+      commit(store, s => s.updateSettings({ currency: 'BRL' }))
       const productId = commit(store, s => s.addProduct(product({ price: 35, stock: 4 })))
       commit(store, s => s.saveService({ name: 'Corte', price: 60, active: true }))
       const serviceId = store().data.services[0]!.id
@@ -342,7 +361,16 @@ describe('vendas de serviços', () => {
       expect(store().data.sales[0]).toMatchObject({ total: 95, cogs: 10 })
       expect(store().data.entries[0]).toMatchObject({ type: 'in', amount: 95, sourceId: sale.saleId })
       expect(store().data.products[0]?.stock).toBe(3)
+      const ledger = store().data.ledger
+      const event = ledger.events.find(e => e.idempotencyKey === `sale:${sale.saleId}:recorded`)!
+      const journal = ledger.journal.find(j => j.id === event.journalEntryId)!
+      expect(journal.lines.map(line => [line.accountCode, line.side, line.amountMinor])).toEqual([
+        ['1000', 'debit', '9500'], ['4000', 'credit', '3500'], ['4100', 'credit', '6000'],
+        ['5000', 'debit', '1000'], ['1200', 'credit', '1000'],
+      ])
+      expect(buildReconciliation(store().data).find(item => item.key === `sale:${sale.saleId}`)).toMatchObject({ state: 'matched' })
       commit(store, s => s.cancelSale(sale.saleId))
+      expect(store().data.ledger.journal.some(j => j.reversalOf === journal.id)).toBe(true)
       expect(store().data.products[0]?.stock).toBe(4)
       expect(store().data.moves.slice(0, 2).map(({ productId: id, kind }) => [id, kind])).toEqual([[productId, 'in'], [productId, 'out']])
       expect(store().data.entries[0]).toMatchObject({ type: 'out', amount: 95, sourceId: sale.saleId })

@@ -97,11 +97,11 @@ const saleRecorded: Rule = (d, _l, amount) => {
   const paidNow = d.payload.paidNow === true
   const where = settleIn(d)
   const cogs = bigPayload(d, 'cogsMinor')
-  if (where === null || cogs === null) return fail('missing_payload')
-  const lines: LineSpec[] = [
-    { subtype: paidNow ? where : 'receivable', side: 'debit', amount },
-    { subtype: 'revenue_sales', side: 'credit', amount },
-  ]
+  const services = bigPayload(d, 'serviceMinor')
+  if (where === null || cogs === null || services === null || services > amount) return fail('missing_payload')
+  const lines: LineSpec[] = [{ subtype: paidNow ? where : 'receivable', side: 'debit', amount }]
+  if (amount > services) lines.push({ subtype: 'revenue_sales', side: 'credit', amount: amount - services })
+  if (services > 0n) lines.push({ subtype: 'revenue_services', side: 'credit', amount: services })
   if (cogs > 0n) {
     lines.push({ subtype: 'cogs', side: 'debit', amount: cogs }, { subtype: 'inventory', side: 'credit', amount: cogs })
   }

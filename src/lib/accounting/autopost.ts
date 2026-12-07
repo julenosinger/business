@@ -107,7 +107,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       if (!old) {
         // Vínculo determinístico (ID + ambiente): a entrada de caixa da venda carrega sourceKind/sourceId.
         const cashEntryId = !s.accountId ? claim((e) => e.sourceKind === 'sale' && e.sourceId === s.id && e.environment === s.environment && e.type === 'in' && e.amount === s.total) : undefined
-        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
+        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, items: s.items, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
         if (res.ok) post({ ...res.draft, environment: s.environment, payload: { ...res.draft.payload, saleId: s.id, cashEntryId: str(cashEntryId), accountId: str(s.accountId) } })
       } else if (!old.canceledAt && s.canceledAt) {
         const ev = ledger.events.find((e) => e.type === 'sale.recorded' && e.source.recordId === s.id && e.environment === s.environment && activeJournal(ledger, e))

@@ -31,6 +31,7 @@ const SUBTYPE_CLASS: Record<AccountSubtype, AccountClass | 'any'> = {
   equity: 'equity',
   opening: 'equity',
   revenue_sales: 'revenue',
+  revenue_services: 'revenue',
   revenue_other: 'revenue',
   cogs: 'expense',
   expense_operating: 'expense',
