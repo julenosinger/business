@@ -15,6 +15,9 @@ export const PAGE_ROUTES: Record<PageId, string> = {
   accounting: '/accounting',
   finance: '/finance',
   sales: '/sales',
+  services: '/services',
+  agenda: '/services/agenda',
+  'work-orders': '/services/work-orders',
   stock: '/stock',
   purchases: '/purchases',
   logistics: '/logistics',
@@ -39,6 +42,8 @@ export const routeFor = (page: PageId): string => PAGE_ROUTES[page]
 /** Resolve a página a partir do pathname. `null` quando o caminho não é uma rota de página. */
 export function pageFromPath(pathname: string): PageId | null {
   const clean = pathname.replace(/\/+$/, '') || '/'
+  if (clean === '/agenda') return 'agenda'
+  if (clean === '/work-orders') return 'work-orders'
   return ROUTE_TO_PAGE[clean] ?? null
 }
 

@@ -21,6 +21,7 @@ export type AccountSubtype =
   | 'equity'
   | 'opening'
   | 'revenue_sales'
+  | 'revenue_services'
   | 'revenue_other'
   | 'cogs'
   | 'expense_operating'

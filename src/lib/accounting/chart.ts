@@ -33,6 +33,7 @@ export function defaultChart(): LedgerAccount[] {
     a('3900', 'equity', 'opening', 'Saldos iniciais e conciliação', 'Opening balances and reconciliation', '3'),
     a('4', 'revenue', 'group', 'Receitas', 'Revenue'),
     a('4000', 'revenue', 'revenue_sales', 'Receita de vendas', 'Sales revenue', '4'),
+    a('4100', 'revenue', 'revenue_services', 'Receita de serviços', 'Service revenue', '4'),
     a('4900', 'revenue', 'revenue_other', 'Outras receitas', 'Other revenue', '4'),
     a('5', 'expense', 'group', 'Custos e despesas', 'Costs and expenses'),
     a('5000', 'expense', 'cogs', 'Custo das mercadorias vendidas', 'Cost of goods sold', '5'),

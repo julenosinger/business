@@ -14,6 +14,9 @@ import { ReconciliationCoordinator } from '@/components/ReconciliationCoordinato
 import { Dashboard } from '@/pages/Dashboard'
 import { Accounting } from '@/pages/Accounting'
 import { Finance } from '@/pages/Finance'
+import { WorkOrders } from '@/pages/WorkOrders'
+import { Agenda } from '@/pages/Agenda'
+import { Services } from '@/pages/Services'
 import { Sales } from '@/pages/Sales'
 import { Stock } from '@/pages/Stock'
 import { Purchases } from '@/pages/Purchases'
@@ -36,6 +39,12 @@ function Router({ page }: { page: PageId }) {
       return <Finance />
     case 'sales':
       return <Sales />
+    case 'work-orders':
+      return <WorkOrders />
+    case 'agenda':
+      return <Agenda />
+    case 'services':
+      return <Services />
     case 'stock':
       return <Stock />
     case 'purchases':
@@ -108,7 +117,7 @@ function Workspace() {
   }, [])
 
   const pageFor = (i: ProfileIntent): PageId => {
-    if (i.kind === 'sale' || i.kind === 'sales') return 'sales'
+    if (i.kind === 'sale' || i.kind === 'sales' || i.kind === 'appointment' || i.kind === 'work-order') return 'sales'
     if (i.kind === 'purchase' || i.kind === 'purchases') return 'purchases'
     return 'finance'
   }

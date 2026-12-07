@@ -41,7 +41,7 @@ export function exportBackup(data: AppData): void {
 
 export type ParseResult = { ok: true; data: AppData; counts: { products: number; sales: number; accounts: number } } | { ok: false; error: string }
 
-const LIST_KEYS = ['supplierCostTables', 'products', 'moves', 'contacts', 'entries', 'accounts', 'sales', 'employees', 'treasuryOps', 'requests', 'shipments', 'purchases', 'receipts', 'carriers', 'returns', 'paymentIntents', 'paymentAttempts', 'paymentReservations'] as const
+const LIST_KEYS = ['workOrders', 'appointments', 'services', 'supplierCostTables', 'products', 'moves', 'contacts', 'entries', 'accounts', 'sales', 'employees', 'treasuryOps', 'requests', 'shipments', 'purchases', 'receipts', 'carriers', 'returns', 'paymentIntents', 'paymentAttempts', 'paymentReservations'] as const
 
 export function parseBackup(text: string): ParseResult {
   let raw: unknown

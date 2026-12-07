@@ -12,9 +12,10 @@ const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { parseBackup } = await import('../src/lib/backup')
-const { salePrice, saleTotal, saleBreakdown } = await import('../src/lib/sale-pricing')
+const { salePrice, saleTotal, saleBreakdown, serviceRevenueMinor } = await import('../src/lib/sale-pricing')
 const { saleNote } = await import('../src/lib/note')
 const { money } = await import('../src/lib/format')
+const { buildReconciliation } = await import('../src/lib/accounting/reconcile-center')
 const { setNetwork } = await import('../src/lib/network')
 
 let captured: Store | null = null
@@ -297,4 +298,206 @@ test('o comprovante sinaliza uma venda legada com soma irrepresentável em USDC'
   expect(note.querySelector('.summary .grand .num')?.textContent).toBe(money(0.000003))
   expect(note.querySelector('.divergence')).not.toBeNull()
   unmount()
+})
+
+describe('vendas de serviços', () => {
+  test('receita de serviços recebe os mesmos centavos do comprovante em uma venda mista', () => {
+    const line = { name: 'Item', qty: 1, price: 0.335, cost: 0 }
+    const service = { ...line, serviceId: 's' }
+    const product = { ...line, productId: 'p' }
+    expect(serviceRevenueMinor([product, service], 0.67, 'BRL')).toBe(33n)
+    expect(serviceRevenueMinor([service, product], 0.67, 'BRL')).toBe(34n)
+    expect(serviceRevenueMinor([product, service], 0.68, 'BRL')).toBeNull()
+  })
+
+  test('serviço a prazo gera conta a receber sem estoque e preserva o comprovante após editar o catálogo', () => {
+    const { store, unmount } = renderStore()
+    try {
+      commit(store, s => s.updateSettings({ currency: 'BRL' }))
+      const service = { name: 'Corte', price: 60, durationMinutes: 30, active: true }
+      expect(commit(store, s => s.saveService(service))).toBe(true)
+      const { id } = store().data.services[0]!
+      const before = store().data
+      const result = commit(store, s => s.recordSale({
+        method: 'prazo', dueDate: '2027-01-15', intentId: 'service-credit',
+        items: [{ serviceId: id, qty: 1, price: 60 }],
+      }))
+      expect(result.ok).toBe(true)
+      const sale = store().data.sales[0]!
+      expect(sale).toMatchObject({ total: 60, cogs: 0, items: [{ serviceId: id, name: 'Corte', price: 60 }] })
+      expect(store().data.accounts[0]).toMatchObject({ kind: 'receivable', amount: 60, sourceId: sale.id, dueDate: '2027-01-15' })
+      expect(store().data.products).toEqual(before.products)
+      expect(store().data.moves).toEqual(before.moves)
+      const event = store().data.ledger.events.find(e => e.idempotencyKey === `sale:${sale.id}:recorded`)!
+      expect(event).toMatchObject({ status: 'posted', currency: 'BRL', amountMinor: '6000', payload: { serviceMinor: '6000' } })
+      const journal = store().data.ledger.journal.find(j => j.id === event.journalEntryId)!
+      expect(journal.lines.map(line => [line.accountCode, line.side, line.amountMinor])).toEqual([
+        ['1100', 'debit', '6000'], ['4100', 'credit', '6000'],
+      ])
+      expect(buildReconciliation(store().data).find(item => item.key === `sale:${sale.id}`)).toMatchObject({ state: 'matched' })
+      expect(commit(store, s => s.saveService({ ...service, name: 'Novo corte', price: 75, active: false }, id))).toBe(true)
+      expect(saleNote(store().data.sales[0]!, store().data.settings)).toContain('>Corte</td>')
+      expect(commit(store, s => s.recordSale({ method: 'pix', items: [{ serviceId: id, qty: 1, price: 75 }] }))).toEqual({ ok: false })
+      commit(store, s => s.cancelSale(sale.id))
+      expect(store().data.accounts).toEqual(before.accounts)
+      expect(store().data.moves).toEqual(before.moves)
+    } finally {
+      unmount()
+    }
+  })
+
+  test('venda mista registra um único valor e restaura apenas o produto no cancelamento', () => {
+    const { store, unmount } = renderStore()
+    try {
+      commit(store, s => s.updateSettings({ currency: 'BRL' }))
+      const productId = commit(store, s => s.addProduct(product({ price: 35, stock: 4 })))
+      commit(store, s => s.saveService({ name: 'Corte', price: 60, active: true }))
+      const serviceId = store().data.services[0]!.id
+      const sale = commit(store, s => s.recordSale({
+        method: 'pix', intentId: 'mixed',
+        items: [{ serviceId, qty: 1, price: 60 }, { productId, qty: 1, price: 35 }],
+      }))
+      if (!sale.ok) throw new Error('Venda mista não registrada')
+      expect(store().data.sales[0]).toMatchObject({ total: 95, cogs: 10 })
+      expect(store().data.entries[0]).toMatchObject({ type: 'in', amount: 95, sourceId: sale.saleId })
+      expect(store().data.products[0]?.stock).toBe(3)
+      const ledger = store().data.ledger
+      const event = ledger.events.find(e => e.idempotencyKey === `sale:${sale.saleId}:recorded`)!
+      const journal = ledger.journal.find(j => j.id === event.journalEntryId)!
+      expect(journal.lines.map(line => [line.accountCode, line.side, line.amountMinor])).toEqual([
+        ['1000', 'debit', '9500'], ['4000', 'credit', '3500'], ['4100', 'credit', '6000'],
+        ['5000', 'debit', '1000'], ['1200', 'credit', '1000'],
+      ])
+      expect(buildReconciliation(store().data).find(item => item.key === `sale:${sale.saleId}`)).toMatchObject({ state: 'matched' })
+      commit(store, s => s.cancelSale(sale.saleId))
+      expect(store().data.ledger.journal.some(j => j.reversalOf === journal.id)).toBe(true)
+      expect(store().data.products[0]?.stock).toBe(4)
+      expect(store().data.moves.slice(0, 2).map(({ productId: id, kind }) => [id, kind])).toEqual([[productId, 'in'], [productId, 'out']])
+      expect(store().data.entries[0]).toMatchObject({ type: 'out', amount: 95, sourceId: sale.saleId })
+    } finally {
+      unmount()
+    }
+  })
+
+  test('catálogo persiste e backups antigos recebem uma lista vazia de serviços', () => {
+    const initial = renderStore()
+    commit(initial.store, s => s.saveService({ name: 'Reparo', price: 100, active: true }))
+    initial.unmount()
+    const reopened = renderStore()
+    try {
+      const { services, ...legacy } = reopened.store().data
+      expect(services).toMatchObject([{ name: 'Reparo', price: 100, environment: 'mainnet' }])
+      const parse = (data: unknown) => parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data }))
+      expect(parse(legacy)).toMatchObject({ ok: true, data: { services: [] } })
+      expect(parse({ ...legacy, services })).toMatchObject({ ok: true, data: { services } })
+    } finally {
+      reopened.unmount()
+    }
+  })
+})
+
+test('agenda bloqueia sobreposição e só registra receita uma vez ao vender o atendimento', () => {
+  const initial = renderStore()
+  let unmount = initial.unmount
+  try {
+    const { store } = initial
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const customer = commit(store, s => s.addContact({
+      kind: 'customer', name: 'Ana', doc: '', email: '', phone: '', wallet: '',
+    }))
+    if (!customer.ok) throw new Error(customer.message)
+    commit(store, s => s.saveService({ name: 'Corte', price: 60, durationMinutes: 30, active: true }))
+    const serviceId = store().data.services[0]!.id
+    const booking = { customerId: customer.id, serviceId, startsAt: '2027-02-17T10:00', durationMinutes: 30 }
+    const before = store().data
+    expect(commit(store, s => s.saveAppointment(booking))).toBe('ok')
+    const first = store().data.appointments[0]!.id
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:29' }))).toBe('conflict')
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-30T10:30' }))).toBe('invalid')
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:30' }))).toBe('ok')
+    const second = store().data.appointments[1]!.id
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:15' }, second))).toBe('conflict')
+    expect(commit(store, s => s.closeAppointment(second, 'canceled'))).toBe(true)
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:15' }, first))).toBe('ok')
+    const sale = { appointmentId: first, customerId: customer.id, method: 'pix' as const, items: [{ serviceId, qty: 1, price: 60 }] }
+    expect(commit(store, s => s.recordSale(sale))).toEqual({ ok: false })
+    expect(commit(store, s => s.closeAppointment(first, 'completed'))).toBe(true)
+    expect(store().data.entries).toEqual(before.entries)
+    expect(store().data.accounts).toEqual(before.accounts)
+    expect(store().data.ledger.journal).toEqual(before.ledger.journal)
+    expect(commit(store, s => s.recordSale({ ...sale, customerId: undefined }))).toEqual({ ok: false })
+    expect(commit(store, s => s.recordSale({ ...sale, items: [] }))).toEqual({ ok: false })
+    const data = store().data
+    commit(store, s => s.importData({ ...data, appointments: [
+      ...data.appointments, { ...data.appointments[0]!, id: 'archived', environment: 'testnet' },
+    ] }))
+    expect(commit(store, s => s.recordSale({ ...sale, appointmentId: 'archived' }))).toEqual({ ok: false })
+    const result = commit(store, s => s.recordSale(sale))
+    if (!result.ok) throw new Error('Venda de atendimento não registrada')
+    unmount()
+    const reloaded = renderStore()
+    unmount = reloaded.unmount
+    expect(reloaded.store().data.appointments[0]).toMatchObject({ status: 'completed', saleId: result.saleId })
+    expect(commit(reloaded.store, s => s.recordSale({ ...sale, intentId: 'new-attempt' }))).toEqual({ ok: false })
+    expect(reloaded.store().data.sales).toHaveLength(1)
+    expect(reloaded.store().data.sales[0]).toMatchObject({ appointmentId: first, total: 60 })
+    expect(reloaded.store().data.moves).toEqual(before.moves)
+    expect(reloaded.store().data.ledger.events.filter(e => e.type === 'sale.recorded')).toHaveLength(1)
+  } finally {
+    unmount()
+  }
+})
+
+test('ordem de serviço cobra uma vez pelo orçamento aprovado, mesmo após alterar o catálogo', () => {
+  const initial = renderStore()
+  let unmount = initial.unmount
+  try {
+    const { store } = initial
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const customer = commit(store, s => s.addContact({
+      kind: 'customer', name: 'Ana', doc: '', email: '', phone: '', wallet: '',
+    }))
+    if (!customer.ok) throw new Error(customer.message)
+    const productId = commit(store, s => s.addProduct(product({ name: 'Peça', price: 55, stock: 4 })))
+    const service = { name: 'Reparo', price: 140, active: true }
+    commit(store, s => s.saveService(service))
+    const serviceId = store().data.services[0]!.id
+    const input = { customerId: customer.id, description: 'Reparo com troca de peça', items: [
+      { serviceId, name: 'Reparo', qty: 1, price: 120 }, { productId, name: 'Peça', qty: 1, price: 45 },
+    ] }
+    const before = store().data
+    expect(commit(store, s => s.saveWorkOrder(input))).toBe(true)
+    const order = store().data.workOrders[0]!
+    expect(order).toMatchObject({ total: 165, currency: 'BRL', status: 'draft' })
+    const pay = { workOrderId: order.id, customerId: customer.id, method: 'prazo' as const,
+      items: [{ serviceId, qty: 1, price: 1 }] }
+    expect(commit(store, s => s.recordSale(pay))).toEqual({ ok: false })
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'completed'))).toBe(false)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'approved'))).toBe(true)
+    expect(commit(store, s => s.saveWorkOrder(input, order.id))).toBe(false)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'in_progress'))).toBe(true)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'completed'))).toBe(true)
+    expect(store().data.entries).toEqual(before.entries)
+    expect(store().data.moves).toEqual(before.moves)
+    expect(store().data.ledger.journal).toEqual(before.ledger.journal)
+    expect(commit(store, s => s.saveService({ ...service, name: 'Outro nome', price: 180, active: false }, serviceId))).toBe(true)
+    commit(store, s => s.updateSettings({ currency: 'USDC' }))
+    expect(commit(store, s => s.recordSale(pay))).toEqual({ ok: false })
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const sale = commit(store, s => s.recordSale(pay))
+    if (!sale.ok) throw new Error('Ordem não cobrada')
+    expect(store().data.sales[0]).toMatchObject({ workOrderId: order.id, total: 165, items: input.items })
+    expect(store().data.accounts[0]).toMatchObject({ amount: 165, sourceId: sale.saleId })
+    expect(store().data.products[0]?.stock).toBe(3)
+    const event = store().data.ledger.events.find(row => row.source.recordId === sale.saleId && row.type === 'sale.recorded')
+    expect(event).toMatchObject({ status: 'posted', currency: 'BRL', payload: { serviceMinor: '12000' } })
+    unmount()
+    const reopened = renderStore()
+    unmount = reopened.unmount
+    expect(reopened.store().data.workOrders[0]).toMatchObject({ saleId: sale.saleId })
+    expect(commit(reopened.store, s => s.recordSale(pay))).toEqual({ ok: false })
+    expect(reopened.store().data.sales).toHaveLength(1)
+  } finally {
+    unmount()
+  }
 })

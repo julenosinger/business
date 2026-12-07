@@ -33,6 +33,8 @@ const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { NavContext } = await import('../src/lib/nav')
 const { Sales } = await import('../src/pages/Sales')
+const { Agenda } = await import('../src/pages/Agenda')
+const { Services } = await import('../src/pages/Services')
 const { Finance } = await import('../src/pages/Finance')
 const { Purchases } = await import('../src/pages/Purchases')
 const { setNetwork } = await import('../src/lib/network')
@@ -602,4 +604,67 @@ test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,33
   expect(inconsistent.querySelector('.grand .num')?.textContent).toBe(money(0.68))
   expect(inconsistent.querySelector('.divergence')?.textContent).toContain(money(0.01))
   unmount()
+})
+
+test('o catálogo cadastra um serviço e o PDV usa o mesmo registro na venda mista', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const catalog = renderPage(React.createElement(Services))
+  try {
+    React.act(() => {
+      catalog.store().updateSettings({ currency: 'BRL' })
+      catalog.store().addProduct({ sku: 'SHA', name: 'Shampoo', category: 'Geral', unit: 'un', cost: 10, price: 40, wholesalePrice: 35, stock: 2, minStock: 0 })
+    })
+    clickLabel(catalog.container, 'Novo serviço')
+    const form = catalog.container.querySelector<HTMLFormElement>('[role="dialog"] form')!
+    for (const [name, value] of Object.entries({ name: 'Corte', category: 'Cabeleireiro', description: 'Corte e finalização', price: '60', duration: '30' })) {
+      form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!.value = value
+    }
+    React.act(() => Simulate.submit(form))
+    expect(catalog.store().data.services[0]).toMatchObject({ name: 'Corte', category: 'Cabeleireiro', description: 'Corte e finalização', durationMinutes: 30 })
+    expect(catalog.container.textContent).toContain('Corte e finalização')
+  } finally {
+    catalog.unmount()
+  }
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    clickLabel(container, 'Shampoo')
+    clickLabel(container, 'Serviços')
+    expect(container.textContent).not.toContain('Novo serviço')
+    clickLabel(container, 'Adicionar ao carrinho')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    clickLabel(cart, 'Atacado')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(95))
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]).toMatchObject({ total: 95, items: [{ price: 35 }, { price: 60 }] })
+    expect(store().data.products[0]?.stock).toBe(1)
+  } finally {
+    unmount()
+  }
+})
+
+
+test('a Agenda localiza o filtro e o formulário de data no idioma do app', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  setLang('en')
+  const { container, unmount } = renderPage(React.createElement(Agenda))
+  try {
+    const filter = container.querySelector<HTMLInputElement>('input[aria-label="Filter by date"]')
+    expect(filter?.placeholder).toBe('MM/DD/YYYY')
+    React.act(() => {
+      filter!.value = '02/17/2027'
+      Simulate.change(filter!)
+    })
+    expect(filter?.value).toBe('02/17/2027')
+    clickLabel(container, 'New appointment')
+    const date = container.querySelector<HTMLInputElement>('input[aria-label="Date"]')
+    expect(date?.placeholder).toBe('MM/DD/YYYY')
+    expect(date?.value).toMatch(/^\d{2}\/\d{2}\/\d{4}$/)
+    React.act(() => setLang('pt'))
+    expect(filter?.placeholder).toBe('DD/MM/AAAA')
+    expect(filter?.value).toBe('17/02/2027')
+    expect(date?.placeholder).toBe('DD/MM/AAAA')
+  } finally {
+    unmount()
+    setLang('pt')
+  }
 })

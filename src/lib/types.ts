@@ -225,8 +225,60 @@ export interface Account {
 
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
-export interface SaleItem {
-  productId: string
+export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
+export type WorkOrderLine = SaleItemReference & { name: string; qty: number; price: number }
+
+export interface WorkOrderInput {
+  customerId: string
+  description: string
+  items: WorkOrderLine[]
+}
+
+export interface WorkOrder extends WorkOrderInput {
+  id: string
+  customerName: string
+  environment: NetworkId
+  currency: CurrencyCode
+  status: WorkOrderStatus
+  total: number
+  date: string
+  saleId?: string
+}
+
+export interface AppointmentInput {
+  customerId: string
+  serviceId: string
+  employeeId?: string
+  startsAt: string
+  durationMinutes: number
+}
+
+export interface Appointment extends AppointmentInput {
+  id: string
+  environment: NetworkId
+  customerName: string
+  serviceName: string
+  employeeName?: string
+  status: 'scheduled' | 'completed' | 'canceled'
+  saleId?: string
+}
+
+export interface CatalogService {
+  category?: string
+  description?: string
+  id: string
+  environment: NetworkId
+  name: string
+  price: number
+  durationMinutes?: number
+  active: boolean
+}
+
+export type SaleItemReference =
+  | { productId: string; serviceId?: never }
+  | { serviceId: string; productId?: never }
+
+export type SaleItem = SaleItemReference & {
   name: string
   qty: number
   price: number
@@ -234,6 +286,8 @@ export interface SaleItem {
 }
 
 export interface Sale {
+  workOrderId?: string
+  appointmentId?: string
   id: string
   date: string
   customerId?: string
@@ -848,6 +902,9 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  services: CatalogService[]
+  appointments: Appointment[]
+  workOrders: WorkOrder[]
   supplierCostTables: SupplierCostTable[]
   products: Product[]
   moves: StockMove[]

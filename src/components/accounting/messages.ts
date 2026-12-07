@@ -130,6 +130,7 @@ export const SUBTYPE_LABELS: Record<string, () => string> = {
   equity: () => t('Patrimônio líquido', 'Owner equity'),
   opening: () => t('Saldos iniciais/conciliação', 'Opening/reconciliation'),
   revenue_sales: () => t('Receita de vendas', 'Sales revenue'),
+  revenue_services: () => t('Receita de serviços', 'Service revenue'),
   revenue_other: () => t('Outras receitas', 'Other revenue'),
   cogs: () => t('Custo das mercadorias', 'Cost of goods sold'),
   expense_operating: () => t('Despesa operacional', 'Operating expense'),

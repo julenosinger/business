@@ -6,7 +6,9 @@
  * - Cada adaptador respeita uma flag; nesta fase apenas o do Livro-Caixa vem ligado.
  * - Eles NÃO escrevem em lugar nenhum e NÃO movimentam caixa: o Livro-Caixa continua sendo a fonte do caixa.
  */
-import type { CurrencyCode, Environment } from '../types'
+import { serviceRevenueMinor } from '../sale-pricing'
+import { accountBySubtype } from './chart'
+import type { CurrencyCode, Environment, SaleItem } from '../types'
 import { fromNumber, formatDecimal, isCurrency } from './money'
 import { isUnsupportedCategory } from '../financial-categories'
 import type { EventDraft, LedgerFlags, LedgerState, PayloadValue } from './types'
@@ -84,6 +86,7 @@ export interface SaleInput {
   method: 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
   canceled?: boolean
   immediateReceipt?: boolean
+  items?: readonly SaleItem[]
 }
 
 /** Venda: receita (e CMV). A baixa de contas a receber é outro evento, para nunca reconhecer a receita duas vezes. */
@@ -93,6 +96,9 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
   if (!DATE_RE.test(sale.date)) return { ok: false, reason: 'invalid_date' }
   const amountMinor = minorOf(sale.total, currency)
   if (amountMinor === null) return { ok: false, reason: 'invalid_amount' }
+  const services = serviceRevenueMinor(sale.items ?? [], sale.total, currency)
+  if (services === null) return { ok: false, reason: 'invalid_amount' }
+  const serviceMinor = services > 0n && accountBySubtype(ledger, 'revenue_services') ? services.toString() : undefined
   const cogsMinor = sale.cogs > 0 ? (minorOf(sale.cogs, currency) ?? '0') : '0'
   const paidNow = sale.immediateReceipt === true && sale.method !== 'prazo' && sale.method !== 'usdc'
   return {
@@ -104,7 +110,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
       accountingDate: sale.date,
       currency,
       amountMinor,
-      payload: { paidNow, settleIn: 'cash', cogsMinor, ...(opts?.imported ? { imported: true } : {}) },
+      payload: { paidNow, settleIn: 'cash', cogsMinor, ...(serviceMinor ? { serviceMinor } : {}), ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }

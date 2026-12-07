@@ -1,3 +1,5 @@
+import { serviceRevenueMinor } from '@/lib/sale-pricing'
+import { toDisplayNumber } from '@/lib/accounting/money'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis,treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
@@ -143,7 +145,11 @@ export function Accounting() {
   const period = periodFor(range)
   const k = treasuryReportKpis(data, network, period)
   const cats = treasuryReportExpenses(data, network, period).filter((c) => c.category !== CAT_PURCHASE && c.category !== CAT_SALES)
-  const salesRev = salesForEnvironment(data, network).filter((s) => !s.canceledAt && inPeriod(s.date, period)).reduce((s, x) => s + x.total, 0)
+  const periodSales = salesForEnvironment(data, network).filter(sale => !sale.canceledAt && inPeriod(sale.date, period))
+  const salesRev = periodSales.reduce((sum, sale) => sum + sale.total, 0)
+  const currency = data.settings.currency
+  const servicesRev = toDisplayNumber(periodSales.reduce((sum, sale) =>
+    sum + (serviceRevenueMinor(sale.items, sale.total, currency) ?? 0n), 0n), currency)
   const entries = entriesForEnvironment(data, network).filter((e) => inPeriod(e.date, period) && (filter === 'all' || e.type === filter))
   const shown = entries.slice(0, limit)
   const margin = k.revenue > 0 ? (k.profit / k.revenue) * 100 : null
@@ -297,7 +303,8 @@ export function Accounting() {
           <TCard className="h-full p-4 sm:p-5">
             <PanelTitle icon={<Scale size={18} />} title={t('DRE', 'Income statement')} subtitle={period.label} />
             <div className="mt-3">
-              <DreRow label={t('Receita de vendas', 'Sales revenue')} value={salesRev} />
+              <DreRow label={t('Receita de produtos', 'Product revenue')} value={salesRev - servicesRev} />
+              <DreRow label={t('Receita de serviços', 'Service revenue')} value={servicesRev} />
               <DreRow label={t('Outras receitas', 'Other income')} value={k.revenue - salesRev} />
               <DreRow label={t('Receita bruta', 'Gross revenue')} value={k.revenue} strong />
               <DreRow label={t('(-) Custo das mercadorias vendidas', '(-) Cost of goods sold')} value={-k.cogs} />
