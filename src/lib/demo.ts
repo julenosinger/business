@@ -171,6 +171,7 @@ export function buildDemoData(currency: CurrencyCode = 'USDC', prefix = ''): App
   const base: AppData = {
     services: [],
     appointments: [],
+    workOrders: [],
     supplierCostTables: [],
     products,
     moves: [],

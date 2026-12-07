@@ -447,3 +447,57 @@ test('agenda bloqueia sobreposição e só registra receita uma vez ao vender o 
     unmount()
   }
 })
+
+test('ordem de serviço cobra uma vez pelo orçamento aprovado, mesmo após alterar o catálogo', () => {
+  const initial = renderStore()
+  let unmount = initial.unmount
+  try {
+    const { store } = initial
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const customer = commit(store, s => s.addContact({
+      kind: 'customer', name: 'Ana', doc: '', email: '', phone: '', wallet: '',
+    }))
+    if (!customer.ok) throw new Error(customer.message)
+    const productId = commit(store, s => s.addProduct(product({ name: 'Peça', price: 55, stock: 4 })))
+    const service = { name: 'Reparo', price: 140, active: true }
+    commit(store, s => s.saveService(service))
+    const serviceId = store().data.services[0]!.id
+    const input = { customerId: customer.id, description: 'Reparo com troca de peça', items: [
+      { serviceId, name: 'Reparo', qty: 1, price: 120 }, { productId, name: 'Peça', qty: 1, price: 45 },
+    ] }
+    const before = store().data
+    expect(commit(store, s => s.saveWorkOrder(input))).toBe(true)
+    const order = store().data.workOrders[0]!
+    expect(order).toMatchObject({ total: 165, currency: 'BRL', status: 'draft' })
+    const pay = { workOrderId: order.id, customerId: customer.id, method: 'prazo' as const,
+      items: [{ serviceId, qty: 1, price: 1 }] }
+    expect(commit(store, s => s.recordSale(pay))).toEqual({ ok: false })
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'completed'))).toBe(false)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'approved'))).toBe(true)
+    expect(commit(store, s => s.saveWorkOrder(input, order.id))).toBe(false)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'in_progress'))).toBe(true)
+    expect(commit(store, s => s.moveWorkOrder(order.id, 'completed'))).toBe(true)
+    expect(store().data.entries).toEqual(before.entries)
+    expect(store().data.moves).toEqual(before.moves)
+    expect(store().data.ledger.journal).toEqual(before.ledger.journal)
+    expect(commit(store, s => s.saveService({ ...service, name: 'Outro nome', price: 180, active: false }, serviceId))).toBe(true)
+    commit(store, s => s.updateSettings({ currency: 'USDC' }))
+    expect(commit(store, s => s.recordSale(pay))).toEqual({ ok: false })
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const sale = commit(store, s => s.recordSale(pay))
+    if (!sale.ok) throw new Error('Ordem não cobrada')
+    expect(store().data.sales[0]).toMatchObject({ workOrderId: order.id, total: 165, items: input.items })
+    expect(store().data.accounts[0]).toMatchObject({ amount: 165, sourceId: sale.saleId })
+    expect(store().data.products[0]?.stock).toBe(3)
+    const event = store().data.ledger.events.find(row => row.source.recordId === sale.saleId && row.type === 'sale.recorded')
+    expect(event).toMatchObject({ status: 'posted', currency: 'BRL', payload: { serviceMinor: '12000' } })
+    unmount()
+    const reopened = renderStore()
+    unmount = reopened.unmount
+    expect(reopened.store().data.workOrders[0]).toMatchObject({ saleId: sale.saleId })
+    expect(commit(reopened.store, s => s.recordSale(pay))).toEqual({ ok: false })
+    expect(reopened.store().data.sales).toHaveLength(1)
+  } finally {
+    unmount()
+  }
+})

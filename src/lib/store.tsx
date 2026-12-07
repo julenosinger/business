@@ -36,6 +36,9 @@ import {
   type CatalogService,
   type Appointment,
   type AppointmentInput,
+  type WorkOrder,
+  type WorkOrderInput,
+  type WorkOrderStatus,
   type Settings,
   type IncidentFollowUp,
   type IncidentReason,
@@ -46,6 +49,7 @@ import {
 } from './types'
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
+import { canMoveWorkOrder, orderItemKey } from './work-orders'
 import { appointmentTime } from './appointments'
 import { weightedAverageFromValue } from './costing'
 import { tierValidationError } from './supplier-costs'
@@ -137,6 +141,7 @@ export function emptyData(): AppData {
   return {
     services: [],
     appointments: [],
+    workOrders: [],
     supplierCostTables: [],
     products: [],
     moves: [],
@@ -479,6 +484,7 @@ export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode;
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
 export interface SaleInput {
+  workOrderId?: string
   appointmentId?: string
   customerId?: string
   method: PayMethod
@@ -607,6 +613,8 @@ export interface Store {
   cancelAccount: (id: string) => CancelResult
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
+  saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
+  moveWorkOrder: (id: string, status: WorkOrderStatus) => boolean
   saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
   closeAppointment: (id: string, status: 'completed' | 'canceled') => boolean
   saveService: (input: Omit<CatalogService, 'id' | 'environment'>, id?: string) => boolean
@@ -1439,6 +1447,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         return { canceled, refused }
       },
+      saveWorkOrder: (input, id) => {
+        const d = dataRef.current
+        const environment = getNetwork()
+        const currency = d.settings.currency
+        const current = id ? d.workOrders.find(item => item.id === id && item.environment === environment) : undefined
+        const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
+        const description = input.description.trim()
+        if ((id && (current?.status !== 'draft' || current.currency !== currency)) || !customer ||
+            !description || description.length > 1000 || !input.items.length) return false
+
+        const lines: WorkOrderInput['items'] = []
+        const keys = new Set<string>()
+        for (const item of input.items) {
+          const key = orderItemKey(item)
+          const catalogItem = item.serviceId !== undefined
+            ? d.services.find(row => row.id === item.serviceId && row.environment === environment && row.active)
+            : d.products.find(row => row.id === item.productId && row.environment === environment)
+          if (!catalogItem || keys.has(key) || !Number.isSafeInteger(item.qty) || item.qty <= 0 ||
+              !Number.isFinite(item.price) || item.price < 0) return false
+          keys.add(key)
+          lines.push({ ...item, name: catalogItem.name })
+        }
+        const total = saleTotal(lines, currency)
+        if (total === null) return false
+        const order: WorkOrder = { ...input, description, items: lines, total, currency, environment,
+          id: current?.id ?? uid(), date: current?.date ?? today(), customerName: customer.name, status: 'draft' }
+        replace({ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] })
+        return true
+      },
+      moveWorkOrder: (id, status) => {
+        const d = dataRef.current
+        const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
+        if (!order || order.saleId || !canMoveWorkOrder(order.status, status)) return false
+        replace({ ...d, workOrders: d.workOrders.map(row => row === order ? { ...row, status } : row) })
+        return true
+      },
       saveAppointment: (input, id) => {
         const d = dataRef.current
         const environment = getNetwork()
@@ -1535,6 +1579,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Toda a validação e a mutação acontecem DENTRO do updater, contra o estado autoritativo
         // (dataRef.current via `apply`): nada de snapshot desatualizado. Execução atômica.
         set((d) => {
+          const workOrder = input.workOrderId === undefined ? undefined : d.workOrders.find(item =>
+            item.id === input.workOrderId && item.environment === env)
+          if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId ||
+              input.appointmentId !== undefined || workOrder.customerId !== input.customerId || workOrder.currency !== d.settings.currency ||
+              !d.contacts.some(item => item.id === workOrder.customerId && item.kind === 'customer' && item.environment === env))) {
+            toast.error(t('A ordem de serviço não está disponível para cobrança.', 'The work order is unavailable for billing.'))
+            return d
+          }
           const appointment = input.appointmentId === undefined ? undefined : d.appointments.find(item =>
             item.id === input.appointmentId && item.environment === env)
           if (input.appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
@@ -1550,7 +1602,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           // Consolida produtos repetidos: a quantidade TOTAL por produto é validada contra o estoque.
           const grouped = new Map<string, SaleInput['items'][number]>()
-          for (const it of input.items) {
+          for (const it of workOrder?.items ?? input.items) {
             const key = JSON.stringify([it.productId, it.serviceId])
             const previous = grouped.get(key)
             grouped.set(key, previous ? { ...previous, qty: previous.qty + it.qty } : it)
@@ -1568,12 +1620,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               return d
             }
             if (serviceId !== undefined) {
-              const service = d.services.find(row => row.id === serviceId && row.environment === env && row.active)
-              if (!service || price !== service.price) {
+              const service = d.services.find(row => row.id === serviceId && row.environment === env && (row.active || !!workOrder))
+              if (!service || (!workOrder && price !== service.price)) {
                 toast.error(t('O serviço está indisponível ou o preço mudou. Revise o carrinho.', 'The service is unavailable or its price changed. Review the cart.'))
                 return d
               }
-              items.push({ serviceId, name: service.name, qty, price, cost: 0 })
+              items.push({ serviceId, name: workOrder?.items.find(item => item.serviceId === serviceId)?.name ?? service.name, qty, price, cost: 0 })
               continue
             }
             const p = d.products.find((x) => x.id === productId)
@@ -1589,13 +1641,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: p.name, qty, price: price ?? p.price, cost: p.cost })
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost })
           }
           const date = today()
           const saleId = uid()
           const total = saleTotal(items, d.settings.currency)
           const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
-          if (total === null || cogs === null) {
+          if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
           }
@@ -1635,6 +1687,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ]
           }
           const sale: Sale = { id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          if (workOrder) {
+            sale.workOrderId = workOrder.id
+            next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
+          }
           if (appointment) {
             sale.appointmentId = appointment.id
             next.appointments = d.appointments.map(item => item === appointment ? { ...item, saleId } : item)
@@ -2499,6 +2555,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ...d,
               services: keep(d.services),
               appointments: keep(d.appointments),
+              workOrders: keep(d.workOrders),
               supplierCostTables: keep(d.supplierCostTables),
               products: keep(d.products),
               moves: keep(d.moves),

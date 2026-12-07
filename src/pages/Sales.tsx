@@ -15,6 +15,7 @@ import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
+import { orderItemKey } from '@/lib/work-orders'
 import { quantityError, type QuantityError } from '@/lib/quantity'
 import { t } from '@/lib/i18n'
 import type { PayMethod, Sale } from '@/lib/types'
@@ -50,6 +51,7 @@ export function Sales() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [customerId, setCustomerId] = useState('')
   const [appointmentId, setAppointmentId] = useState<string>()
+  const [workOrderId, setWorkOrderId] = useState<string>()
   const [method, setMethod] = useState<PayMethod>('pix')
   const [dueDate, setDueDate] = useState(addDays(today(), 30))
   const [salesFilter, setSalesFilter] = useState<{ id: string; name: string } | null>(null)
@@ -59,16 +61,29 @@ export function Sales() {
   const customers = contactsForEnvironment(data, network).filter((c) => c.kind === 'customer')
 
   const appointment = data.appointments.find(item => item.id === appointmentId && item.environment === network)
+  const workOrder = data.workOrders.find(item => item.id === workOrderId && item.environment === network)
 
   // Consome a intenção de navegação vinda de um perfil (uma única vez por navegação).
   const [seenIntent, setSeenIntent] = useState<ProfileIntent | null>(null)
   if (profileIntent && profileIntent !== seenIntent) {
     setSeenIntent(profileIntent)
-    if (profileIntent.kind === 'appointment') {
+    if (profileIntent.kind === 'work-order') {
+      const target = data.workOrders.find(item => item.id === profileIntent.workOrderId && item.environment === network)
+      if (target?.status === 'completed' && !target.saleId) {
+        setWorkOrderId(target.id)
+        setAppointmentId(undefined)
+        setCustomerId(target.customerId)
+        setCart({})
+        setDrafts({})
+        setPriceMode('retail')
+        setIntentId('work-order:' + target.id)
+      }
+    } else if (profileIntent.kind === 'appointment') {
       const target = data.appointments.find(item => item.id === profileIntent.appointmentId && item.environment === network)
       const service = catalogServices.find(item => item.active && item.id === target?.serviceId)
       if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
         setAppointmentId(target.id)
+        setWorkOrderId(undefined)
         setCustomerId(target.customerId)
         setCart({ [service.key]: 1 })
         setDrafts({})
@@ -94,12 +109,18 @@ export function Sales() {
     return catalogProducts.filter((p) => (category === 'all' || p.category === category) && (!s || p.name.toLowerCase().includes(s) || p.sku.toLowerCase().includes(s)))
   }, [catalogProducts, q, category])
 
-  const lines = Object.entries(cart).flatMap(([id, qty]) => {
+  const lines = workOrder ? workOrder.items.flatMap(item => {
+    const p = catalog.find(row => row.key === orderItemKey(item))
+    return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price }] : []
+  }) : Object.entries(cart).flatMap(([id, qty]) => {
     const p = catalog.find((x) => x.key === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
   })
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
+  const workOrderUnavailable = workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' ||
+    !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
+    !customers.some(item => item.id === workOrder.customerId))
   const breakdown = saleBreakdown(lines, data.settings.currency)
   const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
@@ -133,11 +154,12 @@ export function Sales() {
 
   const add = (id: string) => {
     const p = catalog.find((x) => x.key === id)
-    if (!p) return
+    if (workOrderId || !p) return
     clearDraft(id)
     setCart((c) => ({ ...c, [id]: Math.min(p.stock, (c[id] ?? 0) + 1) }))
   }
   const dec = (id: string) => {
+    if (workOrderId) return
     clearDraft(id)
     setCart((c) => {
       const next = { ...c, [id]: (c[id] ?? 0) - 1 }
@@ -148,7 +170,7 @@ export function Sales() {
 
   const changeQty = (id: string, raw: string) => {
     const p = catalog.find((x) => x.key === id)
-    if (!p) return
+    if (workOrderId || !p) return
     setDrafts((d) => ({ ...d, [id]: raw }))
     // Só aplica ao carrinho valores VÁLIDOS; valores inválidos mantêm a última quantidade válida e bloqueiam a finalização.
     if (quantityError(raw, p.stock) === null) {
@@ -178,9 +200,10 @@ export function Sales() {
   }
 
   const finish = () => {
-    if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable) return
+    if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
     const result = recordSale({
       appointmentId,
+      workOrderId,
       customerId: customerId || undefined,
       method,
       dueDate: method === 'prazo' ? dueDate : undefined,
@@ -196,6 +219,7 @@ export function Sales() {
     setDrafts({})
     setCustomerId('')
     setAppointmentId(undefined)
+    setWorkOrderId(undefined)
     setIntentId(crypto.randomUUID())
     if (method === 'usdc' && result.accountId) {
       // Venda em USDC: a obrigação fica pendente até a Treasury confirmar o recebimento.
@@ -260,7 +284,7 @@ export function Sales() {
                     {service.active ? '' : ' · ' + t('Inativo', 'Inactive')}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Button small disabled={!service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
+                  <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
                 </div>
               </li>)}
             </ul>
@@ -298,7 +322,7 @@ export function Sales() {
                     return (
                       <button
                         key={p.id}
-                        disabled={out || inCart >= p.stock}
+                        disabled={!!workOrderId || out || inCart >= p.stock}
                         onClick={() => add(p.key)}
                         className={`relative flex min-h-24 flex-col items-start justify-between rounded-2xl border bg-fill/5 p-3 text-left transition hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-50 ${inCart > 0 ? 'border-violet/60 bg-violet/10' : 'border-line'}`}
                       >
@@ -338,10 +362,11 @@ export function Sales() {
                           {formatCurrency(l.price, data.settings.currency, 20)} {t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
-                      <button aria-label={t('Diminuir', 'Decrease')} onClick={() => dec(l.p.key)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+                      <button aria-label={t('Diminuir', 'Decrease')} disabled={!!workOrderId} onClick={() => dec(l.p.key)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
                         <Minus size={14} />
                       </button>
                       <input
+                        readOnly={!!workOrderId}
                         value={drafts[l.p.key] ?? String(l.qty)}
                         onChange={(e) => changeQty(l.p.key, e.target.value)}
                         onKeyDown={(e) => qtyKeyDown(l.p.key, e)}
@@ -351,14 +376,14 @@ export function Sales() {
                         aria-invalid={err !== null}
                         className={`num h-9 w-16 rounded-lg border bg-transparent text-center text-sm font-semibold outline-none focus:ring-2 focus:ring-violet/60 ${err ? 'border-bad text-bad' : 'border-line'}`}
                       />
-                      <button aria-label={t('Aumentar', 'Increase')} onClick={() => add(l.p.key)} disabled={l.qty >= l.p.stock} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-40">
+                      <button aria-label={t('Aumentar', 'Increase')} onClick={() => add(l.p.key)} disabled={!!workOrderId || l.qty >= l.p.stock} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-40">
                         <Plus size={14} />
                       </button>
-                      <button aria-label={t('Remover', 'Remove')} onClick={() => setCart((c) => Object.fromEntries(Object.entries(c).filter(([k]) => k !== l.p.key)))} className="flex size-9 items-center justify-center rounded-lg text-bad hover:bg-bad/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+                      <button aria-label={t('Remover', 'Remove')} disabled={!!workOrderId} onClick={() => setCart((c) => Object.fromEntries(Object.entries(c).filter(([k]) => k !== l.p.key)))} className="flex size-9 items-center justify-center rounded-lg text-bad hover:bg-bad/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
                         <Trash2 size={14} />
                       </button>
                     </div>
-                    {l.p.service && <p className="mt-1.5 text-xs text-subtle">{l.p.service.active ? t('Serviço', 'Service') : t('Serviço indisponível. Remova do carrinho para continuar.', 'Service unavailable. Remove it from the cart to continue.')}</p>}
+                    {l.p.service && <p className="mt-1.5 text-xs text-subtle">{(l.p.service.active || workOrderId) ? t('Serviço', 'Service') : t('Serviço indisponível. Remova do carrinho para continuar.', 'Service unavailable. Remove it from the cart to continue.')}</p>}
                     {l.p.retailFallback && <p className="mt-1.5 text-xs text-warn">{t('Sem preço de atacado · usando varejo', 'No wholesale price · using retail')}</p>}
                     {err ? <p className="mt-1.5 text-xs text-bad">{qtyMessage(err)}</p> : null}
                   </li>
@@ -368,6 +393,10 @@ export function Sales() {
           )}
 
           <div className="mt-4 space-y-3">
+            {workOrderId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <Badge tone="accent">{t('Valores do orçamento aprovado', 'Approved quote prices')}</Badge>
+              <Button small variant="ghost" onClick={() => go('work-orders')}>{t('Voltar às ordens', 'Back to work orders')}</Button>
+            </div>}
             {appointmentId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <Badge tone="accent">{appointment?.serviceName ?? t('Atendimento indisponível', 'Appointment unavailable')}</Badge>
               <Button small variant="ghost" onClick={() => {
@@ -379,15 +408,15 @@ export function Sales() {
                 go('agenda')
               }}>{t('Voltar à agenda', 'Back to appointments')}</Button>
             </div>}
-            <div>
+            {!workOrderId && <div>
               <span className="label mb-1.5 block">{t('Preço de venda', 'Sale price')}</span>
               <PillTabs label={t('Preço de venda', 'Sale price')} value={priceMode} onChange={setPriceMode} items={[
                 { id: 'retail', label: t('Varejo', 'Retail') },
                 { id: 'wholesale', label: t('Atacado', 'Wholesale') },
               ]} />
-            </div>
+            </div>}
             <Field label={t('Cliente', 'Customer')}>
-              <select className={inputCls} disabled={appointmentId !== undefined} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select className={inputCls} disabled={appointmentId !== undefined || workOrderId !== undefined} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
                 <option value="">{t('Consumidor final', 'Walk-in customer')}</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -413,7 +442,9 @@ export function Sales() {
           </div>
           {total === null && <p className="mt-2 text-xs text-bad">{t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.')}</p>}
           {appointmentUnavailable && <p className="mt-2 text-xs text-bad">{t('Inclua o serviço do atendimento ou volte à agenda.', 'Include the scheduled service or return to appointments.')}</p>}
-          <Button className="mt-3 w-full" disabled={appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
+          {workOrderId && overStock && <p className="mt-2 text-xs text-bad">{t('Estoque insuficiente para as peças da ordem.', 'Insufficient stock for the work order parts.')}</p>}
+          {workOrderUnavailable && <p className="mt-2 text-xs text-bad">{t('Confira a situação da ordem, os itens, o cliente e a moeda.', 'Check the work order status, items, customer, and currency.')}</p>}
+          <Button className="mt-3 w-full" disabled={workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
             <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
