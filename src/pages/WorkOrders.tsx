@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ClipboardList, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { PageTop } from '@/components/ds/PageTop'
+import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { fmtDate, formatCurrency, formatMinorCurrency, parseNum } from '@/lib/format'
@@ -120,8 +120,8 @@ export function WorkOrders() {
   }
 
   return <div className="space-y-4 sm:space-y-5">
-    <PageTop title={t('Ordens de serviço', 'Work orders')} subtitle={t('Prepare orçamentos, acompanhe a execução e cobre o valor aprovado no PDV.', 'Prepare quotes, track work, and charge the approved amount in the POS.')}
-      actions={<Button onClick={() => setEditor({ environment: network })}><Plus size={16} />{t('Novo orçamento', 'New quote')}</Button>} />
+    <ServicesHeader section="work-orders" subtitle={t('Prepare orçamentos, acompanhe a execução e cobre o valor aprovado no PDV.', 'Prepare quotes, track work, and charge the approved amount in the POS.')}
+      action={<Button onClick={() => setEditor({ environment: network })}><Plus size={16} />{t('Novo orçamento', 'New quote')}</Button>} />
     <TCard className="p-4 sm:p-5">
       {!orders.length && <Empty icon={<ClipboardList size={22} />} title={t('Nenhum orçamento ou ordem', 'No quotes or work orders')} />}
       <ul className="divide-y divide-line">

@@ -8,7 +8,7 @@ try {
 }
 
 const { PAGE_ROUTES, DEFAULT_PAGE, pageFromPath, routeFor } = await import('../src/lib/router')
-const { navSections } = await import('../src/components/sidebar/nav-config')
+const { navSections, sidebarPage, pageLabel } = await import('../src/components/sidebar/nav-config')
 import type { PageId } from '../src/lib/nav'
 
 const ALL_PAGES: PageId[] = [
@@ -47,7 +47,7 @@ describe('roteamento (sitemap de rotas) — UI/UX NAVIGATION 1.0', () => {
 
   test('sitemap (nav-config) e PAGE_ROUTES permanecem em sincronia', () => {
     const entries = navSections().flatMap((s) => s.items)
-    expect(entries.map((e) => e.id).sort()).toEqual([...ALL_PAGES].sort())
+    expect(entries.map((e) => e.id).sort()).toEqual(ALL_PAGES.filter(page => sidebarPage(page) === page).sort())
     for (const e of entries) {
       expect(e.route).toBe(PAGE_ROUTES[e.id])
     }
@@ -58,7 +58,7 @@ describe('roteamento (sitemap de rotas) — UI/UX NAVIGATION 1.0', () => {
     expect(ids).toEqual(['overview', 'commercial', 'operations', 'financial', 'management', 'system'])
     const byId = Object.fromEntries(navSections().map((s) => [s.id, s.items.map((i) => i.id)]))
     expect(byId.overview).toEqual(['dashboard'])
-    expect(byId.commercial).toEqual(['sales', 'services', 'agenda', 'work-orders', 'purchases', 'customers', 'suppliers'])
+    expect(byId.commercial).toEqual(['sales', 'services', 'purchases', 'customers', 'suppliers'])
     expect(byId.operations).toEqual(['stock', 'logistics'])
     expect(byId.financial).toEqual(['treasury', 'finance', 'accounting', 'reports'])
     expect(byId.management).toEqual(['hr', 'agents', 'chatbot'])
@@ -76,6 +76,15 @@ describe('roteamento (sitemap de rotas) — UI/UX NAVIGATION 1.0', () => {
     expect(pageFromPath('/sales/')).toBe('sales')
     expect(pageFromPath('/services/')).toBe('services')
     expect(pageFromPath('/treasury/')).toBe('treasury')
+  })
+
+  test('subseções de serviços mantêm os links anteriores e compartilham a entrada do menu', () => {
+    for (const [path, page] of [['/agenda', 'agenda'], ['/work-orders', 'work-orders']] as const) {
+      expect(pageFromPath(path)).toBe(page)
+      expect(routeFor(page)).toBe('/services' + path)
+      expect(sidebarPage(page)).toBe('services')
+      expect(pageLabel(page)).toBe(pageLabel('services'))
+    }
   })
 
   test('rota padrão é a Dashboard', () => {

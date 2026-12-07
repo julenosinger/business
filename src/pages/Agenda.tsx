@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { CalendarDays, Plus } from 'lucide-react'
 import { toast } from 'sonner'
-import { PageTop } from '@/components/ds/PageTop'
+import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { formatCurrency, fmtDate, today } from '@/lib/format'
@@ -96,8 +96,8 @@ export function Agenda() {
   }
 
   return <div className="space-y-4 sm:space-y-5">
-    <PageTop title={t('Agenda', 'Appointments')} subtitle={t('Organize os horários de atendimento e envie serviços concluídos ao PDV.', 'Manage appointments and send completed services to the POS.')}
-      actions={<Button onClick={() => setEditor({ network })}><Plus size={16} />{t('Novo atendimento', 'New appointment')}</Button>} />
+    <ServicesHeader section="agenda" subtitle={t('Organize os horários de atendimento e envie serviços concluídos ao PDV.', 'Manage appointments and send completed services to the POS.')}
+      action={<Button onClick={() => setEditor({ network })}><Plus size={16} />{t('Novo atendimento', 'New appointment')}</Button>} />
     <TCard className="p-4 sm:p-5">
       <div className="max-w-xs">
         <Field label={t('Filtrar por data', 'Filter by date')}>

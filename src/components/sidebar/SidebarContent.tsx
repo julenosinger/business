@@ -6,7 +6,7 @@ import { useNav } from '@/lib/nav'
 import { useStore } from '@/lib/store'
 import { sidebar, useSidebar } from '@/lib/sidebar'
 import { t } from '@/lib/i18n'
-import { navSections, type NavEntry, type NavSection } from './nav-config'
+import { navSections, sidebarPage, type NavEntry, type NavSection } from './nav-config'
 import { NavItem } from './NavItem'
 import { RailTip } from './RailTip'
 
@@ -51,14 +51,14 @@ function Section({ section, collapsed, onPick }: { section: NavSection; collapse
   const { closedSections } = useSidebar()
   const closed = !collapsed && closedSections.includes(section.id)
   const listId = `nav-section-${section.id}`
-  const activeItem = section.items.find((i) => i.id === page)
+  const activeItem = section.items.find((i) => i.id === sidebarPage(page))
 
   if (collapsed) {
     // Trilho de ícones: sem títulos, só um separador entre os grupos.
     return (
       <div role="group" aria-label={section.label} className="space-y-1 border-t border-line pt-3 first:border-t-0 first:pt-0">
         {section.items.map((it) => (
-          <NavItem key={it.id} entry={it} active={it.id === page} collapsed onPick={onPick} />
+          <NavItem key={it.id} entry={it} active={it.id === sidebarPage(page)} collapsed onPick={onPick} />
         ))}
       </div>
     )
@@ -90,7 +90,7 @@ function Section({ section, collapsed, onPick }: { section: NavSection; collapse
         >
           <div className="mt-0.5 space-y-0.5 pb-1">
             {section.items.map((it) => (
-              <NavItem key={it.id} entry={it} active={it.id === page} collapsed={false} focusable={!closed} onPick={onPick} />
+              <NavItem key={it.id} entry={it} active={it.id === sidebarPage(page)} collapsed={false} focusable={!closed} onPick={onPick} />
             ))}
           </div>
         </div>

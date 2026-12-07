@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Plus, Wrench } from 'lucide-react'
 import { ServiceEditor } from '@/components/ServiceEditor'
-import { PageTop } from '@/components/ds/PageTop'
+import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, inputCls } from '@/components/ui'
 import { formatCurrency, num } from '@/lib/format'
@@ -26,8 +26,8 @@ export function Services() {
     [item.name, item.category, item.description].some(value => value?.toLocaleLowerCase().includes(search)),
   )
   return <div className="space-y-4 sm:space-y-5">
-    <PageTop title={t('Serviços', 'Services')} subtitle={t('Organize os serviços que você oferece e disponibilize-os no PDV.', 'Organize your services and make them available in the POS.')}
-      actions={<Button onClick={() => setEditor({ network })}><Plus size={16} />{t('Novo serviço', 'New service')}</Button>} />
+    <ServicesHeader section="services" subtitle={t('Organize os serviços que você oferece e disponibilize-os no PDV.', 'Organize your services and make them available in the POS.')}
+      action={<Button onClick={() => setEditor({ network })}><Plus size={16} />{t('Novo serviço', 'New service')}</Button>} />
     <TCard className="p-4 sm:p-5">
       <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
         <Field label={t('Buscar serviços', 'Search services')}>
