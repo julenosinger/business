@@ -225,8 +225,20 @@ export interface Account {
 
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
-export interface SaleItem {
-  productId: string
+export interface CatalogService {
+  id: string
+  environment: NetworkId
+  name: string
+  price: number
+  durationMinutes?: number
+  active: boolean
+}
+
+export type SaleItemReference =
+  | { productId: string; serviceId?: never }
+  | { serviceId: string; productId?: never }
+
+export type SaleItem = SaleItemReference & {
   name: string
   qty: number
   price: number
@@ -848,6 +860,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  services: CatalogService[]
   supplierCostTables: SupplierCostTable[]
   products: Product[]
   moves: StockMove[]

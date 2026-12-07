@@ -298,3 +298,72 @@ test('o comprovante sinaliza uma venda legada com soma irrepresentável em USDC'
   expect(note.querySelector('.divergence')).not.toBeNull()
   unmount()
 })
+
+describe('vendas de serviços', () => {
+  test('serviço a prazo gera conta a receber sem estoque e preserva o comprovante após editar o catálogo', () => {
+    const { store, unmount } = renderStore()
+    try {
+      const service = { name: 'Corte', price: 60, durationMinutes: 30, active: true }
+      expect(commit(store, s => s.saveService(service))).toBe(true)
+      const { id } = store().data.services[0]!
+      const before = store().data
+      const result = commit(store, s => s.recordSale({
+        method: 'prazo', dueDate: '2027-01-15', intentId: 'service-credit',
+        items: [{ serviceId: id, qty: 1, price: 60 }],
+      }))
+      expect(result.ok).toBe(true)
+      const sale = store().data.sales[0]!
+      expect(sale).toMatchObject({ total: 60, cogs: 0, items: [{ serviceId: id, name: 'Corte', price: 60 }] })
+      expect(store().data.accounts[0]).toMatchObject({ kind: 'receivable', amount: 60, sourceId: sale.id, dueDate: '2027-01-15' })
+      expect(store().data.products).toEqual(before.products)
+      expect(store().data.moves).toEqual(before.moves)
+      expect(commit(store, s => s.saveService({ ...service, name: 'Novo corte', price: 75, active: false }, id))).toBe(true)
+      expect(saleNote(store().data.sales[0]!, store().data.settings)).toContain('>Corte</td>')
+      expect(commit(store, s => s.recordSale({ method: 'pix', items: [{ serviceId: id, qty: 1, price: 75 }] }))).toEqual({ ok: false })
+      commit(store, s => s.cancelSale(sale.id))
+      expect(store().data.accounts).toEqual(before.accounts)
+      expect(store().data.moves).toEqual(before.moves)
+    } finally {
+      unmount()
+    }
+  })
+
+  test('venda mista registra um único valor e restaura apenas o produto no cancelamento', () => {
+    const { store, unmount } = renderStore()
+    try {
+      const productId = commit(store, s => s.addProduct(product({ price: 35, stock: 4 })))
+      commit(store, s => s.saveService({ name: 'Corte', price: 60, active: true }))
+      const serviceId = store().data.services[0]!.id
+      const sale = commit(store, s => s.recordSale({
+        method: 'pix', intentId: 'mixed',
+        items: [{ serviceId, qty: 1, price: 60 }, { productId, qty: 1, price: 35 }],
+      }))
+      if (!sale.ok) throw new Error('Venda mista não registrada')
+      expect(store().data.sales[0]).toMatchObject({ total: 95, cogs: 10 })
+      expect(store().data.entries[0]).toMatchObject({ type: 'in', amount: 95, sourceId: sale.saleId })
+      expect(store().data.products[0]?.stock).toBe(3)
+      commit(store, s => s.cancelSale(sale.saleId))
+      expect(store().data.products[0]?.stock).toBe(4)
+      expect(store().data.moves.slice(0, 2).map(({ productId: id, kind }) => [id, kind])).toEqual([[productId, 'in'], [productId, 'out']])
+      expect(store().data.entries[0]).toMatchObject({ type: 'out', amount: 95, sourceId: sale.saleId })
+    } finally {
+      unmount()
+    }
+  })
+
+  test('catálogo persiste e backups antigos recebem uma lista vazia de serviços', () => {
+    const initial = renderStore()
+    commit(initial.store, s => s.saveService({ name: 'Reparo', price: 100, active: true }))
+    initial.unmount()
+    const reopened = renderStore()
+    try {
+      const { services, ...legacy } = reopened.store().data
+      expect(services).toMatchObject([{ name: 'Reparo', price: 100, environment: 'mainnet' }])
+      const parse = (data: unknown) => parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data }))
+      expect(parse(legacy)).toMatchObject({ ok: true, data: { services: [] } })
+      expect(parse({ ...legacy, services })).toMatchObject({ ok: true, data: { services } })
+    } finally {
+      reopened.unmount()
+    }
+  })
+})

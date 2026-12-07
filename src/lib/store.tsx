@@ -32,6 +32,8 @@ import {
   type SupplierCostTable,
   type Sale,
   type SaleItem,
+  type SaleItemReference,
+  type CatalogService,
   type Settings,
   type IncidentFollowUp,
   type IncidentReason,
@@ -130,6 +132,7 @@ export function guardLedger(d: AppData, run: (ctx: SyncCtx) => AppData['ledger']
 
 export function emptyData(): AppData {
   return {
+    services: [],
     supplierCostTables: [],
     products: [],
     moves: [],
@@ -475,7 +478,7 @@ export interface SaleInput {
   customerId?: string
   method: PayMethod
   dueDate?: string
-  items: { productId: string; qty: number; price: number }[]
+  items: (SaleItemReference & { qty: number; price: number })[]
   /** Intenção estável da operação (idempotência). Reenvios com a mesma chave não duplicam. */
   intentId?: string
 }
@@ -599,6 +602,7 @@ export interface Store {
   cancelAccount: (id: string) => CancelResult
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
+  saveService: (input: Omit<CatalogService, 'id' | 'environment'>, id?: string) => boolean
   recordSale: (input: SaleInput) => SaleResult
   cancelSale: (id: string) => void
   saveSupplierCostTable: (table: SupplierCostTable) => boolean
@@ -1428,6 +1432,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         return { canceled, refused }
       },
+      saveService: (input, id) => {
+        const d = dataRef.current
+        const environment = getNetwork()
+        const current = id ? d.services.find(service => service.id === id && service.environment === environment) : undefined
+        const name = input.name.trim()
+        const duration = input.durationMinutes
+        if ((id && !current) || !name || name.length > 120 || !Number.isFinite(input.price) || input.price < 0 ||
+            (duration !== undefined && (!Number.isSafeInteger(duration) || duration <= 0))) return false
+        const service: CatalogService = { ...input, name, id: current?.id ?? uid(), environment }
+        replace({ ...d, services: current ? d.services.map(row => row === current ? service : row) : [...d.services, service] })
+        return true
+      },
       cancelSale: (id) =>
         undoable((d) => {
           const sale = d.sales.find((s) => s.id === id)
@@ -1444,7 +1460,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               return it ? { ...p, stock: p.stock + it.qty } : p
             }),
             moves: [
-              ...sale.items.map((i) => ({
+              ...sale.items.flatMap((i) => i.productId === undefined ? [] : [{
                 id: uid(),
                 productId: i.productId,
                 kind: 'in' as const,
@@ -1452,7 +1468,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 date,
                 environment: sale.environment,
                 note: t(`Cancelamento da venda ${sale.id}`, `Sale ${sale.id} canceled`),
-              })),
+              }]),
               ...d.moves,
             ],
           }
@@ -1487,11 +1503,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return d
           }
           // Consolida produtos repetidos: a quantidade TOTAL por produto é validada contra o estoque.
-          const byProduct = new Map<string, number>()
-          const priceOf = new Map<string, number>()
+          const grouped = new Map<string, SaleInput['items'][number]>()
           for (const it of input.items) {
-            byProduct.set(it.productId, (byProduct.get(it.productId) ?? 0) + it.qty)
-            if (!priceOf.has(it.productId)) priceOf.set(it.productId, it.price)
+            const key = JSON.stringify([it.productId, it.serviceId])
+            const previous = grouped.get(key)
+            grouped.set(key, previous ? { ...previous, qty: previous.qty + it.qty } : it)
           }
           const customer = d.contacts.find((c) => c.id === input.customerId)
           if (customer && customer.environment && customer.environment !== env) {
@@ -1499,7 +1515,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return d
           }
           const items: SaleItem[] = []
-          for (const [productId, qty] of byProduct) {
+          for (const line of grouped.values()) {
+            const { productId, serviceId, qty, price } = line
+            if (!Number.isSafeInteger(qty) || qty <= 0) {
+              toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
+              return d
+            }
+            if (serviceId !== undefined) {
+              const service = d.services.find(row => row.id === serviceId && row.environment === env && row.active)
+              if (!service || price !== service.price) {
+                toast.error(t('O serviço está indisponível ou o preço mudou. Revise o carrinho.', 'The service is unavailable or its price changed. Review the cart.'))
+                return d
+              }
+              items.push({ serviceId, name: service.name, qty, price, cost: 0 })
+              continue
+            }
             const p = d.products.find((x) => x.id === productId)
             if (!p) {
               toast.error(t('Produto não encontrado neste ambiente. Revise o carrinho.', 'Product not found in this environment. Review the cart.'))
@@ -1509,15 +1539,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t('Há produtos de outro ambiente neste pedido. Revalide o carrinho.', 'This order has products from another environment. Revalidate the cart.'))
               return d
             }
-            if (!Number.isSafeInteger(qty) || qty <= 0) {
-              toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
-              return d
-            }
             if (qty > p.stock) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: p.name, qty, price: priceOf.get(productId) ?? p.price, cost: p.cost })
+            items.push({ productId: p.id, name: p.name, qty, price: price ?? p.price, cost: p.cost })
           }
           const date = today()
           const saleId = uid()
@@ -1534,7 +1560,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const it = items.find((i) => i.productId === p.id)
               return it ? { ...p, stock: Math.max(0, p.stock - it.qty) } : p
             }),
-            moves: [...items.map((i) => ({ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env })), ...d.moves],
+            moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
           let accountId: string | undefined
           // USDC e a prazo geram uma OBRIGAÇÃO a receber (não caixa imediato). USDC aguarda a Treasury confirmar o recebimento.
@@ -2421,6 +2447,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // Preserva Mainnet, unassigned, configurações compartilhadas, tesouraria e o Ledger (histórico global).
             return {
               ...d,
+              services: keep(d.services),
               supplierCostTables: keep(d.supplierCostTables),
               products: keep(d.products),
               moves: keep(d.moves),

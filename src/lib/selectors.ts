@@ -219,6 +219,7 @@ export function topProducts(data: AppData, p: Period, limit = 8): Ranked[] {
   const map = new Map<string, Ranked>()
   for (const s of data.sales.filter((x) => !x.canceledAt && inPeriod(x.date, p))) {
     for (const it of s.items) {
+      if (it.productId === undefined) continue
       const cur = map.get(it.productId) ?? { name: it.name, qty: 0, revenue: 0, profit: 0 }
       cur.qty += it.qty
       cur.revenue += it.qty * it.price

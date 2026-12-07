@@ -141,7 +141,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => (f ? { ...f, [k]: v } : f))
   const text = (k: keyof Form) => ({ className: inputCls, value: form[k] as string, onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(k, e.target.value as never) })
-  const sales = data.sales.filter((s) => !s.canceledAt).slice(0, 100)
+  const sales = data.sales.filter((s) => !s.canceledAt && s.items.some(item => item.productId !== undefined)).slice(0, 100)
 
   const pickDirection = (d: ShipmentDirection) =>
     setForm((f) => {
@@ -168,7 +168,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
         ...f,
         saleId: id,
         recipientName: f.recipientName || sale.customerName,
-        items: noItems ? sale.items.map((i) => ({ key: seq++, productId: i.productId, name: i.name, sku: data.products.find((p) => p.id === i.productId)?.sku ?? '', qty: String(i.qty) })) : f.items,
+        items: noItems ? sale.items.filter(i => i.productId !== undefined).map((i) => ({ key: seq++, productId: i.productId, name: i.name, sku: data.products.find((p) => p.id === i.productId)?.sku ?? '', qty: String(i.qty) })) : f.items,
       }
     })
 

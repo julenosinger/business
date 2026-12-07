@@ -169,6 +169,7 @@ export function buildDemoData(currency: CurrencyCode = 'USDC', prefix = ''): App
   open('receivable', t('Prestação de serviço', 'Service rendered'), customers[2]?.name ?? '', 1800, 12, 'Serviços prestados', 'manual')
 
   const base: AppData = {
+    services: [],
     supplierCostTables: [],
     products,
     moves: [],
@@ -296,7 +297,7 @@ function demoShipments(start: AppData, now: Date, prefix = ''): Pick<AppData, 's
 
   // 1. Entregue no prazo, ligada a uma venda (a venda já baixou o estoque: a expedição não baixa de novo)
   const saleItems = sale
-    ? sale.items.slice(0, 1).map((i) => ({ productId: i.productId, name: i.name, sku: d.products.find((x) => x.id === i.productId)?.sku ?? '', qty: i.qty }))
+    ? sale.items.filter(i => i.productId !== undefined).slice(0, 1).map((i) => ({ productId: i.productId, name: i.name, sku: d.products.find((x) => x.id === i.productId)?.sku ?? '', qty: i.qty }))
     : line(0, 2)
   const a = make(
     {

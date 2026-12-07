@@ -51,7 +51,7 @@ export function checkOrderCoverage(d: AppData, s: Subject): CoverageError[] {
   if (ref.kind === 'sale') {
     const sale = d.sales.find((x) => x.id === ref.id)
     if (!sale || sale.canceledAt) return ['unknown_sale']
-    orderItems = sale.items
+    orderItems = sale.items.filter(i => i.productId !== undefined)
   } else {
     const purchase = d.purchases.find((x) => x.id === ref.id)
     if (!purchase) return ['unknown_purchase']

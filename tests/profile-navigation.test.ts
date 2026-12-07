@@ -603,3 +603,33 @@ test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,33
   expect(inconsistent.querySelector('.divergence')?.textContent).toContain(money(0.01))
   unmount()
 })
+
+test('PDV cadastra um serviço e registra um carrinho misto com preço de atacado só no produto', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'SHA', name: 'Shampoo', category: 'Geral', unit: 'un', cost: 10, price: 40, wholesalePrice: 35, stock: 2, minStock: 0 })
+    })
+    clickLabel(container, 'Shampoo')
+    clickLabel(container, 'Serviços')
+    clickLabel(container, 'Novo serviço')
+    const form = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!
+    const input = (name: string) => form.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+    input('name').value = 'Corte'
+    input('price').value = '60'
+    input('duration').value = '30'
+    React.act(() => Simulate.submit(form))
+    expect(store().data.services[0]).toMatchObject({ name: 'Corte', durationMinutes: 30 })
+    clickLabel(container, 'Adicionar ao carrinho')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    clickLabel(cart, 'Atacado')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(95))
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]).toMatchObject({ total: 95, items: [{ price: 35 }, { price: 60 }] })
+    expect(store().data.products[0]?.stock).toBe(1)
+  } finally {
+    unmount()
+  }
+})
