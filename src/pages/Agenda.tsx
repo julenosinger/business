@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CalendarDays, Plus } from 'lucide-react'
 import { toast } from 'sonner'
+import { DateField } from '@/components/DateField'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
@@ -18,6 +19,7 @@ function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment
   const customers = contactsForEnvironment(data, network).filter(item => item.kind === 'customer')
   const professionals = employeesForEnvironment(data, network).filter(item => item.active)
   const services = data.services.filter(item => item.environment === network && item.active)
+  const [date, setDate] = useState(() => appointment?.startsAt.slice(0, 10) ?? today())
   const [serviceId, setServiceId] = useState(appointment?.serviceId ?? '')
   const [duration, setDuration] = useState(appointment?.durationMinutes.toString() ?? '')
   const [error, setError] = useState('')
@@ -31,7 +33,7 @@ function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment
       }
       const result = saveAppointment({
         customerId: field('customer'), serviceId, employeeId: field('professional') || undefined,
-        startsAt: field('date') + 'T' + field('time'), durationMinutes: Number(duration),
+        startsAt: date + 'T' + field('time'), durationMinutes: Number(duration),
       }, appointment?.id)
       if (result === 'ok') onClose()
       else setError(result === 'conflict'
@@ -64,7 +66,7 @@ function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('Data', 'Date')}>
-          <input className={inputCls} name="date" type="date" required defaultValue={appointment?.startsAt.slice(0, 10) ?? today()} />
+          <DateField aria-label={t('Data', 'Date')} value={date} onChange={setDate} />
         </Field>
         <Field label={t('Horário', 'Time')}>
           <input className={inputCls} name="time" type="time" required defaultValue={appointment?.startsAt.slice(11) ?? ''} />
@@ -101,7 +103,7 @@ export function Agenda() {
     <TCard className="p-4 sm:p-5">
       <div className="max-w-xs">
         <Field label={t('Filtrar por data', 'Filter by date')}>
-          <input className={inputCls} type="date" value={date} onChange={event => setDate(event.target.value)} />
+          <DateField aria-label={t('Filtrar por data', 'Filter by date')} value={date} onChange={setDate} />
         </Field>
       </div>
       {appointments.length === 0 ? <Empty icon={<CalendarDays size={22} />} title={t('Nenhum atendimento', 'No appointments')} /> :

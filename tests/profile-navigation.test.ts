@@ -33,6 +33,7 @@ const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { NavContext } = await import('../src/lib/nav')
 const { Sales } = await import('../src/pages/Sales')
+const { Agenda } = await import('../src/pages/Agenda')
 const { Services } = await import('../src/pages/Services')
 const { Finance } = await import('../src/pages/Finance')
 const { Purchases } = await import('../src/pages/Purchases')
@@ -638,5 +639,32 @@ test('o catálogo cadastra um serviço e o PDV usa o mesmo registro na venda mis
     expect(store().data.products[0]?.stock).toBe(1)
   } finally {
     unmount()
+  }
+})
+
+
+test('a Agenda localiza o filtro e o formulário de data no idioma do app', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  setLang('en')
+  const { container, unmount } = renderPage(React.createElement(Agenda))
+  try {
+    const filter = container.querySelector<HTMLInputElement>('input[aria-label="Filter by date"]')
+    expect(filter?.placeholder).toBe('MM/DD/YYYY')
+    React.act(() => {
+      filter!.value = '02/17/2027'
+      Simulate.change(filter!)
+    })
+    expect(filter?.value).toBe('02/17/2027')
+    clickLabel(container, 'New appointment')
+    const date = container.querySelector<HTMLInputElement>('input[aria-label="Date"]')
+    expect(date?.placeholder).toBe('MM/DD/YYYY')
+    expect(date?.value).toMatch(/^\d{2}\/\d{2}\/\d{4}$/)
+    React.act(() => setLang('pt'))
+    expect(filter?.placeholder).toBe('DD/MM/AAAA')
+    expect(filter?.value).toBe('17/02/2027')
+    expect(date?.placeholder).toBe('DD/MM/AAAA')
+  } finally {
+    unmount()
+    setLang('pt')
   }
 })
