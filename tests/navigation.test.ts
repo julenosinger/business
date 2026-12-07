@@ -16,6 +16,7 @@ const ALL_PAGES: PageId[] = [
   'accounting',
   'finance',
   'sales',
+  'services',
   'stock',
   'purchases',
   'logistics',
@@ -55,7 +56,7 @@ describe('roteamento (sitemap de rotas) — UI/UX NAVIGATION 1.0', () => {
     expect(ids).toEqual(['overview', 'commercial', 'operations', 'financial', 'management', 'system'])
     const byId = Object.fromEntries(navSections().map((s) => [s.id, s.items.map((i) => i.id)]))
     expect(byId.overview).toEqual(['dashboard'])
-    expect(byId.commercial).toEqual(['sales', 'purchases', 'customers', 'suppliers'])
+    expect(byId.commercial).toEqual(['sales', 'services', 'purchases', 'customers', 'suppliers'])
     expect(byId.operations).toEqual(['stock', 'logistics'])
     expect(byId.financial).toEqual(['treasury', 'finance', 'accounting', 'reports'])
     expect(byId.management).toEqual(['hr', 'agents', 'chatbot'])
@@ -71,6 +72,7 @@ describe('roteamento (sitemap de rotas) — UI/UX NAVIGATION 1.0', () => {
 
   test('pathname com barra final normaliza para a página correta', () => {
     expect(pageFromPath('/sales/')).toBe('sales')
+    expect(pageFromPath('/services/')).toBe('services')
     expect(pageFromPath('/treasury/')).toBe('treasury')
   })
 

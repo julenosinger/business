@@ -5,6 +5,7 @@ export type PageId =
   | 'accounting'
   | 'finance'
   | 'sales'
+  | 'services'
   | 'stock'
   | 'purchases'
   | 'logistics'

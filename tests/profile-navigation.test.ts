@@ -33,6 +33,7 @@ const { createRoot } = await import('react-dom/client')
 const { StoreProvider, useStore } = await import('../src/lib/store')
 const { NavContext } = await import('../src/lib/nav')
 const { Sales } = await import('../src/pages/Sales')
+const { Services } = await import('../src/pages/Services')
 const { Finance } = await import('../src/pages/Finance')
 const { Purchases } = await import('../src/pages/Purchases')
 const { setNetwork } = await import('../src/lib/network')
@@ -604,24 +605,30 @@ test('o PDV e o comprovante distribuem o centavo de dois itens de atacado a 0,33
   unmount()
 })
 
-test('PDV cadastra um serviço e registra um carrinho misto com preço de atacado só no produto', async () => {
+test('o catálogo cadastra um serviço e o PDV usa o mesmo registro na venda mista', async () => {
   const { Simulate } = await import('react-dom/test-utils')
-  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  const catalog = renderPage(React.createElement(Services))
   try {
     React.act(() => {
-      store().updateSettings({ currency: 'BRL' })
-      store().addProduct({ sku: 'SHA', name: 'Shampoo', category: 'Geral', unit: 'un', cost: 10, price: 40, wholesalePrice: 35, stock: 2, minStock: 0 })
+      catalog.store().updateSettings({ currency: 'BRL' })
+      catalog.store().addProduct({ sku: 'SHA', name: 'Shampoo', category: 'Geral', unit: 'un', cost: 10, price: 40, wholesalePrice: 35, stock: 2, minStock: 0 })
     })
+    clickLabel(catalog.container, 'Novo serviço')
+    const form = catalog.container.querySelector<HTMLFormElement>('[role="dialog"] form')!
+    for (const [name, value] of Object.entries({ name: 'Corte', category: 'Cabeleireiro', description: 'Corte e finalização', price: '60', duration: '30' })) {
+      form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!.value = value
+    }
+    React.act(() => Simulate.submit(form))
+    expect(catalog.store().data.services[0]).toMatchObject({ name: 'Corte', category: 'Cabeleireiro', description: 'Corte e finalização', durationMinutes: 30 })
+    expect(catalog.container.textContent).toContain('Corte e finalização')
+  } finally {
+    catalog.unmount()
+  }
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
     clickLabel(container, 'Shampoo')
     clickLabel(container, 'Serviços')
-    clickLabel(container, 'Novo serviço')
-    const form = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!
-    const input = (name: string) => form.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
-    input('name').value = 'Corte'
-    input('price').value = '60'
-    input('duration').value = '30'
-    React.act(() => Simulate.submit(form))
-    expect(store().data.services[0]).toMatchObject({ name: 'Corte', durationMinutes: 30 })
+    expect(container.textContent).not.toContain('Novo serviço')
     clickLabel(container, 'Adicionar ao carrinho')
     const cart = container.querySelector<HTMLElement>('#pos-cart')!
     clickLabel(cart, 'Atacado')

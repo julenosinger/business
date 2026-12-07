@@ -226,6 +226,8 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export interface CatalogService {
+  category?: string
+  description?: string
   id: string
   environment: NetworkId
   name: string

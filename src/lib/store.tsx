@@ -1437,10 +1437,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const environment = getNetwork()
         const current = id ? d.services.find(service => service.id === id && service.environment === environment) : undefined
         const name = input.name.trim()
+        const category = input.category?.trim() || undefined
+        const description = input.description?.trim() || undefined
         const duration = input.durationMinutes
-        if ((id && !current) || !name || name.length > 120 || !Number.isFinite(input.price) || input.price < 0 ||
+        if ((id && !current) || !name || name.length > 120 || (category?.length ?? 0) > 80 ||
+            (description?.length ?? 0) > 500 || !Number.isFinite(input.price) || input.price < 0 ||
             (duration !== undefined && (!Number.isSafeInteger(duration) || duration <= 0))) return false
-        const service: CatalogService = { ...input, name, id: current?.id ?? uid(), environment }
+        const service: CatalogService = { ...input, name, category, description, id: current?.id ?? uid(), environment }
         replace({ ...d, services: current ? d.services.map(row => row === current ? service : row) : [...d.services, service] })
         return true
       },

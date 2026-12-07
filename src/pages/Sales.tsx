@@ -8,7 +8,6 @@ import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
-import { ServiceEditor } from '@/components/ServiceEditor'
 import { ChargeModal } from '@/components/ChargeModal'
 import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
@@ -18,7 +17,7 @@ import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, toda
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { quantityError, type QuantityError } from '@/lib/quantity'
 import { t } from '@/lib/i18n'
-import type { CatalogService, PayMethod, Sale } from '@/lib/types'
+import type { PayMethod, Sale } from '@/lib/types'
 import { openNote, saleNote } from '@/lib/note'
 
 const methods = (): { id: PayMethod; label: string }[] => [
@@ -31,14 +30,13 @@ const methods = (): { id: PayMethod; label: string }[] => [
 
 export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
-  const { profileIntent, clearProfileIntent } = useNav()
+  const { go, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
   const [priceMode, setPriceMode] = useState<SalePriceMode>('retail')
   const catalogProducts = useMemo(() => productsForEnvironment(data, network).map(p => ({
     ...p, key: JSON.stringify(['product', p.id]), service: undefined, ...salePrice(p, priceMode),
   })), [data, network, priceMode])
   const [catalogTab, setCatalogTab] = useState<'products' | 'services'>('products')
-  const [editingService, setEditingService] = useState<CatalogService | 'new' | null>(null)
   const catalogServices = data.services.filter(service => service.environment === network).map(service => ({
     ...service, service, key: JSON.stringify(['service', service.id]), unitPrice: service.price,
     stock: service.active ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
@@ -232,10 +230,10 @@ export function Sales() {
             { id: 'services', label: t('Serviços', 'Services') },
           ]} />
           {catalogTab === 'services' ? <div className="mt-4 space-y-3">
-            <Button small onClick={() => setEditingService('new')}><Plus size={16} />{t('Novo serviço', 'New service')}</Button>
-            {catalogServices.length === 0 && <Empty icon={<ShoppingCart size={22} />} title={t('Sem serviços', 'No services')} />}
+            {lines.length === 0 && <Button small variant="ghost" onClick={() => go('services')}>{t('Gerenciar catálogo', 'Manage catalog')}</Button>}
+            {!catalogServices.some(service => service.active) && <Empty icon={<ShoppingCart size={22} />} title={t('Sem serviços disponíveis', 'No services available')} />}
             <ul className="divide-y divide-line">
-              {catalogServices.map(service => <li key={service.key} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              {catalogServices.filter(service => service.active).map(service => <li key={service.key} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold">{service.name}</p>
                   <p className="text-sm text-subtle">{formatCurrency(service.price, data.settings.currency, 20)}
@@ -243,7 +241,6 @@ export function Sales() {
                     {service.active ? '' : ' · ' + t('Inativo', 'Inactive')}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Button small variant="ghost" onClick={() => setEditingService(service.service)}>{t('Editar', 'Edit')}</Button>
                   <Button small disabled={!service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
                 </div>
               </li>)}
@@ -299,7 +296,6 @@ export function Sales() {
               )}
             </div>
           </div>}
-          {editingService && <ServiceEditor service={editingService === 'new' ? undefined : editingService} onClose={() => setEditingService(null)} />}
         </TCard>
 
         <TCard id="pos-cart" tint="violet" className="h-fit scroll-mt-20 p-4 sm:p-5 lg:sticky lg:top-24">

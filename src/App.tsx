@@ -14,6 +14,7 @@ import { ReconciliationCoordinator } from '@/components/ReconciliationCoordinato
 import { Dashboard } from '@/pages/Dashboard'
 import { Accounting } from '@/pages/Accounting'
 import { Finance } from '@/pages/Finance'
+import { Services } from '@/pages/Services'
 import { Sales } from '@/pages/Sales'
 import { Stock } from '@/pages/Stock'
 import { Purchases } from '@/pages/Purchases'
@@ -36,6 +37,8 @@ function Router({ page }: { page: PageId }) {
       return <Finance />
     case 'sales':
       return <Sales />
+    case 'services':
+      return <Services />
     case 'stock':
       return <Stock />
     case 'purchases':

@@ -19,6 +19,8 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
       const duration = field('duration').trim()
       const input = {
         name: field('name'),
+        category: field('category'),
+        description: field('description'),
         price: parseNum(field('price')),
         durationMinutes: duration ? parseNum(duration) : undefined,
         active: form.has('active'),
@@ -28,6 +30,12 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
     }}>
       <Field label={t('Nome do serviço', 'Service name')}>
         <input className={inputCls} type="text" required maxLength={120} name="name" defaultValue={service?.name ?? ''} />
+      </Field>
+      <Field label={t('Categoria (opcional)', 'Category (optional)')}>
+        <input className={inputCls} name="category" maxLength={80} defaultValue={service?.category ?? ''} placeholder={t('Ex. Cabeleireiro ou Reparos', 'E.g. Hair or Repairs')} />
+      </Field>
+      <Field label={t('Descrição (opcional)', 'Description (optional)')}>
+        <textarea className={inputCls} name="description" rows={3} maxLength={500} defaultValue={service?.description ?? ''} />
       </Field>
       <Field label={t('Preço', 'Price') + ' (' + data.settings.currency + ')'}>
         <input className={inputCls} required inputMode="decimal" name="price" defaultValue={service?.price.toString() ?? ''} />

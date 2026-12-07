@@ -15,6 +15,7 @@ export const PAGE_ROUTES: Record<PageId, string> = {
   accounting: '/accounting',
   finance: '/finance',
   sales: '/sales',
+  services: '/services',
   stock: '/stock',
   purchases: '/purchases',
   logistics: '/logistics',
