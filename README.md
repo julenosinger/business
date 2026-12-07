@@ -10,7 +10,7 @@ eStockMerge is an integrated enterprise platform connecting business operations,
 
 **Demonstration scope.** The browser workspace supports inventory, logistics, the ledger, reconciliation and reports in English and Portuguese. Light and dark themes support desktop and mobile. Hosted checkout, authenticated server APIs and monitoring with the browser closed require an HTTPS Bun service with a persistent SQLite volume. The Pages frontend alone does not provide those services.
 
-The intended domain is `estockmerge.com`. The current Cloudflare Pages project and deployment URLs are documented in the repository. [Current application](https://global-business-os-746.pages.dev/)
+The official application is [estockmerge.com](https://estockmerge.com/). The [previous Pages address](https://global-business-os-746.pages.dev/) remains available for users who need to export records saved in that browser origin. Follow the [domain and backup transfer guide](docs/DOMAIN-VALIDATION.md) before restoring data.
 
 ## Run locally
 
