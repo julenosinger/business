@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { BarChart3, BookOpen, Bot, Boxes, Landmark, LayoutDashboard, MessageSquareText, Package, Receipt, Settings, ShoppingBag, ShoppingCart, Truck, Wrench, UserRound, Users } from 'lucide-react'
+import { BarChart3, BookOpen, Bot, Boxes, CalendarDays, Landmark, LayoutDashboard, MessageSquareText, Package, Receipt, Settings, ShoppingBag, ShoppingCart, Truck, Wrench, UserRound, Users } from 'lucide-react'
 import type { PageId } from '@/lib/nav'
 import { t } from '@/lib/i18n'
 
@@ -46,6 +46,7 @@ export function navSections(): NavSection[] {
       items: [
         { id: 'sales', route: '/sales', label: t('Vendas e PDV', 'Sales and POS'), icon: icon((p) => <ShoppingCart {...p} />) },
         { id: 'services', route: '/services', label: t('Serviços', 'Services'), icon: icon((p) => <Wrench {...p} />) },
+        { id: 'agenda', route: '/agenda', label: t('Agenda', 'Appointments'), icon: icon((p) => <CalendarDays {...p} />) },
         { id: 'purchases', route: '/purchases', label: t('Compras', 'Purchases'), icon: icon((p) => <ShoppingBag {...p} />) },
         { id: 'customers', route: '/customers', label: t('Clientes', 'Customers'), icon: icon((p) => <Users {...p} />) },
         { id: 'suppliers', route: '/suppliers', label: t('Fornecedores', 'Suppliers'), icon: icon((p) => <Truck {...p} />) },

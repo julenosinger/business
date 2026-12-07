@@ -225,6 +225,24 @@ export interface Account {
 
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
+export interface AppointmentInput {
+  customerId: string
+  serviceId: string
+  employeeId?: string
+  startsAt: string
+  durationMinutes: number
+}
+
+export interface Appointment extends AppointmentInput {
+  id: string
+  environment: NetworkId
+  customerName: string
+  serviceName: string
+  employeeName?: string
+  status: 'scheduled' | 'completed' | 'canceled'
+  saleId?: string
+}
+
 export interface CatalogService {
   category?: string
   description?: string
@@ -248,6 +266,7 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  appointmentId?: string
   id: string
   date: string
   customerId?: string
@@ -863,6 +882,7 @@ import type { NetworkId } from './network'
 
 export interface AppData {
   services: CatalogService[]
+  appointments: Appointment[]
   supplierCostTables: SupplierCostTable[]
   products: Product[]
   moves: StockMove[]

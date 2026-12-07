@@ -6,6 +6,7 @@ export type PageId =
   | 'finance'
   | 'sales'
   | 'services'
+  | 'agenda'
   | 'stock'
   | 'purchases'
   | 'logistics'
@@ -25,6 +26,7 @@ export type Intent = { kind: 'batch'; ids: string[] } | { kind: 'charge'; accoun
  * A página de destino consome e limpa; nunca executa operações automaticamente.
  */
 export type ProfileIntent =
+  | { kind: 'appointment'; appointmentId: string }
   | { kind: 'sale'; customerId: string }
   | { kind: 'sales'; customerId: string; customerName: string }
   | { kind: 'purchase'; supplierId: string }

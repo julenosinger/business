@@ -395,3 +395,55 @@ describe('vendas de serviços', () => {
     }
   })
 })
+
+test('agenda bloqueia sobreposição e só registra receita uma vez ao vender o atendimento', () => {
+  const initial = renderStore()
+  let unmount = initial.unmount
+  try {
+    const { store } = initial
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const customer = commit(store, s => s.addContact({
+      kind: 'customer', name: 'Ana', doc: '', email: '', phone: '', wallet: '',
+    }))
+    if (!customer.ok) throw new Error(customer.message)
+    commit(store, s => s.saveService({ name: 'Corte', price: 60, durationMinutes: 30, active: true }))
+    const serviceId = store().data.services[0]!.id
+    const booking = { customerId: customer.id, serviceId, startsAt: '2027-02-17T10:00', durationMinutes: 30 }
+    const before = store().data
+    expect(commit(store, s => s.saveAppointment(booking))).toBe('ok')
+    const first = store().data.appointments[0]!.id
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:29' }))).toBe('conflict')
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-30T10:30' }))).toBe('invalid')
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:30' }))).toBe('ok')
+    const second = store().data.appointments[1]!.id
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:15' }, second))).toBe('conflict')
+    expect(commit(store, s => s.closeAppointment(second, 'canceled'))).toBe(true)
+    expect(commit(store, s => s.saveAppointment({ ...booking, startsAt: '2027-02-17T10:15' }, first))).toBe('ok')
+    const sale = { appointmentId: first, customerId: customer.id, method: 'pix' as const, items: [{ serviceId, qty: 1, price: 60 }] }
+    expect(commit(store, s => s.recordSale(sale))).toEqual({ ok: false })
+    expect(commit(store, s => s.closeAppointment(first, 'completed'))).toBe(true)
+    expect(store().data.entries).toEqual(before.entries)
+    expect(store().data.accounts).toEqual(before.accounts)
+    expect(store().data.ledger.journal).toEqual(before.ledger.journal)
+    expect(commit(store, s => s.recordSale({ ...sale, customerId: undefined }))).toEqual({ ok: false })
+    expect(commit(store, s => s.recordSale({ ...sale, items: [] }))).toEqual({ ok: false })
+    const data = store().data
+    commit(store, s => s.importData({ ...data, appointments: [
+      ...data.appointments, { ...data.appointments[0]!, id: 'archived', environment: 'testnet' },
+    ] }))
+    expect(commit(store, s => s.recordSale({ ...sale, appointmentId: 'archived' }))).toEqual({ ok: false })
+    const result = commit(store, s => s.recordSale(sale))
+    if (!result.ok) throw new Error('Venda de atendimento não registrada')
+    unmount()
+    const reloaded = renderStore()
+    unmount = reloaded.unmount
+    expect(reloaded.store().data.appointments[0]).toMatchObject({ status: 'completed', saleId: result.saleId })
+    expect(commit(reloaded.store, s => s.recordSale({ ...sale, intentId: 'new-attempt' }))).toEqual({ ok: false })
+    expect(reloaded.store().data.sales).toHaveLength(1)
+    expect(reloaded.store().data.sales[0]).toMatchObject({ appointmentId: first, total: 60 })
+    expect(reloaded.store().data.moves).toEqual(before.moves)
+    expect(reloaded.store().data.ledger.events.filter(e => e.type === 'sale.recorded')).toHaveLength(1)
+  } finally {
+    unmount()
+  }
+})

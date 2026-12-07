@@ -34,6 +34,8 @@ import {
   type SaleItem,
   type SaleItemReference,
   type CatalogService,
+  type Appointment,
+  type AppointmentInput,
   type Settings,
   type IncidentFollowUp,
   type IncidentReason,
@@ -44,6 +46,7 @@ import {
 } from './types'
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
+import { appointmentTime } from './appointments'
 import { weightedAverageFromValue } from './costing'
 import { tierValidationError } from './supplier-costs'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
@@ -133,6 +136,7 @@ export function guardLedger(d: AppData, run: (ctx: SyncCtx) => AppData['ledger']
 export function emptyData(): AppData {
   return {
     services: [],
+    appointments: [],
     supplierCostTables: [],
     products: [],
     moves: [],
@@ -475,6 +479,7 @@ export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode;
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
 export interface SaleInput {
+  appointmentId?: string
   customerId?: string
   method: PayMethod
   dueDate?: string
@@ -602,6 +607,8 @@ export interface Store {
   cancelAccount: (id: string) => CancelResult
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
+  saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
+  closeAppointment: (id: string, status: 'completed' | 'canceled') => boolean
   saveService: (input: Omit<CatalogService, 'id' | 'environment'>, id?: string) => boolean
   recordSale: (input: SaleInput) => SaleResult
   cancelSale: (id: string) => void
@@ -1432,6 +1439,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         return { canceled, refused }
       },
+      saveAppointment: (input, id) => {
+        const d = dataRef.current
+        const environment = getNetwork()
+        const current = id ? d.appointments.find(item => item.id === id && item.environment === environment) : undefined
+        const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
+        const service = d.services.find(item => item.id === input.serviceId && item.environment === environment && item.active)
+        const employee = d.employees.find(item => item.id === input.employeeId && item.environment === environment && item.active)
+        const range = appointmentTime(input)
+        if ((id && current?.status !== 'scheduled') || !customer || !service || (input.employeeId && !employee) || !range) return 'invalid'
+        const conflict = d.appointments.some(item => {
+          if (item.id === id || item.environment !== environment || item.status === 'canceled') return false
+          const existing = appointmentTime(item)
+          const sameParticipant = item.employeeId === input.employeeId || item.customerId === input.customerId
+          return sameParticipant && existing && range.start < existing.end && existing.start < range.end
+        })
+        if (conflict) return 'conflict'
+        const appointment: Appointment = { ...input, id: current?.id ?? uid(), environment,
+          customerName: customer.name, serviceName: service.name, employeeName: employee?.name, status: 'scheduled' }
+        replace({ ...d, appointments: current ? d.appointments.map(item => item === current ? appointment : item) : [...d.appointments, appointment] })
+        return 'ok'
+      },
+      closeAppointment: (id, status) => {
+        const d = dataRef.current
+        const current = d.appointments.find(item => item.id === id && item.environment === getNetwork())
+        if (current?.status !== 'scheduled') return false
+        replace({ ...d, appointments: d.appointments.map(item => item === current ? { ...item, status } : item) })
+        return true
+      },
       saveService: (input, id) => {
         const d = dataRef.current
         const environment = getNetwork()
@@ -1500,6 +1535,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Toda a validação e a mutação acontecem DENTRO do updater, contra o estado autoritativo
         // (dataRef.current via `apply`): nada de snapshot desatualizado. Execução atômica.
         set((d) => {
+          const appointment = input.appointmentId === undefined ? undefined : d.appointments.find(item =>
+            item.id === input.appointmentId && item.environment === env)
+          if (input.appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
+              appointment.customerId !== input.customerId || !input.items.some(item => item.serviceId === appointment.serviceId) ||
+              !d.contacts.some(item => item.id === appointment.customerId && item.kind === 'customer' && item.environment === env))) {
+            toast.error(t('Confira o atendimento, o cliente e o serviço antes de registrar a venda.', 'Check the appointment, customer, and service before recording the sale.'))
+            return d
+          }
           // Idempotência por intenção: a mesma chave não gera duas vendas.
           if (input.intentId && d.sales.some((s) => s.intentId === input.intentId)) {
             toast.error(t('Operação já registrada.', 'Operation already recorded.'))
@@ -1592,6 +1635,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ]
           }
           const sale: Sale = { id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          if (appointment) {
+            sale.appointmentId = appointment.id
+            next.appointments = d.appointments.map(item => item === appointment ? { ...item, saleId } : item)
+          }
           next.sales = [sale, ...d.sales]
           result = { ok: true, saleId, ...(accountId ? { accountId } : {}) }
           return next
@@ -2451,6 +2498,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return {
               ...d,
               services: keep(d.services),
+              appointments: keep(d.appointments),
               supplierCostTables: keep(d.supplierCostTables),
               products: keep(d.products),
               moves: keep(d.moves),

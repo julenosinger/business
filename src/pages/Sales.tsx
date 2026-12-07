@@ -49,19 +49,34 @@ export function Sales() {
   const [cart, setCart] = useState<Record<string, number>>({})
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [customerId, setCustomerId] = useState('')
+  const [appointmentId, setAppointmentId] = useState<string>()
   const [method, setMethod] = useState<PayMethod>('pix')
   const [dueDate, setDueDate] = useState(addDays(today(), 30))
   const [salesFilter, setSalesFilter] = useState<{ id: string; name: string } | null>(null)
   const [chargeAccount, setChargeAccount] = useState<string | null>(null)
-  const [intentId, setIntentId] = useState(() => crypto.randomUUID())
+  const [intentId, setIntentId] = useState<string>(() => crypto.randomUUID())
 
   const customers = contactsForEnvironment(data, network).filter((c) => c.kind === 'customer')
+
+  const appointment = data.appointments.find(item => item.id === appointmentId && item.environment === network)
 
   // Consome a intenção de navegação vinda de um perfil (uma única vez por navegação).
   const [seenIntent, setSeenIntent] = useState<ProfileIntent | null>(null)
   if (profileIntent && profileIntent !== seenIntent) {
     setSeenIntent(profileIntent)
-    if (profileIntent.kind === 'sale') {
+    if (profileIntent.kind === 'appointment') {
+      const target = data.appointments.find(item => item.id === profileIntent.appointmentId && item.environment === network)
+      const service = catalogServices.find(item => item.active && item.id === target?.serviceId)
+      if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
+        setAppointmentId(target.id)
+        setCustomerId(target.customerId)
+        setCart({ [service.key]: 1 })
+        setDrafts({})
+        setPriceMode('retail')
+        setCatalogTab('services')
+        setIntentId('appointment:' + target.id)
+      }
+    } else if (profileIntent.kind === 'sale') {
       if (customers.some((c) => c.id === profileIntent.customerId)) setCustomerId(profileIntent.customerId)
     } else if (profileIntent.kind === 'sales') {
       if (customers.some((c) => c.id === profileIntent.customerId)) setSalesFilter({ id: profileIntent.customerId, name: profileIntent.customerName })
@@ -83,6 +98,8 @@ export function Sales() {
     const p = catalog.find((x) => x.key === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
   })
+  const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
+    !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
   const breakdown = saleBreakdown(lines, data.settings.currency)
   const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
@@ -161,8 +178,9 @@ export function Sales() {
   }
 
   const finish = () => {
-    if (lines.length === 0 || total === null || overStock || hasInvalidQty) return
+    if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable) return
     const result = recordSale({
+      appointmentId,
       customerId: customerId || undefined,
       method,
       dueDate: method === 'prazo' ? dueDate : undefined,
@@ -177,6 +195,7 @@ export function Sales() {
     setCart({})
     setDrafts({})
     setCustomerId('')
+    setAppointmentId(undefined)
     setIntentId(crypto.randomUUID())
     if (method === 'usdc' && result.accountId) {
       // Venda em USDC: a obrigação fica pendente até a Treasury confirmar o recebimento.
@@ -349,6 +368,17 @@ export function Sales() {
           )}
 
           <div className="mt-4 space-y-3">
+            {appointmentId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <Badge tone="accent">{appointment?.serviceName ?? t('Atendimento indisponível', 'Appointment unavailable')}</Badge>
+              <Button small variant="ghost" onClick={() => {
+                setAppointmentId(undefined)
+                setCart({})
+                setDrafts({})
+                setCustomerId('')
+                setIntentId(crypto.randomUUID())
+                go('agenda')
+              }}>{t('Voltar à agenda', 'Back to appointments')}</Button>
+            </div>}
             <div>
               <span className="label mb-1.5 block">{t('Preço de venda', 'Sale price')}</span>
               <PillTabs label={t('Preço de venda', 'Sale price')} value={priceMode} onChange={setPriceMode} items={[
@@ -357,7 +387,7 @@ export function Sales() {
               ]} />
             </div>
             <Field label={t('Cliente', 'Customer')}>
-              <select className={inputCls} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+              <select className={inputCls} disabled={appointmentId !== undefined} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
                 <option value="">{t('Consumidor final', 'Walk-in customer')}</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -382,7 +412,8 @@ export function Sales() {
             <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
           {total === null && <p className="mt-2 text-xs text-bad">{t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.')}</p>}
-          <Button className="mt-3 w-full" disabled={lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
+          {appointmentUnavailable && <p className="mt-2 text-xs text-bad">{t('Inclua o serviço do atendimento ou volte à agenda.', 'Include the scheduled service or return to appointments.')}</p>}
+          <Button className="mt-3 w-full" disabled={appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
             <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
