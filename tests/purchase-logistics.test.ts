@@ -468,3 +468,33 @@ describe('custos de compra por fornecedor', () => {
     })
   }
 })
+
+test('receber uma compra após vender por peso preserva os gramas restantes', () => {
+  const { store, unmount } = renderStore()
+  try {
+    const supplierId = addSupplier(store)
+    const productId = commit(store, s => s.addProduct({
+      sku: 'KG', name: 'Castanhas', category: 'Geral', unit: 'kg', saleByWeight: true,
+      cost: 20, price: 40, stock: 1, minStock: 0,
+    }))
+    const sale = commit(store, s => s.recordSale({ method: 'pix', items: [
+      { productId, qty: 0.1, price: 40 }, { productId, qty: 0.251, price: 40 },
+    ] }))
+    expect(sale.ok).toBe(true)
+    expect(store().data.products[0]?.stock).toBe(0.649)
+    expect(commit(store, s => s.recordPurchase({
+      supplierId, paidNow: false, dueDate: '2026-12-31', awaitReceipt: true,
+      items: [{ productId, qty: 2, cost: 20 }],
+    }))).toBe(true)
+    const shipment = store().data.shipments.find(s => s.orderRef?.kind === 'purchase')!
+    expect(commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      lines: shipment.items.map(i => ({ itemId: i.id, receivedQty: i.qty, damagedQty: 0 })), notes: '',
+    })).ok).toBe(true)
+    expect(store().data.products[0]?.stock).toBe(2.649)
+    expect(store().data.products[0]?.cost).toBe(20)
+    commit(store, s => s.cancelSale(store().data.sales[0]!.id))
+    expect(store().data.products[0]?.stock).toBe(3)
+  } finally {
+    unmount()
+  }
+})

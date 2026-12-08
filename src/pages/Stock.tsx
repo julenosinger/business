@@ -27,6 +27,7 @@ interface Form {
   subcategory: string
   barcode: string
   unit: string
+  saleByWeight: boolean
   description: string
   active: boolean
   referenceCost: string
@@ -59,7 +60,7 @@ interface Form {
 }
 
 const blank: Form = {
-  name: '', sku: '', brand: '', manufacturer: '', category: '', subcategory: '', barcode: '', unit: 'un', description: '', active: true,
+  name: '', sku: '', brand: '', manufacturer: '', category: '', subcategory: '', barcode: '', unit: 'un', saleByWeight: false, description: '', active: true,
   referenceCost: '', cost: '', price: '', wholesalePrice: '', stock: '0', minStock: '0', maxStock: '', reorderPoint: '', location: '', storageUnit: '',
   primarySupplierId: '', alternateSupplierIds: [], supplierSku: '', purchasePrice: '', leadTimeDays: '', minOrderQty: '',
   netWeight: '', grossWeight: '', height: '', width: '', depth: '', unitsPerPackage: '', storageConditions: '',
@@ -68,7 +69,7 @@ const blank: Form = {
 
 const fromProduct = (p: Product): Form => ({
   name: p.name, sku: p.sku, brand: p.brand ?? '', manufacturer: p.manufacturer ?? '', category: p.category, subcategory: p.subcategory ?? '',
-  barcode: p.barcode ?? '', unit: p.unit, description: p.description ?? '', active: p.active !== false,
+  barcode: p.barcode ?? '', unit: p.unit, saleByWeight: p.saleByWeight === true, description: p.description ?? '', active: p.active !== false,
   referenceCost: p.referenceCost !== undefined ? String(p.referenceCost) : '', cost: String(p.cost), price: String(p.price),
   wholesalePrice: p.wholesalePrice !== undefined ? String(p.wholesalePrice) : '', stock: String(p.stock), minStock: String(p.minStock),
   maxStock: p.maxStock !== undefined ? String(p.maxStock) : '', reorderPoint: p.reorderPoint !== undefined ? String(p.reorderPoint) : '',
@@ -104,8 +105,14 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
     setOpeningDoc('')
     setForm(editing ? fromProduct(editing) : blank)
   }
-  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
-  const setSelect = (k: keyof Form) => (e: React.ChangeEvent<HTMLSelectElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value
+    setForm(f => ({ ...f, [k]: value }))
+  }
+  const setSelect = (k: keyof Form) => (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const value = e.target.value
+    setForm(f => ({ ...f, [k]: value }))
+  }
   const toggleAlt = (id: string) =>
     setForm((f) => ({ ...f, alternateSupplierIds: f.alternateSupplierIds.includes(id) ? f.alternateSupplierIds.filter((x) => x !== id) : [...f.alternateSupplierIds, id] }))
 
@@ -125,7 +132,8 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
       category: form.category.trim() || 'Geral',
       subcategory: form.subcategory.trim() || undefined,
       barcode: form.barcode.trim() || undefined,
-      unit: form.unit.trim() || 'un',
+      unit: form.saleByWeight ? 'kg' : form.unit.trim() || 'un',
+      saleByWeight: form.saleByWeight,
       description: form.description.trim() || undefined,
       active: form.active,
       price,
@@ -209,8 +217,20 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
           <Field label={t('Subcategoria', 'Subcategory')}>
             <input className={inputCls} value={form.subcategory} onChange={set('subcategory')} />
           </Field>
+          <Field label={t('Modo de venda', 'Selling mode')} hint={editing && editing.unit !== 'kg'
+            ? t('Produtos já cadastrados podem usar o modo por peso quando a unidade é kg.', 'Existing products can use weight mode when their unit is kg.')
+            : undefined}>
+            <select className={inputCls} value={form.saleByWeight ? 'weight' : 'unit'}
+              onChange={(e) => {
+                const saleByWeight = e.target.value === 'weight'
+                setForm(f => ({ ...f, saleByWeight, unit: saleByWeight ? 'kg' : f.unit }))
+              }}>
+              <option value="unit">{t('Por unidade', 'By unit')}</option>
+              <option value="weight" disabled={!!editing && editing.unit !== 'kg'}>{t('Por peso (kg)', 'By weight (kg)')}</option>
+            </select>
+          </Field>
           <Field label={t('Unidade de medida', 'Unit of measure')}>
-            <input className={inputCls} value={form.unit} onChange={set('unit')} />
+            <input className={inputCls} value={form.unit} readOnly={form.saleByWeight || editing?.saleByWeight === true} onChange={set('unit')} />
           </Field>
           <div className="col-span-2">
             <Field label={t('Descrição', 'Description')}>
@@ -229,13 +249,13 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
           <Field label={t('Custo de referência comercial', 'Commercial reference cost')}>
             <input className={inputCls} inputMode="decimal" value={form.referenceCost} onChange={set('referenceCost')} placeholder="0,00" />
           </Field>
-          <Field label={t('Custo médio contábil', 'Average accounting cost')} hint={editing ? t('Atualizado pelas compras (custo médio ponderado).', 'Updated by purchases (weighted average cost).') : t('Custo inicial (atualizado pelas compras).', 'Initial cost (updated by purchases).')}>
+          <Field label={t('Custo médio contábil', 'Average accounting cost') + (form.saleByWeight ? ' / kg' : '')} hint={editing ? t('Atualizado pelas compras (custo médio ponderado).', 'Updated by purchases (weighted average cost).') : t('Custo inicial (atualizado pelas compras).', 'Initial cost (updated by purchases).')}>
             <input className={inputCls} inputMode="decimal" value={form.cost} onChange={set('cost')} readOnly={!!editing} disabled={!!editing} placeholder="0,00" />
           </Field>
-          <Field label={t('Preço de venda', 'Sale price')}>
+          <Field label={t('Preço de venda', 'Sale price') + (form.saleByWeight ? ' / kg' : '')}>
             <input className={inputCls} inputMode="decimal" value={form.price} onChange={set('price')} placeholder="0,00" />
           </Field>
-          <Field label={t('Preço de atacado', 'Wholesale price')}>
+          <Field label={t('Preço de atacado', 'Wholesale price') + (form.saleByWeight ? ' / kg' : '')}>
             <input className={inputCls} inputMode="decimal" value={form.wholesalePrice} onChange={set('wholesalePrice')} placeholder="0,00" />
           </Field>
           <div className="col-span-2 grid grid-cols-3 gap-2 rounded-xl bg-fill/5 p-3 text-sm">
@@ -411,7 +431,7 @@ function MoveModal({ target, onClose }: { target: { product: Product; kind: 'in'
       {target ? (
         <div className="space-y-3">
           <p className="text-sm text-muted">
-            {target.product.name} · {t('estoque atual', 'current stock')}: <b className="text-ink">{num(target.product.stock)}</b>
+            {target.product.name} · {t('estoque atual', 'current stock')}: <b className="text-ink">{num(target.product.stock, target.product.saleByWeight ? 3 : 2)}</b>
           </p>
           <Field label={kind === 'adjust' ? t('Nova quantidade', 'New quantity') : t('Quantidade', 'Quantity')} hint={tooMuch ? t('Quantidade maior que o estoque disponível.', 'Quantity exceeds available stock.') : undefined}>
             <input className={inputCls} inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />
@@ -445,7 +465,7 @@ function HistoryModal({ product, onClose }: { product: Product | null; onClose: 
       {product ? (
         <div>
           <p className="mb-3 text-sm text-muted">
-            {product.name} · {t('estoque atual', 'current stock')}: <b className="text-ink">{num(product.stock)}</b>
+            {product.name} · {t('estoque atual', 'current stock')}: <b className="text-ink">{num(product.stock, product.saleByWeight ? 3 : 2)}</b>
           </p>
           {moves.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted">{t('Nenhuma movimentação registrada para este produto.', 'No movements recorded for this product.')}</p>
@@ -470,7 +490,7 @@ function HistoryModal({ product, onClose }: { product: Product | null; onClose: 
                     </td>
                     <td className={`${td} num text-right`}>
                       {m.kind === 'in' ? '+' : m.kind === 'out' ? '-' : '='}
-                      {num(m.qty)}
+                      {num(m.qty, product.saleByWeight ? 3 : 2)}
                     </td>
                     <td className={`${td} max-w-[260px] truncate`}>{m.note}</td>
                   </tr>
@@ -594,7 +614,7 @@ export function Stock() {
                 <ArrowDownToLine size={13} className="text-warn" />
                 <span className="max-w-[180px] truncate">{p.name}</span>
                 <span className="num text-warn">
-                  {num(p.stock)}/{num(p.minStock)}
+                  {num(p.stock, p.saleByWeight ? 3 : 2)}/{num(p.minStock)}
                 </span>
               </button>
             ))}
@@ -702,7 +722,7 @@ export function Stock() {
                         </td>
                         <td className={td}>{p.category}</td>
                         <td className={`${td} num text-right`}>
-                          {isLow ? <Badge tone="bad">{num(p.stock)} {p.unit}</Badge> : `${num(p.stock)} ${p.unit}`}
+                          {isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : `${num(p.stock, p.saleByWeight ? 3 : 2)} ${p.unit}`}
                           {level(p)}
                         </td>
                         <td className={`${td} num text-right`}>{money(p.cost)}</td>
@@ -733,7 +753,7 @@ export function Stock() {
                         </p>
                       </div>
                       <div className="shrink-0 text-right">
-                        {isLow ? <Badge tone="bad">{num(p.stock)} {p.unit}</Badge> : <span className="num text-sm font-semibold">{num(p.stock)} {p.unit}</span>}
+                        {isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : <span className="num text-sm font-semibold">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</span>}
                         {level(p)}
                       </div>
                     </div>

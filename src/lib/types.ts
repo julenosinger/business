@@ -16,6 +16,7 @@ export interface SupplierCostTable {
 }
 
 export interface Product {
+  saleByWeight?: boolean
   id: string
   sku: string
   name: string
@@ -279,6 +280,7 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  quantityUnit?: 'kg'
   name: string
   qty: number
   price: number

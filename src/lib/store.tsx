@@ -1,3 +1,4 @@
+import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
 import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
@@ -991,6 +992,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       data,
       addProduct: (p, classifyOpening = true, document) => {
         const env = getNetwork()
+        if (p.saleByWeight && p.unit !== 'kg') {
+          toast.error(t('A venda por peso usa quilogramas (kg).', 'Sales by weight use kilograms (kg).'))
+          return ''
+        }
         const sku = p.sku.trim()
         const skuTaken = dataRef.current.products.some((x) => sku !== '' && x.sku === sku && x.environment === env)
         const { ok, errors } = validateProduct({ ...p, sku }, env, skuTaken)
@@ -1039,6 +1044,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         const merged = { ...cur, ...patch, environment: cur.environment }
+        if ((merged.saleByWeight && (merged.unit !== 'kg' || cur.unit !== 'kg')) ||
+          (cur.saleByWeight && merged.unit !== 'kg')) {
+          toast.error(t('Use um produto cadastrado em kg para vender por peso.', 'Use a product registered in kg to sell by weight.'))
+          return false
+        }
         const skuTaken = dataRef.current.products.some((x) => x.id !== id && merged.sku.trim() !== '' && x.sku === merged.sku.trim() && x.environment === cur.environment)
         const { ok, errors } = validateProduct(merged, getNetwork(), skuTaken)
         if (!ok) {
@@ -1072,7 +1082,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
             ),
             moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
               ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
@@ -1539,7 +1549,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
             products: d.products.map((p) => {
               const it = sale.items.find((i) => i.productId === p.id)
-              return it ? { ...p, stock: p.stock + it.qty } : p
+              return it ? { ...p, stock: it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, it.qty) : p.stock + it.qty } : p
             }),
             moves: [
               ...sale.items.flatMap((i) => i.productId === undefined ? [] : [{
@@ -1602,10 +1612,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           // Consolida produtos repetidos: a quantidade TOTAL por produto é validada contra o estoque.
           const grouped = new Map<string, SaleInput['items'][number]>()
+          const weightedProducts = new Set(d.products.filter(p => p.saleByWeight && p.unit === 'kg').map(p => p.id))
           for (const it of workOrder?.items ?? input.items) {
+            const weighted = it.serviceId === undefined && it.productId !== undefined && weightedProducts.has(it.productId)
+            if (weighted && (weightInGrams(it.qty) === null || it.qty <= 0)) {
+              toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
+              return d
+            }
             const key = JSON.stringify([it.productId, it.serviceId])
             const previous = grouped.get(key)
-            grouped.set(key, previous ? { ...previous, qty: previous.qty + it.qty } : it)
+            grouped.set(key, previous ? { ...previous, qty: weighted ? adjustWeightStock(previous.qty, it.qty) : previous.qty + it.qty } : it)
           }
           const customer = d.contacts.find((c) => c.id === input.customerId)
           if (customer && customer.environment && customer.environment !== env) {
@@ -1615,7 +1631,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const items: SaleItem[] = []
           for (const line of grouped.values()) {
             const { productId, serviceId, qty, price } = line
-            if (!Number.isSafeInteger(qty) || qty <= 0) {
+            const weighted = serviceId === undefined && productId !== undefined && weightedProducts.has(productId)
+            if (qty <= 0 || (weighted ? weightInGrams(qty) === null : !Number.isSafeInteger(qty))) {
               toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
               return d
             }
@@ -1641,7 +1658,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost })
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost, ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
           const date = today()
           const saleId = uid()
@@ -1656,7 +1673,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ...d,
             products: d.products.map((p) => {
               const it = items.find((i) => i.productId === p.id)
-              return it ? { ...p, stock: Math.max(0, p.stock - it.qty) } : p
+              return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
             moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
@@ -1772,7 +1789,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const consolidated = new Map<string, { qty: number; value: number }>()
           for (const it of input.items) {
             const cur = consolidated.get(it.productId) ?? { qty: 0, value: 0 }
-            cur.qty += it.qty
+            cur.qty = products.get(it.productId)?.saleByWeight ? adjustWeightStock(cur.qty, it.qty) : cur.qty + it.qty
             cur.value += it.qty * it.cost
             consolidated.set(it.productId, cur)
           }
@@ -1807,7 +1824,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
-                  return c ? { ...p, stock: p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
+                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
                 }),
             moves: awaiting
               ? d.moves

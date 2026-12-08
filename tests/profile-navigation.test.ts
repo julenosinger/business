@@ -693,3 +693,80 @@ test('equipamentos do PDV preserva o carrinho ao escolher o formato do comprovan
     unmount()
   }
 })
+
+test('o PDV digita peso em kg, aplica atacado e mantém a quantidade de produtos vendidos por unidade', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { saleNote } = await import('../src/lib/note')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'KG', name: 'Castanhas', category: 'Geral', unit: 'kg', saleByWeight: true,
+        stock: 1.001, minStock: 0, cost: 20, price: 40, wholesalePrice: 30 })
+      store().addProduct({ sku: 'UN', name: 'Sacola', category: 'Geral', unit: 'un',
+        stock: 2, minStock: 0, cost: 1, price: 2 })
+    })
+    clickLabel(container, 'Castanhas')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const finish = [...cart.querySelectorAll('button')].find(button => button.textContent?.includes('Registrar e confirmar pagamento'))!
+    const weight = cart.querySelector<HTMLInputElement>('[aria-label="Peso de Castanhas (kg)"]')!
+    const changeWeight = (value: string) => React.act(() => { weight.value = value; Simulate.change(weight) })
+    expect(finish.disabled).toBe(true)
+    for (const invalid of ['0', '0,3501', '1,002', '3e-1']) {
+      changeWeight(invalid)
+      expect(finish.disabled).toBe(true)
+    }
+    changeWeight('0,350')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(14))
+    clickLabel(cart, 'Atacado')
+    expect(weight.value).toBe('0,350')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    clickLabel(container, 'Sacola')
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    const sale = store().data.sales[0]!
+    expect(sale.items[0]).toMatchObject({ qty: 0.35, quantityUnit: 'kg', price: 30 })
+    expect(sale.items[1]).toMatchObject({ qty: 1, price: 2 })
+    expect(sale.total).toBe(12.5)
+    expect(saleNote(sale, store().data.settings)).toContain('0,350 kg')
+    expect(saleNote(sale, store().data.settings)).toContain('/kg')
+    expect(store().data.products.find(p => p.sku === 'KG')?.stock).toBe(0.651)
+    expect(store().data.products.find(p => p.sku === 'UN')?.stock).toBe(1)
+    React.act(() => { store().cancelSale(sale.id) })
+    expect(store().data.products.find(p => p.sku === 'KG')?.stock).toBe(1.001)
+    expect(store().data.products.find(p => p.sku === 'UN')?.stock).toBe(2)
+  } finally {
+    unmount()
+  }
+})
+
+test('o cadastro do estoque salva um produto vendido por kg e carrega o modo após recarga', async () => {
+  const { Stock } = await import('../src/pages/Stock')
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Stock))
+  try {
+    clickLabel(container, 'Novo produto')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    const field = (label: string) => [...dialog().querySelectorAll('label')].find(el => el.textContent?.startsWith(label))!
+    const change = (input: HTMLInputElement | HTMLSelectElement, value: string) =>
+      React.act(() => { input.value = value; Simulate.change(input) })
+    change(field('Nome').querySelector('input')!, 'Café a granel')
+    const mode = field('Modo de venda').querySelector('select')!
+    expect(mode.value).toBe('unit')
+    change(mode, 'weight')
+    const unit = field('Unidade de medida').querySelector('input')!
+    expect(unit.value).toBe('kg')
+    expect(unit.readOnly).toBe(true)
+    clickLabel(dialog(), 'Preços')
+    change(field('Preço de venda').querySelector('input')!, '40')
+    clickLabel(dialog(), 'Salvar')
+    expect(store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40 })
+  } finally {
+    unmount()
+  }
+  const reloaded = renderPage(React.createElement(Stock))
+  try {
+    expect(reloaded.store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40 })
+  } finally {
+    reloaded.unmount()
+  }
+})

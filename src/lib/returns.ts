@@ -1,3 +1,4 @@
+import { adjustWeightStock } from './quantity'
 // Logística reversa (fase 1C): autorização de devolução (RMA), remessa de retorno, inspeção e resolução. Módulo puro.
 //
 // Regras de segurança do estoque:
@@ -158,7 +159,7 @@ export function inspectReturn(d: AppData, id: string, input: InspectionInput, no
     if (!line?.productId) continue
     const productId = line.productId
     if (!products.some((p) => p.id === productId)) return fail('unknown_product')
-    products = products.map((p) => (p.id === productId ? { ...p, stock: round2(p.stock + l.receivedQty) } : p))
+    products = products.map((p) => (p.id === productId ? { ...p, stock: p.saleByWeight && p.unit === 'kg' ? adjustWeightStock(p.stock, l.receivedQty) : round2(p.stock + l.receivedQty) } : p))
     moves.push({ id: uid(), productId, kind: 'in', qty: l.receivedQty, date: today, note: `${cur.id} · ${cur.shipmentId}` })
     restocked.push({ productId, qty: l.receivedQty })
   }

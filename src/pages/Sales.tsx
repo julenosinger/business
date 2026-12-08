@@ -18,10 +18,14 @@ import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, 
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { orderItemKey } from '@/lib/work-orders'
-import { quantityError, type QuantityError } from '@/lib/quantity'
-import { t } from '@/lib/i18n'
+import { quantityError, weightQuantityError, type QuantityError } from '@/lib/quantity'
+import { locale, t } from '@/lib/i18n'
 import type { PayMethod, Sale } from '@/lib/types'
 import { openNote, saleNote } from '@/lib/note'
+
+const formatWeight = (kg: number) => kg.toLocaleString(locale(), { minimumFractionDigits: 3 })
+const cartQuantityError = (raw: string, stock: number, byWeight: boolean) =>
+  byWeight ? weightQuantityError(raw, stock) : quantityError(raw, stock)
 
 const methods = (): { id: PayMethod; label: string }[] => [
   { id: 'pix', label: 'Pix' },
@@ -39,11 +43,11 @@ export function Sales() {
   const [paper, setPaper] = useState(getReceiptPaper)
   const [priceMode, setPriceMode] = useState<SalePriceMode>('retail')
   const catalogProducts = useMemo(() => productsForEnvironment(data, network).map(p => ({
-    ...p, key: JSON.stringify(['product', p.id]), service: undefined, ...salePrice(p, priceMode),
+    ...p, byWeight: p.saleByWeight === true && p.unit === 'kg', key: JSON.stringify(['product', p.id]), service: undefined, ...salePrice(p, priceMode),
   })), [data, network, priceMode])
   const [catalogTab, setCatalogTab] = useState<'products' | 'services'>('products')
   const catalogServices = data.services.filter(service => service.environment === network).map(service => ({
-    ...service, service, key: JSON.stringify(['service', service.id]), unitPrice: service.price,
+    ...service, service, byWeight: false, key: JSON.stringify(['service', service.id]), unitPrice: service.price,
     stock: service.active ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
   }))
   const catalog = [...catalogProducts, ...catalogServices]
@@ -129,11 +133,11 @@ export function Sales() {
   const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
   const overStock = lines.some((l) => l.qty > l.p.stock)
-  const itemCount = lines.reduce((s, l) => s + l.qty, 0)
+  const itemCount = lines.reduce((s, l) => s + (l.p.byWeight ? 1 : l.qty), 0)
   // Linhas com quantidade digitada inválida (vazio/zero/negativo/científico/acima do estoque) bloqueiam a finalização.
   const invalidLines = lines.filter((l) => {
     const raw = drafts[l.p.key]
-    return raw !== undefined && quantityError(raw, l.p.stock) !== null
+    return raw !== undefined && cartQuantityError(raw, l.p.stock, l.p.byWeight) !== null
   })
   const hasInvalidQty = invalidLines.length > 0
 
@@ -160,6 +164,11 @@ export function Sales() {
   const add = (id: string) => {
     const p = catalog.find((x) => x.key === id)
     if (workOrderId || !p) return
+    if (p.byWeight) {
+      setCart(c => id in c ? c : { ...c, [id]: 0 })
+      setDrafts(d => id in cart ? d : { ...d, [id]: '' })
+      return
+    }
     clearDraft(id)
     setCart((c) => ({ ...c, [id]: Math.min(p.stock, (c[id] ?? 0) + 1) }))
   }
@@ -178,8 +187,8 @@ export function Sales() {
     if (workOrderId || !p) return
     setDrafts((d) => ({ ...d, [id]: raw }))
     // Só aplica ao carrinho valores VÁLIDOS; valores inválidos mantêm a última quantidade válida e bloqueiam a finalização.
-    if (quantityError(raw, p.stock) === null) {
-      const n = Number(raw.trim())
+    if (cartQuantityError(raw, p.stock, p.byWeight) === null) {
+      const n = Number(raw.trim().replace(',', '.'))
       setCart((c) => ({ ...c, [id]: n }))
     }
   }
@@ -187,20 +196,20 @@ export function Sales() {
   // Perder o foco NÃO descarta uma edição inválida: o valor e a mensagem permanecem visíveis até correção
   // (digitar valor válido) ou cancelamento explícito (Escape reverte para a última quantidade válida).
   const qtyKeyDown = (id: string, e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') clearDraft(id)
+    if (e.key === 'Escape' && cart[id] > 0) clearDraft(id)
     else if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
   }
 
-  const qtyMessage = (err: QuantityError): string => {
+  const qtyMessage = (err: QuantityError, byWeight = false): string => {
     switch (err) {
       case 'empty':
-        return t('Informe a quantidade.', 'Enter a quantity.')
+        return byWeight ? t('Informe o peso em kg.', 'Enter the weight in kg.') : t('Informe a quantidade.', 'Enter a quantity.')
       case 'zero':
         return t('A quantidade deve ser maior que zero.', 'Quantity must be greater than zero.')
       case 'over_stock':
         return t('Quantidade acima do estoque disponível.', 'Quantity exceeds available stock.')
       default:
-        return t('Quantidade inválida (use um número inteiro).', 'Invalid quantity (use a whole number).')
+        return byWeight ? t('Use até três casas decimais.', 'Use up to three decimal places.') : t('Quantidade inválida (use um número inteiro).', 'Invalid quantity (use a whole number).')
     }
   }
 
@@ -329,15 +338,15 @@ export function Sales() {
                     return (
                       <button
                         key={p.id}
-                        disabled={!!workOrderId || out || inCart >= p.stock}
+                        disabled={!!workOrderId || out || inCart >= p.stock || (p.byWeight && p.key in cart)}
                         onClick={() => add(p.key)}
                         className={`relative flex min-h-24 flex-col items-start justify-between rounded-2xl border bg-fill/5 p-3 text-left transition hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-50 ${inCart > 0 ? 'border-violet/60 bg-violet/10' : 'border-line'}`}
                       >
-                        {inCart > 0 ? <span className="absolute right-2 top-2 rounded-full bg-violet px-2 py-0.5 text-xs font-bold text-accent-ink">{inCart}</span> : null}
+                        {inCart > 0 ? <span className="absolute right-2 top-2 rounded-full bg-violet px-2 py-0.5 text-xs font-bold text-accent-ink">{p.byWeight ? formatWeight(inCart) + ' kg' : inCart}</span> : null}
                         <span className="pr-6 text-sm font-semibold leading-snug">{p.name}</span>
                         <span>
-                          <span className="num block text-sm text-accent">{formatCurrency(p.unitPrice, data.settings.currency, 20)}</span>
-                          <span className={`text-xs ${low ? 'text-warn' : 'text-subtle'}`}>{out ? t('Sem estoque', 'Out of stock') : t(`${num(p.stock)} em estoque`, `${num(p.stock)} in stock`)}</span>
+                          <span className="num block text-sm text-accent">{formatCurrency(p.unitPrice, data.settings.currency, 20)}{p.byWeight ? '/kg' : ''}</span>
+                          <span className={`text-xs ${low ? 'text-warn' : 'text-subtle'}`}>{out ? t('Sem estoque', 'Out of stock') : t(`${p.byWeight ? formatWeight(p.stock) + ' kg' : num(p.stock)} em estoque`, `${p.byWeight ? formatWeight(p.stock) + ' kg' : num(p.stock)} in stock`)}</span>
                         </span>
                       </button>
                     )
@@ -359,40 +368,46 @@ export function Sales() {
           ) : (
             <ul className="mt-3 space-y-2">
               {lines.map((l, index) => {
-                const err = drafts[l.p.key] !== undefined ? quantityError(drafts[l.p.key], l.p.stock) : null
+                const err = drafts[l.p.key] !== undefined ? cartQuantityError(drafts[l.p.key], l.p.stock, l.p.byWeight) : null
                 return (
                   <li key={l.p.key} className="rounded-xl bg-fill/5 p-2">
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
                         <div className="num text-xs text-subtle">
-                          {formatCurrency(l.price, data.settings.currency, 20)} {t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
+                          {formatCurrency(l.price, data.settings.currency, 20)} {l.p.byWeight ? '/kg' : t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
-                      <button aria-label={t('Diminuir', 'Decrease')} disabled={!!workOrderId} onClick={() => dec(l.p.key)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+                      {!l.p.byWeight && <button aria-label={t('Diminuir', 'Decrease')} disabled={!!workOrderId} onClick={() => dec(l.p.key)} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
                         <Minus size={14} />
-                      </button>
+                      </button>}
                       <input
                         readOnly={!!workOrderId}
-                        value={drafts[l.p.key] ?? String(l.qty)}
+                        value={drafts[l.p.key] ?? (l.p.byWeight ? l.qty.toLocaleString(locale(), { useGrouping: false, minimumFractionDigits: 3 }) : String(l.qty))}
                         onChange={(e) => changeQty(l.p.key, e.target.value)}
                         onKeyDown={(e) => qtyKeyDown(l.p.key, e)}
                         onFocus={(e) => e.target.select()}
-                        inputMode="numeric"
-                        aria-label={t(`Quantidade de ${l.p.name}`, `Quantity of ${l.p.name}`)}
+                        inputMode={l.p.byWeight ? 'decimal' : 'numeric'}
+                        autoFocus={l.p.byWeight && l.qty === 0}
+                        placeholder={l.p.byWeight ? t('0,000', '0.000') : undefined}
+                        aria-label={l.p.byWeight ? t(`Peso de ${l.p.name} (kg)`, `Weight of ${l.p.name} (kg)`) : t(`Quantidade de ${l.p.name}`, `Quantity of ${l.p.name}`)}
                         aria-invalid={err !== null}
                         className={`num h-9 w-16 rounded-lg border bg-transparent text-center text-sm font-semibold outline-none focus:ring-2 focus:ring-violet/60 ${err ? 'border-bad text-bad' : 'border-line'}`}
                       />
-                      <button aria-label={t('Aumentar', 'Increase')} onClick={() => add(l.p.key)} disabled={!!workOrderId || l.qty >= l.p.stock} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-40">
+                      {l.p.byWeight && <span className="text-xs text-subtle">kg</span>}
+                      {!l.p.byWeight && <button aria-label={t('Aumentar', 'Increase')} onClick={() => add(l.p.key)} disabled={!!workOrderId || l.qty >= l.p.stock} className="flex size-9 items-center justify-center rounded-lg border border-line hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60 disabled:opacity-40">
                         <Plus size={14} />
-                      </button>
-                      <button aria-label={t('Remover', 'Remove')} disabled={!!workOrderId} onClick={() => setCart((c) => Object.fromEntries(Object.entries(c).filter(([k]) => k !== l.p.key)))} className="flex size-9 items-center justify-center rounded-lg text-bad hover:bg-bad/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+                      </button>}
+                      <button aria-label={t('Remover', 'Remove')} disabled={!!workOrderId} onClick={() => {
+                        clearDraft(l.p.key)
+                        setCart(c => Object.fromEntries(Object.entries(c).filter(([k]) => k !== l.p.key)))
+                      }} className="flex size-9 items-center justify-center rounded-lg text-bad hover:bg-bad/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
                         <Trash2 size={14} />
                       </button>
                     </div>
                     {l.p.service && <p className="mt-1.5 text-xs text-subtle">{(l.p.service.active || workOrderId) ? t('Serviço', 'Service') : t('Serviço indisponível. Remova do carrinho para continuar.', 'Service unavailable. Remove it from the cart to continue.')}</p>}
                     {l.p.retailFallback && <p className="mt-1.5 text-xs text-warn">{t('Sem preço de atacado · usando varejo', 'No wholesale price · using retail')}</p>}
-                    {err ? <p className="mt-1.5 text-xs text-bad">{qtyMessage(err)}</p> : null}
+                    {err ? <p className="mt-1.5 text-xs text-bad">{qtyMessage(err, l.p.byWeight)}</p> : null}
                   </li>
                 )
               })}

@@ -1,3 +1,4 @@
+import { adjustWeightStock } from './quantity'
 // Recebimento de mercadorias (fase 1B). É o único ponto da logística que soma estoque, e só depois de uma conferência validada.
 //
 // Regras:
@@ -259,7 +260,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       }
       products = products.map((p) =>
         p === product
-          ? { ...p, stock: round2(p.stock + addedQty), cost: weightedAverageFromValue(p.stock, p.cost, addedQty, value) }
+          ? { ...p, stock: p.saleByWeight && p.unit === 'kg' ? adjustWeightStock(p.stock, addedQty) : round2(p.stock + addedQty), cost: weightedAverageFromValue(p.stock, p.cost, addedQty, value) }
           : p,
       )
       moves.push({ id: uid(), productId: l.productId, kind: 'in', qty: addedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })

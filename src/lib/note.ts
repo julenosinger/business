@@ -28,6 +28,7 @@ export interface NoteItem {
   name: string
   sku?: string
   qty: number
+  quantityUnit?: 'kg'
   unitValue: number
   total: number
 }
@@ -142,8 +143,8 @@ function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a
         .map(
           (i, index) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
-            `<td class="num">${num(i.qty)}</td>` +
-            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind !== 'account' ? 20 : undefined)}</td>` +
+            `<td class="num">${i.quantityUnit === 'kg' ? i.qty.toLocaleString(locale(), { minimumFractionDigits: 3 }) + ' kg' : num(i.qty)}</td>` +
+            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind !== 'account' ? 20 : undefined)}${i.quantityUnit === 'kg' ? '/kg' : ''}</td>` +
             `<td class="num">${amounts ? formatMinorCurrency(amounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
@@ -236,7 +237,7 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: i.qty * i.price })),
+    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, total: i.qty * i.price })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
     environment: sale.environment,
   }, paper)
