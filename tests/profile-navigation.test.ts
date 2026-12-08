@@ -876,3 +876,60 @@ test('simular a balança preserva o peso manual e os registros da venda', async 
     unmount()
   }
 })
+
+test('a captura serial ignora leituras instáveis e só substitui o peso manual após confirmar', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'serial')
+  const chunks = ['US,0.250 kg\r\nST,0 g\r\nST,3', '50 g\r\n']
+  let closed = false
+  const readable = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk))
+      controller.close()
+    },
+  })
+  Object.defineProperty(navigator, 'serial', { configurable: true, value: {
+    requestPort: async () => ({
+      open: async ({ baudRate }: { baudRate: number }) => expect(baudRate).toBe(9600),
+      readable,
+      close: async () => { closed = true },
+    }),
+  } })
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'SER', name: 'Aveia', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1, minStock: 0, cost: 20, price: 40 })
+    })
+    clickLabel(container, 'Equipamentos do PDV')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog(), 'Salvar perfil serial')
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    clickLabel(container, 'Aveia')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const input = () => cart.querySelector<HTMLInputElement>('[aria-label="Peso de Aveia (kg)"]')!
+    React.act(() => {
+      input().value = '0,250'
+      Simulate.change(input())
+    })
+    const before = store().data
+    clickLabel(cart, 'Capturar peso')
+    await React.act(async () => {
+      const button = [...dialog().querySelectorAll('button')].find(b => b.textContent?.includes('Selecionar porta e ler'))!
+      button.click()
+    })
+    expect(closed).toBe(true)
+    expect(readable.locked).toBe(false)
+    expect(dialog().querySelector('[role="status"]')?.textContent).toBe('0,350 kg')
+    expect(input().value).toBe('0,250')
+    clickLabel(dialog(), 'Aplicar peso')
+    expect(Number(input().value.replace(',', '.'))).toBe(0.35)
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(14))
+    expect(store().data).toEqual(before)
+  } finally {
+    unmount()
+    if (previous) Object.defineProperty(navigator, 'serial', previous)
+    else Reflect.deleteProperty(navigator, 'serial')
+  }
+})

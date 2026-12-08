@@ -1,3 +1,5 @@
+import { SerialScaleCapture } from '@/components/SerialScaleCapture'
+import { SCALE_BAUD_RATES } from '@/lib/serial-scale'
 import { useState } from 'react'
 import { Printer, Scale } from 'lucide-react'
 import { PillTabs } from '@/components/ds/PillTabs'
@@ -11,15 +13,19 @@ export function paperLabel(paper: ReceiptPaper): string {
   return paper === 'a4' ? 'A4' : paper + ' mm'
 }
 
-export function PosEquipment({ paper, onPaper, onClose, labelFormat, onLabelFormat }: {
+export function PosEquipment({ paper, onPaper, onClose, labelFormat, onLabelFormat, baudRate, onBaudRate }: {
   paper: ReceiptPaper
   onPaper: (paper: ReceiptPaper) => void
   onClose: () => void
   labelFormat: WeightLabelFormat | null
   onLabelFormat: (format: WeightLabelFormat) => boolean
+  baudRate: number | null
+  onBaudRate: (rate: number | null) => boolean
 }) {
   const [prefix, setPrefix] = useState(labelFormat?.prefix ?? '')
   const [skuLength, setSkuLength] = useState(labelFormat?.skuLength ?? 5)
+  const [rate, setRate] = useState(baudRate ?? 9600)
+  const [serialMessage, setSerialMessage] = useState('')
   const [message, setMessage] = useState('')
   const format = { prefix, skuLength }
   const save = () => {
@@ -52,6 +58,35 @@ export function PosEquipment({ paper, onPaper, onClose, labelFormat, onLabelForm
         </div>
         <Button small variant="ghost" disabled={!isWeightLabelFormat(format)} onClick={save}>{t('Salvar formato', 'Save format')}</Button>
         {message && <p role="status" className="text-sm text-muted">{message}</p>}
+      </section>
+      <section className="space-y-3 border-t border-line pt-4">
+        <h3 className="font-semibold">{t('Balança serial', 'Serial scale')}</h3>
+        <p className="text-sm text-muted">{t(
+          'Perfil de texto contínuo, 8N1. A balança deve enviar linhas estáveis como ST,0.350 kg ou ST,350 g, terminadas por CR ou LF.',
+          'Continuous text profile, 8N1. The scale must send stable lines such as ST,0.350 kg or ST,350 g, terminated by CR or LF.',
+        )}</p>
+        <Field label={t('Velocidade da porta (baud)', 'Port speed (baud)')}>
+          <select className={inputCls} value={rate} onChange={event => {
+            setRate(Number(event.target.value))
+            setSerialMessage('')
+          }}>
+            {SCALE_BAUD_RATES.map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button small variant="ghost" onClick={() => setSerialMessage(onBaudRate(rate)
+            ? t('Perfil salvo neste navegador.', 'Profile saved in this browser.')
+            : t('O navegador bloqueou o salvamento.', 'The browser blocked saving.'))}>
+            {t('Salvar perfil serial', 'Save serial profile')}
+          </Button>
+          {baudRate !== null && <Button small variant="ghost" onClick={() => setSerialMessage(onBaudRate(null)
+            ? t('Perfil desativado.', 'Profile disabled.')
+            : t('O navegador bloqueou o salvamento.', 'The browser blocked saving.'))}>
+            {t('Desativar perfil', 'Disable profile')}
+          </Button>}
+        </div>
+        <SerialScaleCapture key={rate} baudRate={rate} />
+        {serialMessage && <p role="status" className="text-sm text-muted">{serialMessage}</p>}
       </section>
     </div>
   </Modal>

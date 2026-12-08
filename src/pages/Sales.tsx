@@ -1,3 +1,5 @@
+import { SerialScaleCapture } from '@/components/SerialScaleCapture'
+import { loadScaleBaudRate, saveScaleBaudRate } from '@/lib/serial-scale'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { BarChart3, CalendarDays, Check, Coins, FileText, Minus, Plus, Printer, Receipt, ScanBarcode, Search, Settings2, ShoppingCart, Tag, Trash2, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -41,6 +43,8 @@ export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
   const { go, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
+  const [baudRate, setBaudRate] = useState(loadScaleBaudRate)
+  const [serialTarget, setSerialTarget] = useState<string>()
   const [scaleTarget, setScaleTarget] = useState<string>()
   const [equipmentOpen, setEquipmentOpen] = useState(false)
   const [labelFormat, setLabelFormat] = useState(loadWeightLabelFormat)
@@ -131,6 +135,7 @@ export function Sales() {
     const p = catalog.find((x) => x.key === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
   })
+  const serialLine = !workOrderId && lines.find(line => line.p.key === serialTarget && line.p.byWeight)
   const scaleLine = !workOrderId && lines.find(line => line.p.key === scaleTarget && line.p.byWeight)
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
@@ -312,11 +317,23 @@ export function Sales() {
         </div>}
       />
       {equipmentOpen && <PosEquipment paper={paper} onPaper={value => { setPaper(value); saveReceiptPaper(value) }} onClose={() => setEquipmentOpen(false)}
+        baudRate={baudRate} onBaudRate={rate => {
+          if (!saveScaleBaudRate(rate)) return false
+          setBaudRate(rate)
+          return true
+        }}
         labelFormat={labelFormat} onLabelFormat={format => {
           if (!saveWeightLabelFormat(format)) return false
           setLabelFormat(format)
           return true
         }} />}
+      {serialLine && baudRate !== null && <Modal open title={t('Capturar peso', 'Capture weight')}
+        subtitle={serialLine.p.name} onClose={() => setSerialTarget(undefined)}>
+        <SerialScaleCapture key={serialLine.p.key} baudRate={baudRate} stock={serialLine.p.stock} onApply={kg => {
+          changeQty(serialLine.p.key, String(kg))
+          setSerialTarget(undefined)
+        }} />
+      </Modal>}
       {scaleLine && <ScaleCapture product={scaleLine.p.name} stock={scaleLine.p.stock}
         price={scaleLine.price} currency={data.settings.currency} onClose={() => setScaleTarget(undefined)} />}
       {labelOpen && <Modal open title={t('Ler etiqueta de peso', 'Scan weight label')} onClose={() => setLabelOpen(false)}>
@@ -464,6 +481,8 @@ export function Sales() {
                         <Trash2 size={14} />
                       </button>
                     </div>
+                    {l.p.byWeight && !workOrderId && baudRate !== null && <Button small variant="ghost" className="mt-2"
+                      onClick={() => setSerialTarget(l.p.key)}>{t('Capturar peso', 'Capture weight')}</Button>}
                     {l.p.byWeight && !workOrderId && <Button small variant="ghost" className="mt-2"
                       onClick={() => setScaleTarget(l.p.key)}>{t('Simular balança', 'Simulate scale')}</Button>}
                     {l.p.service && <p className="mt-1.5 text-xs text-subtle">{(l.p.service.active || workOrderId) ? t('Serviço', 'Service') : t('Serviço indisponível. Remova do carrinho para continuar.', 'Service unavailable. Remove it from the cart to continue.')}</p>}
