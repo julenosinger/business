@@ -185,3 +185,22 @@ test('comprovante compara totais históricos à precisão da moeda', () => {
   expect(note.querySelector('.divergence')?.textContent).toContain('0,01')
   expect(doc({ ...sale, total: 1 + Number.EPSILON }).querySelector('.divergence')).toBeNull()
 })
+
+test('comprovantes térmicos preservam os valores e a preferência fica restrita ao navegador', async () => {
+  const { getReceiptPaper, saveReceiptPaper } = await import('../src/lib/pos-equipment')
+  const { printTestNote } = await import('../src/lib/note')
+  const sale: Sale = { id: 'equipamento', date: '2026-12-08', method: 'pix', customerName: 'Ana', total: 14, cogs: 0,
+    items: [{ productId: 'castanha', name: 'Castanha', qty: 1, price: 14, cost: 0 }] }
+  expect(saleNote(sale, settings)).not.toContain('max-width: 54mm')
+  for (const [paper, width] of [['58', 54], ['80', 76]] as const) {
+    const html = saleNote(sale, settings, paper)
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    expect(doc.querySelector('.grand .num')?.textContent).toContain('14,00')
+    expect(html).toContain('max-width: ' + width + 'mm')
+    expect(printTestNote(paper)).toContain(paper + ' mm')
+    saveReceiptPaper(paper)
+    expect(getReceiptPaper()).toBe(paper)
+  }
+  localStorage.removeItem('gbos:pos-receipt-paper')
+  expect(getReceiptPaper()).toBe('a4')
+})

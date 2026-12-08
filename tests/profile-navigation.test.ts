@@ -668,3 +668,28 @@ test('a Agenda localiza o filtro e o formulário de data no idioma do app', asyn
     setLang('pt')
   }
 })
+
+test('equipamentos do PDV preserva o carrinho ao escolher o formato do comprovante', () => {
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().addProduct({ sku: 'CMP', name: 'Café', category: 'Geral', unit: 'un', cost: 2, price: 10, stock: 3, minStock: 0 })
+    })
+    clickLabel(container, 'Café')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    expect(cart.textContent).toContain('Café')
+    const before = store().data
+    clickLabel(container, 'Equipamentos do PDV')
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog, '80 mm')
+    expect(container.querySelector('[role=dialog] [aria-pressed="true"]')?.textContent).toBe('80 mm')
+    React.act(() => dialog.querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    expect(store().data).toEqual(before)
+    expect(cart.textContent).toContain('Café')
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales).toHaveLength(1)
+    expect(container.textContent).toContain('Imprimir comprovante · 80 mm')
+  } finally {
+    unmount()
+  }
+})

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
-import { BarChart3, CalendarDays, Check, Coins, FileText, Minus, Plus, Receipt, Search, ShoppingCart, Tag, Trash2, Undo2, X } from 'lucide-react'
+import { BarChart3, CalendarDays, Check, Coins, FileText, Minus, Plus, Printer, Receipt, Search, Settings2, ShoppingCart, Tag, Trash2, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, TableWrap, inputCls, td, th } from '@/components/ui'
 import { DateField } from '@/components/DateField'
@@ -8,6 +8,8 @@ import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
+import { PosEquipment, paperLabel } from '@/components/PosEquipment'
+import { getReceiptPaper, saveReceiptPaper } from '@/lib/pos-equipment'
 import { ChargeModal } from '@/components/ChargeModal'
 import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
@@ -33,6 +35,8 @@ export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
   const { go, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
+  const [equipmentOpen, setEquipmentOpen] = useState(false)
+  const [paper, setPaper] = useState(getReceiptPaper)
   const [priceMode, setPriceMode] = useState<SalePriceMode>('retail')
   const catalogProducts = useMemo(() => productsForEnvironment(data, network).map(p => ({
     ...p, key: JSON.stringify(['product', p.id]), service: undefined, ...salePrice(p, priceMode),
@@ -134,6 +138,7 @@ export function Sales() {
   const hasInvalidQty = invalidLines.length > 0
 
   const live = scopedSales.filter((s) => !s.canceledAt)
+  const latestSale = live[0]
   // Vendas exibidas na lista (filtro opcional por cliente, vindo do perfil).
   const shownSales = salesFilter ? scopedSales.filter((s) => s.customerId === salesFilter.id) : scopedSales
   const day = today()
@@ -244,7 +249,7 @@ export function Sales() {
   const noteButton = (s: Sale) => (
     <button
       aria-label={t('Nota / PDF', 'Note / PDF')}
-      onClick={() => openNote(saleNote(s, data.settings))}
+      onClick={() => openNote(saleNote(s, data.settings, paper))}
       className="flex size-9 items-center justify-center rounded-lg text-subtle hover:bg-fill/10 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
     >
       <FileText size={15} />
@@ -257,7 +262,9 @@ export function Sales() {
       <PageTop
         title={t('Vendas e PDV', 'Sales and POS')}
         subtitle={t('Registre vendas de produtos e serviços no balcão.', 'Record counter sales for products and services.')}
+        actions={<Button variant="ghost" onClick={() => setEquipmentOpen(true)}><Settings2 size={16} />{t('Equipamentos do PDV', 'POS equipment')}</Button>}
       />
+      {equipmentOpen && <PosEquipment paper={paper} onPaper={value => { setPaper(value); saveReceiptPaper(value) }} onClose={() => setEquipmentOpen(false)} />}
 
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(todaySales.reduce((s, x) => s + x.total, 0))} sub={saleCount(todaySales.length)} />
@@ -449,6 +456,14 @@ export function Sales() {
           </Button>
         </TCard>
       </div>
+
+      {latestSale && <TCard className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+        <PanelTitle icon={<Receipt size={18} />} title={t('Última venda', 'Last sale')}
+          subtitle={fmtDate(latestSale.date) + ' · ' + money(latestSale.total)} />
+        <Button variant="ghost" onClick={() => openNote(saleNote(latestSale, data.settings, paper))}>
+          <Printer size={16} />{t('Imprimir comprovante', 'Print receipt')} · {paperLabel(paper)}
+        </Button>
+      </TCard>}
 
       <TCard className="overflow-hidden">
         <div className="border-b border-line p-4 sm:px-5">
