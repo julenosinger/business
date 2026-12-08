@@ -832,3 +832,47 @@ test('o PDV lê uma etiqueta de peso configurada e só altera o carrinho até co
     unmount()
   }
 })
+
+test('simular a balança preserva o peso manual e os registros da venda', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'KG-SIM', name: 'Farinha', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1, minStock: 0, cost: 20, price: 40 })
+    })
+    clickLabel(container, 'Farinha')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const weight = cart.querySelector<HTMLInputElement>('[aria-label="Peso de Farinha (kg)"]')!
+    React.act(() => { weight.value = '0,250'; Simulate.change(weight) })
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10))
+    const before = store().data
+    clickLabel(cart, 'Simular balança')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog(), 'Simular leitura')
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain('0,350 kg')
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(money(14))
+    for (const [scenario, message] of [
+      ['unstable', 'Aguarde uma leitura estável.'],
+      ['zero', 'O peso deve ser maior que zero.'],
+      ['disconnected', 'Balança desconectada.'],
+    ]) {
+      React.act(() => {
+        const select = dialog().querySelector('select')!
+        select.value = scenario
+        Simulate.change(select)
+      })
+      clickLabel(dialog(), 'Simular leitura')
+      expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(message)
+    }
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    expect(weight.value).toBe('0,250')
+    expect(store().data).toEqual(before)
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]?.items[0]?.qty).toBe(0.25)
+    expect(store().data.products[0]?.stock).toBe(0.75)
+  } finally {
+    unmount()
+  }
+})

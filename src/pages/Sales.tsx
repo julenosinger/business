@@ -11,6 +11,7 @@ import { PillTabs } from '@/components/ds/PillTabs'
 import { PosEquipment, paperLabel } from '@/components/PosEquipment'
 import { getReceiptPaper, saveReceiptPaper } from '@/lib/pos-equipment'
 import { loadWeightLabelFormat, parseWeightLabel, saveWeightLabelFormat } from '@/lib/weight-label'
+import { ScaleCapture } from '@/components/ScaleCapture'
 import { ChargeModal } from '@/components/ChargeModal'
 import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
@@ -40,6 +41,7 @@ export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
   const { go, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
+  const [scaleTarget, setScaleTarget] = useState<string>()
   const [equipmentOpen, setEquipmentOpen] = useState(false)
   const [labelFormat, setLabelFormat] = useState(loadWeightLabelFormat)
   const [labelOpen, setLabelOpen] = useState(false)
@@ -129,6 +131,7 @@ export function Sales() {
     const p = catalog.find((x) => x.key === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
   })
+  const scaleLine = !workOrderId && lines.find(line => line.p.key === scaleTarget && line.p.byWeight)
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
   const workOrderUnavailable = workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' ||
@@ -314,6 +317,8 @@ export function Sales() {
           setLabelFormat(format)
           return true
         }} />}
+      {scaleLine && <ScaleCapture product={scaleLine.p.name} stock={scaleLine.p.stock}
+        price={scaleLine.price} currency={data.settings.currency} onClose={() => setScaleTarget(undefined)} />}
       {labelOpen && <Modal open title={t('Ler etiqueta de peso', 'Scan weight label')} onClose={() => setLabelOpen(false)}>
         <form className="space-y-3" onSubmit={event => { event.preventDefault(); applyWeightLabel() }}>
           <Field label={t('Código da etiqueta', 'Label code')} hint={t(
@@ -459,6 +464,8 @@ export function Sales() {
                         <Trash2 size={14} />
                       </button>
                     </div>
+                    {l.p.byWeight && !workOrderId && <Button small variant="ghost" className="mt-2"
+                      onClick={() => setScaleTarget(l.p.key)}>{t('Simular balança', 'Simulate scale')}</Button>}
                     {l.p.service && <p className="mt-1.5 text-xs text-subtle">{(l.p.service.active || workOrderId) ? t('Serviço', 'Service') : t('Serviço indisponível. Remova do carrinho para continuar.', 'Service unavailable. Remove it from the cart to continue.')}</p>}
                     {l.p.retailFallback && <p className="mt-1.5 text-xs text-warn">{t('Sem preço de atacado · usando varejo', 'No wholesale price · using retail')}</p>}
                     {err ? <p className="mt-1.5 text-xs text-bad">{qtyMessage(err, l.p.byWeight)}</p> : null}
