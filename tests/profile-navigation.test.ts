@@ -750,22 +750,39 @@ test('o cadastro do estoque salva um produto vendido por kg e carrega o modo ap�
     const change = (input: HTMLInputElement | HTMLSelectElement, value: string) =>
       React.act(() => { input.value = value; Simulate.change(input) })
     change(field('Nome').querySelector('input')!, 'Café a granel')
+    clickLabel(dialog(), 'Estoque')
+    expect(field('Quantidade disponível').textContent).not.toContain('(kg)')
+    expect(field('Unidade de armazenamento')).toBeDefined()
+    clickLabel(dialog(), 'Geral')
     const mode = field('Modo de venda').querySelector('select')!
     expect(mode.value).toBe('unit')
     change(mode, 'weight')
     const unit = field('Unidade de medida').querySelector('input')!
     expect(unit.value).toBe('kg')
     expect(unit.readOnly).toBe(true)
+    clickLabel(dialog(), 'Estoque')
+    expect(field('Embalagem de armazenamento')).toBeDefined()
+    for (const [label, value] of [
+      ['Quantidade disponível (kg)', '25,500'],
+      ['Estoque mínimo (kg)', '0,350'],
+      ['Estoque máximo (kg)', '50.125'],
+      ['Ponto de reposição (kg)', '8,001'],
+    ]) change(field(label).querySelector('input')!, value)
+    change(field('Estoque mínimo (kg)').querySelector('input')!, '0,3501')
+    expect(dialog().querySelector('[role="alert"]')).not.toBeNull()
+    clickLabel(dialog(), 'Salvar')
+    expect(store().data.products).toHaveLength(0)
+    change(field('Estoque mínimo (kg)').querySelector('input')!, '0,350')
     clickLabel(dialog(), 'Preços')
     change(field('Preço de venda').querySelector('input')!, '40')
     clickLabel(dialog(), 'Salvar')
-    expect(store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40 })
+    expect(store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40, stock: 25.5, minStock: 0.35, maxStock: 50.125, reorderPoint: 8.001 })
   } finally {
     unmount()
   }
   const reloaded = renderPage(React.createElement(Stock))
   try {
-    expect(reloaded.store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40 })
+    expect(reloaded.store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40, stock: 25.5, minStock: 0.35, maxStock: 50.125, reorderPoint: 8.001 })
   } finally {
     reloaded.unmount()
   }

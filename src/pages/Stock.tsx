@@ -12,6 +12,7 @@ import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, lowStockForEnvironment, productsForEnvironment, stockValueForEnvironment } from '@/lib/selectors'
 import { fmtDate, money, num, parseNum, pct } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { weightQuantityError } from '@/lib/quantity'
 import { barcodeIsValid } from '@/lib/product'
 import { isSandbox } from '@/lib/environment-policy'
 import type { Product } from '@/lib/types'
@@ -118,12 +119,28 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
 
   const cost = Math.max(0, parseNum(form.cost) || 0)
   const price = Math.max(0, parseNum(form.price) || 0)
-  const valid = form.name.trim() !== '' && (!classifyOpening || parseNum(form.stock)<=0 || cost<=0 || openingDoc.trim().length>=3)
+  const stockSuffix = form.saleByWeight ? ' (kg)' : ''
+  const stockNumber = (raw: string) => form.saleByWeight && raw.trim()
+    ? Number(raw.trim().replace(',', '.'))
+    : parseNum(raw)
+  const optionalStockNumber = (raw: string) => form.saleByWeight
+    ? (raw.trim() ? stockNumber(raw) : undefined)
+    : optNum(raw)
+  const invalidKg = (field: 'stock' | 'minStock' | 'maxStock' | 'reorderPoint') => {
+    const raw = form[field].trim()
+    if (!form.saleByWeight || !raw || (editing && (field === 'stock' || raw === String(editing[field])))) return false
+    return weightQuantityError(raw, Infinity) === 'invalid'
+  }
+  const invalidStock = invalidKg('stock') || invalidKg('minStock') || invalidKg('maxStock') || invalidKg('reorderPoint')
+  const openingStock = Math.max(0, stockNumber(form.stock) || 0)
+  const valid = form.name.trim() !== '' && !invalidStock &&
+    (!classifyOpening || openingStock <= 0 || cost <= 0 || openingDoc.trim().length >= 3)
   const barcodeInvalid = form.barcode.trim() !== '' && !barcodeIsValid(form.barcode)
   const margin = price > 0 ? ((price - cost) / price) * 100 : 0
   const markup = cost > 0 ? ((price - cost) / cost) * 100 : 0
 
   const save = () => {
+    if (!valid) return
     const base = {
       sku: form.sku.trim(),
       name: form.name.trim(),
@@ -139,9 +156,9 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
       price,
       referenceCost: optNum(form.referenceCost),
       wholesalePrice: optNum(form.wholesalePrice),
-      minStock: Math.max(0, parseNum(form.minStock) || 0),
-      maxStock: optNum(form.maxStock),
-      reorderPoint: optNum(form.reorderPoint),
+      minStock: Math.max(0, stockNumber(form.minStock) || 0),
+      maxStock: optionalStockNumber(form.maxStock),
+      reorderPoint: optionalStockNumber(form.reorderPoint),
       location: form.location.trim() || undefined,
       storageUnit: form.storageUnit.trim() || undefined,
       primarySupplierId: form.primarySupplierId || undefined,
@@ -165,8 +182,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
     if (editing) {
       if (updateProduct(editing.id, base)) onClose()
     } else {
-      const stock = Math.max(0, parseNum(form.stock) || 0)
-      if (addProduct({ ...base, cost, stock }, classifyOpening, openingDoc)) onClose()
+      if (addProduct({ ...base, cost, stock: openingStock }, classifyOpening, openingDoc)) onClose()
     }
   }
 
@@ -223,14 +239,14 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
             <select className={inputCls} value={form.saleByWeight ? 'weight' : 'unit'}
               onChange={(e) => {
                 const saleByWeight = e.target.value === 'weight'
-                setForm(f => ({ ...f, saleByWeight, unit: saleByWeight ? 'kg' : f.unit }))
+                setForm(f => ({ ...f, saleByWeight }))
               }}>
               <option value="unit">{t('Por unidade', 'By unit')}</option>
               <option value="weight" disabled={!!editing && editing.unit !== 'kg'}>{t('Por peso (kg)', 'By weight (kg)')}</option>
             </select>
           </Field>
           <Field label={t('Unidade de medida', 'Unit of measure')}>
-            <input className={inputCls} value={form.unit} readOnly={form.saleByWeight || editing?.saleByWeight === true} onChange={set('unit')} />
+            <input className={inputCls} value={form.saleByWeight ? 'kg' : form.unit} readOnly={form.saleByWeight || editing?.saleByWeight === true} onChange={set('unit')} />
           </Field>
           <div className="col-span-2">
             <Field label={t('Descrição', 'Description')}>
@@ -277,31 +293,35 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
 
       {tab === 'stock' ? (
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t('Quantidade disponível', 'Available quantity')} hint={editing ? t('Alterações de quantidade usam movimentação/ajuste de estoque.', 'Quantity changes use stock movement/adjustment.') : t('Estoque inicial.', 'Opening stock.')}>
-            <input className={inputCls} inputMode="decimal" value={form.stock} onChange={set('stock')} readOnly={!!editing} disabled={!!editing} />
+          {form.saleByWeight && <p className="col-span-2 text-sm text-muted">
+            {t('Informe as quantidades em kg, com até três casas decimais. Ex.: 0,350 kg corresponde a 350 g.',
+              'Enter quantities in kg with up to three decimal places. E.g. 0.350 kg equals 350 g.')}
+          </p>}
+          <Field label={t('Quantidade disponível', 'Available quantity') + stockSuffix} hint={editing ? t('Alterações de quantidade usam movimentação/ajuste de estoque.', 'Quantity changes use stock movement/adjustment.') : t('Estoque inicial.', 'Opening stock.')}>
+            <input className={inputCls} inputMode="decimal" value={form.stock} aria-invalid={invalidKg('stock') || undefined} onChange={set('stock')} readOnly={!!editing} disabled={!!editing} />
           </Field>
-          {!editing && parseNum(form.stock) > 0 && cost > 0 ? (
+          {!editing && openingStock > 0 && cost > 0 ? (
             <label className="col-span-2 flex items-center gap-2 text-sm">
               <input type="checkbox" checked={classifyOpening} onChange={(e) => setClassifyOpening(e.target.checked)} />
               {t('Contabilizar como saldo de abertura comprovado', 'Post as a documented opening balance')}
             </label>
           ) : null}
-          {classifyOpening && !editing && parseNum(form.stock)>0 && cost>0 && <Field label={t('Documento do saldo de abertura','Opening balance source document')}>
+          {classifyOpening && !editing && openingStock > 0 && cost>0 && <Field label={t('Documento do saldo de abertura','Opening balance source document')}>
             <input className={inputCls} value={openingDoc} onChange={e=>setOpeningDoc(e.target.value)} /></Field>}
-          <Field label={t('Estoque mínimo', 'Minimum stock')}>
-            <input className={inputCls} inputMode="decimal" value={form.minStock} onChange={set('minStock')} />
+          <Field label={t('Estoque mínimo', 'Minimum stock') + stockSuffix}>
+            <input className={inputCls} inputMode="decimal" value={form.minStock} aria-invalid={invalidKg('minStock') || undefined} onChange={set('minStock')} />
           </Field>
-          <Field label={t('Estoque máximo', 'Maximum stock')}>
-            <input className={inputCls} inputMode="decimal" value={form.maxStock} onChange={set('maxStock')} />
+          <Field label={t('Estoque máximo', 'Maximum stock') + stockSuffix}>
+            <input className={inputCls} inputMode="decimal" value={form.maxStock} aria-invalid={invalidKg('maxStock') || undefined} onChange={set('maxStock')} />
           </Field>
-          <Field label={t('Ponto de reposição', 'Reorder point')}>
-            <input className={inputCls} inputMode="decimal" value={form.reorderPoint} onChange={set('reorderPoint')} />
+          <Field label={t('Ponto de reposição', 'Reorder point') + stockSuffix}>
+            <input className={inputCls} inputMode="decimal" value={form.reorderPoint} aria-invalid={invalidKg('reorderPoint') || undefined} onChange={set('reorderPoint')} />
           </Field>
           <Field label={t('Localização no depósito', 'Warehouse location')}>
             <input className={inputCls} value={form.location} onChange={set('location')} />
           </Field>
-          <Field label={t('Unidade de armazenamento', 'Storage unit')}>
-            <input className={inputCls} value={form.storageUnit} onChange={set('storageUnit')} />
+          <Field label={form.saleByWeight ? t('Embalagem de armazenamento', 'Storage packaging') : t('Unidade de armazenamento', 'Storage unit')}>
+            <input className={inputCls} value={form.storageUnit} placeholder={form.saleByWeight ? t('Ex.: saco ou caixa', 'E.g. bag or box') : undefined} onChange={set('storageUnit')} />
           </Field>
           <p className="col-span-2 text-xs text-subtle">{t('Método de valorização: custo médio ponderado móvel.', 'Valuation method: moving weighted average cost.')}</p>
         </div>
@@ -395,6 +415,10 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
 
       <div className="mt-6 flex justify-end gap-2 border-t border-line pt-4">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
+        {invalidStock && <p role="alert" className="mr-auto text-sm text-bad">
+          {t('Na aba Estoque, use valores em kg de zero ou mais, com até três casas decimais.',
+            'In the Stock tab, enter non-negative kg values with up to three decimal places.')}
+        </p>}
         <Button disabled={!valid} onClick={save}>{t('Salvar', 'Save')}</Button>
       </div>
     </Modal>
