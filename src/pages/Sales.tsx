@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
-import { BarChart3, CalendarDays, Check, Coins, FileText, Minus, Plus, Printer, Receipt, Search, Settings2, ShoppingCart, Tag, Trash2, Undo2, X } from 'lucide-react'
+import { BarChart3, CalendarDays, Check, Coins, FileText, Minus, Plus, Printer, Receipt, ScanBarcode, Search, Settings2, ShoppingCart, Tag, Trash2, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { Badge, Button, Empty, Field, TableWrap, inputCls, td, th } from '@/components/ui'
+import { Badge, Button, Empty, Field, Modal, TableWrap, inputCls, td, th } from '@/components/ui'
 import { DateField } from '@/components/DateField'
 import { isValidIso } from '@/lib/dates'
 import { KpiTile } from '@/components/ds/KpiTile'
@@ -10,6 +10,7 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { PosEquipment, paperLabel } from '@/components/PosEquipment'
 import { getReceiptPaper, saveReceiptPaper } from '@/lib/pos-equipment'
+import { loadWeightLabelFormat, parseWeightLabel, saveWeightLabelFormat } from '@/lib/weight-label'
 import { ChargeModal } from '@/components/ChargeModal'
 import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
@@ -40,6 +41,10 @@ export function Sales() {
   const { go, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
   const [equipmentOpen, setEquipmentOpen] = useState(false)
+  const [labelFormat, setLabelFormat] = useState(loadWeightLabelFormat)
+  const [labelOpen, setLabelOpen] = useState(false)
+  const [labelCode, setLabelCode] = useState('')
+  const [labelError, setLabelError] = useState('')
   const [paper, setPaper] = useState(getReceiptPaper)
   const [priceMode, setPriceMode] = useState<SalePriceMode>('retail')
   const catalogProducts = useMemo(() => productsForEnvironment(data, network).map(p => ({
@@ -172,6 +177,29 @@ export function Sales() {
     clearDraft(id)
     setCart((c) => ({ ...c, [id]: Math.min(p.stock, (c[id] ?? 0) + 1) }))
   }
+  const applyWeightLabel = () => {
+    if (workOrderId || !labelFormat) return
+    const label = parseWeightLabel(labelCode, labelFormat)
+    if (!label) {
+      setLabelError(t('Etiqueta inválida para o formato configurado.', 'Invalid label for the configured format.'))
+      return
+    }
+    const matches = catalogProducts.filter(p => p.sku === label.sku)
+    const product = matches[0]
+    if (matches.length !== 1 || !product.byWeight || product.active === false) {
+      setLabelError(t('O SKU deve identificar um único produto ativo vendido por peso.', 'The SKU must identify one active product sold by weight.'))
+      return
+    }
+    if (weightQuantityError(String(label.kg), product.stock) !== null) {
+      setLabelError(t('O peso excede o estoque disponível.', 'Weight exceeds available stock.'))
+      return
+    }
+    clearDraft(product.key)
+    setCart(c => ({ ...c, [product.key]: label.kg }))
+    setCatalogTab('products')
+    setLabelOpen(false)
+  }
+
   const dec = (id: string) => {
     if (workOrderId) return
     clearDraft(id)
@@ -271,9 +299,35 @@ export function Sales() {
       <PageTop
         title={t('Vendas e PDV', 'Sales and POS')}
         subtitle={t('Registre vendas de produtos e serviços no balcão.', 'Record counter sales for products and services.')}
-        actions={<Button variant="ghost" onClick={() => setEquipmentOpen(true)}><Settings2 size={16} />{t('Equipamentos do PDV', 'POS equipment')}</Button>}
+        actions={<div className="flex flex-wrap gap-2">
+          {labelFormat && <Button variant="ghost" disabled={!!workOrderId} onClick={() => {
+            setLabelCode('')
+            setLabelError('')
+            setLabelOpen(true)
+          }}><ScanBarcode size={16} />{t('Ler etiqueta de peso', 'Scan weight label')}</Button>}
+          <Button variant="ghost" onClick={() => setEquipmentOpen(true)}><Settings2 size={16} />{t('Equipamentos do PDV', 'POS equipment')}</Button>
+        </div>}
       />
-      {equipmentOpen && <PosEquipment paper={paper} onPaper={value => { setPaper(value); saveReceiptPaper(value) }} onClose={() => setEquipmentOpen(false)} />}
+      {equipmentOpen && <PosEquipment paper={paper} onPaper={value => { setPaper(value); saveReceiptPaper(value) }} onClose={() => setEquipmentOpen(false)}
+        labelFormat={labelFormat} onLabelFormat={format => {
+          if (!saveWeightLabelFormat(format)) return false
+          setLabelFormat(format)
+          return true
+        }} />}
+      {labelOpen && <Modal open title={t('Ler etiqueta de peso', 'Scan weight label')} onClose={() => setLabelOpen(false)}>
+        <form className="space-y-3" onSubmit={event => { event.preventDefault(); applyWeightLabel() }}>
+          <Field label={t('Código da etiqueta', 'Label code')} hint={t(
+            'Escaneie ou digite o código. Se o produto já estiver no carrinho, o peso dele será atualizado.',
+            'Scan or enter the code. If the product is already in the cart, its weight will be updated.',
+          )}>
+            <input autoFocus className={inputCls} inputMode="numeric" value={labelCode} aria-invalid={!!labelError}
+              onChange={event => { setLabelCode(event.target.value); setLabelError('') }}
+              onFocus={event => event.currentTarget.select()} />
+          </Field>
+          {labelError && <p role="alert" className="text-sm text-bad">{labelError}</p>}
+          <Button type="submit" disabled={!labelCode.trim()}>{t('Aplicar peso', 'Apply weight')}</Button>
+        </form>
+      </Modal>}
 
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(todaySales.reduce((s, x) => s + x.total, 0))} sub={saleCount(todaySales.length)} />

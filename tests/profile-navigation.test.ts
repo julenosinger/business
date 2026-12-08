@@ -770,3 +770,65 @@ test('o cadastro do estoque salva um produto vendido por kg e carrega o modo ap�
     reloaded.unmount()
   }
 })
+
+test('o PDV lê uma etiqueta de peso configurada e só altera o carrinho até concluir a venda', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  const label = (sku: string, grams: string) => {
+    const body = '20' + sku + grams
+    const sum = [...body].reduce((total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3), 0)
+    return body + ((10 - sum % 10) % 10)
+  }
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: '00123', name: 'Café a granel', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1.001, minStock: 0, cost: 20, price: 40, wholesalePrice: 30 })
+      store().addProduct({ sku: '00124', name: 'Café em pacote', category: 'Geral', unit: 'un',
+        stock: 10, minStock: 0, cost: 20, price: 40 })
+    })
+    expect(container.textContent).not.toContain('Ler etiqueta de peso')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    const input = () => dialog().querySelector<HTMLInputElement>('input')!
+    const enter = (value: string) => React.act(() => {
+      const element = input()
+      element.value = value
+      Simulate.change(element)
+    })
+    clickLabel(container, 'Equipamentos do PDV')
+    enter('20')
+    clickLabel(dialog(), 'Salvar formato')
+    expect(localStorage.getItem('gbos:pos-weight-label')).toBe('{"prefix":"20","skuLength":5}')
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    clickLabel(cart, 'Atacado')
+    const before = store().data
+    const open = () => clickLabel(container, 'Ler etiqueta de peso')
+    const submit = () => React.act(() => Simulate.submit(dialog().querySelector('form')!))
+    const valid = label('00123', '00350')
+    open()
+    for (const code of [valid.slice(0, -1) + ((Number(valid.at(-1)) + 1) % 10),
+      label('00123', '00000'), label('99999', '00350'), label('00124', '00350'), label('00123', '01002')]) {
+      enter(code)
+      submit()
+      expect(dialog().querySelector('[role="alert"]')).not.toBeNull()
+      expect(cart.querySelectorAll('li')).toHaveLength(0)
+      expect(store().data).toEqual(before)
+    }
+
+    enter(valid)
+    submit()
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    open()
+    enter(valid)
+    submit()
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    expect(store().data).toEqual(before)
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]?.items[0]).toMatchObject({ qty: 0.35, quantityUnit: 'kg', price: 30 })
+    expect(store().data.products.find(p => p.sku === '00123')?.stock).toBe(0.651)
+  } finally {
+    unmount()
+  }
+})

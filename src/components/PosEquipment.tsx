@@ -1,19 +1,33 @@
+import { useState } from 'react'
 import { Printer, Scale } from 'lucide-react'
 import { PillTabs } from '@/components/ds/PillTabs'
-import { Button, Modal } from '@/components/ui'
+import { Button, Field, inputCls, Modal } from '@/components/ui'
 import { openNote, printTestNote } from '@/lib/note'
 import { RECEIPT_PAPERS, type ReceiptPaper } from '@/lib/pos-equipment'
+import { isWeightLabelFormat, type WeightLabelFormat } from '@/lib/weight-label'
 import { t } from '@/lib/i18n'
 
 export function paperLabel(paper: ReceiptPaper): string {
   return paper === 'a4' ? 'A4' : paper + ' mm'
 }
 
-export function PosEquipment({ paper, onPaper, onClose }: {
+export function PosEquipment({ paper, onPaper, onClose, labelFormat, onLabelFormat }: {
   paper: ReceiptPaper
   onPaper: (paper: ReceiptPaper) => void
   onClose: () => void
+  labelFormat: WeightLabelFormat | null
+  onLabelFormat: (format: WeightLabelFormat) => boolean
 }) {
+  const [prefix, setPrefix] = useState(labelFormat?.prefix ?? '')
+  const [skuLength, setSkuLength] = useState(labelFormat?.skuLength ?? 5)
+  const [message, setMessage] = useState('')
+  const format = { prefix, skuLength }
+  const save = () => {
+    if (!isWeightLabelFormat(format)) return
+    setMessage(onLabelFormat(format)
+      ? t('Formato salvo neste navegador.', 'Format saved in this browser.')
+      : t('O navegador bloqueou o salvamento.', 'The browser blocked saving.'))
+  }
   return <Modal open title={t('Equipamentos do PDV', 'POS equipment')} onClose={onClose}>
     <div className="space-y-5">
       <section className="space-y-3">
@@ -25,7 +39,19 @@ export function PosEquipment({ paper, onPaper, onClose }: {
       </section>
       <section className="space-y-2 border-t border-line pt-4">
         <h3 className="flex items-center gap-2 font-semibold"><Scale size={17} />{t('Balança', 'Scale')}</h3>
-        <p className="text-sm text-muted">{t('A conexão e a leitura de etiquetas serão habilitadas na etapa de pesagem.', 'Scale connection and label scanning will be available in the weighing phase.')}</p>
+        <p className="text-sm text-muted">{t('Configure apenas etiquetas EAN-13 compostas por prefixo, SKU, peso em gramas e dígito verificador, nessa ordem.', 'Configure only EAN-13 labels containing prefix, SKU, weight in grams and check digit, in that order.')}</p>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t('Prefixo (20 a 29)', 'Prefix (20 to 29)')}>
+            <input className={inputCls} inputMode="numeric" maxLength={2} value={prefix} onChange={e => { setPrefix(e.target.value); setMessage('') }} />
+          </Field>
+          <Field label={t('Dígitos do SKU', 'SKU digits')}>
+            <select className={inputCls} value={skuLength} onChange={e => { setSkuLength(Number(e.target.value)); setMessage('') }}>
+              {[3, 4, 5, 6, 7].map(length => <option key={length} value={length}>{length}</option>)}
+            </select>
+          </Field>
+        </div>
+        <Button small variant="ghost" disabled={!isWeightLabelFormat(format)} onClick={save}>{t('Salvar formato', 'Save format')}</Button>
+        {message && <p role="status" className="text-sm text-muted">{message}</p>}
       </section>
     </div>
   </Modal>
