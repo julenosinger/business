@@ -1,3 +1,4 @@
+import type { PurchaseDiscrepancyDecision } from './purchase-discrepancy'
 import type { PurchasePackaging } from './purchase-packaging'
 
 /** Ambiente operacional/financeiro de origem de um registro. `unassigned` = legado sem classificação. */
@@ -184,6 +185,7 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]
   payrollBeneficiary?: string
   id: string
   kind: 'payable' | 'receivable'

@@ -580,3 +580,60 @@ test('encerrar uma remessa em kg preserva o saldo aceito, o motivo e a conta a p
     unmount()
   }
 })
+
+test('negociação e abatimento confirmado preservam aquisição, estoque e valor original da compra', async () => {
+  const { decidePurchaseDiscrepancy, purchaseDiscrepancy } = await import('../src/lib/purchase-discrepancy')
+  const { store, unmount } = renderStore()
+  try {
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    commit(store, s => s.setLedgerAdapter('purchases', true))
+    commit(store, s => s.setLedgerAdapter('payables', true))
+    const productId = commit(store, s => s.addProduct({ sku: 'RECON-KG', name: 'Café', category: 'Geral', unit: 'kg',
+      saleByWeight: true, stock: 0, minStock: 0, cost: 20, price: 40 }))
+    expect(commit(store, s => s.recordPurchase({ paidNow: false, dueDate: '2026-12-31', awaitReceipt: true,
+      items: [{ productId, qty: 50, cost: 20 }] }))).toBe(true)
+    const shipment = store().data.shipments[0]!
+    expect(commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      notes: 'Fornecedor confirmou a falta.', closeWithDifference: true,
+      lines: [{ itemId: shipment.items[0]!.id, receivedQty: 49.65, damagedQty: 0 }],
+    })).ok).toBe(true)
+    const before = store().data
+    const payable = before.accounts[0]!
+    const plan = purchaseDiscrepancy(before, payable, 'mainnet')
+    expect(plan?.difference).toBe(700n)
+    let result = false
+    await React.act(async () => {
+      result = await store().resolvePurchaseDiscrepancy(payable.id, { status: 'negotiating', reference: 'Solicitação enviada' })
+    })
+    expect(result).toBe(true)
+    const pending = store().data
+    expect(pending.accounts[0]).toMatchObject({ amount: 1000, purchaseDiscrepancyHistory: [{ status: 'negotiating' }] })
+    const discount = { status: 'discounted' as const, reference: 'Confirmação 123', discount: '7,00' }
+    const now = new Date().toISOString()
+    expect(decidePurchaseDiscrepancy(pending, payable.id, { ...discount, discount: '7,01' }, 'mainnet', now)).toBe(pending)
+    const paid = { ...pending, accounts: [{ ...pending.accounts[0]!, status: 'paid' as const }] }
+    expect(decidePurchaseDiscrepancy(paid, payable.id, discount, 'mainnet', now)).toBe(paid)
+    expect(decidePurchaseDiscrepancy(pending, payable.id, discount, 'testnet', now)).toBe(pending)
+    await React.act(async () => { result = await store().resolvePurchaseDiscrepancy(payable.id, discount) })
+    expect(result).toBe(true)
+    const after = store().data
+    expect(after.accounts[0]).toMatchObject({ amount: 993, status: 'open', purchaseDiscrepancyHistory: [
+      { status: 'negotiating' },
+      { status: 'discounted', originalMinor: '100000', discountMinor: '700', balanceMinor: '99300' },
+    ] })
+    expect(after.ledger.purchaseOrders?.[0]?.amountMinor).toBe('99300')
+    expect(after.ledger.events).toEqual(before.ledger.events)
+    expect(after.purchases).toEqual(before.purchases)
+    expect(after.products).toEqual(before.products)
+    expect(after.moves).toEqual(before.moves)
+    expect(after.entries).toEqual(before.entries)
+    expect(decidePurchaseDiscrepancy(after, payable.id, discount, 'mainnet', now)).toBe(after)
+    expect(commit(store, s => s.updateAccount(payable.id, { amount: 1000 }))).toBe(false)
+    commit(store, s => s.settleAccount(payable.id))
+    expect(store().data.accounts[0]?.status).toBe('paid')
+    expect(store().data.accounts[0]?.settlements?.[0]?.amount).toBe(993)
+    expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.amountMinor === '99300' && e.status === 'posted')).toBe(true)
+  } finally {
+    unmount()
+  }
+})

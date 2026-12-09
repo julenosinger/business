@@ -14,6 +14,7 @@ import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { PurchaseReconciliationPanel } from '@/components/accounting/PurchaseReconciliationPanel'
+import { PurchaseDiscrepancies } from '@/components/PurchaseDiscrepancies'
 import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
@@ -494,6 +495,7 @@ export function Purchases() {
         </TCard>
       </div>
 
+      <PurchaseDiscrepancies accounts={scopedAccounts} />
       <PurchaseReconciliationPanel />
 
       {costProduct && supplier && <SupplierCostModal key={JSON.stringify([network, supplier.id, costProduct.id, costProduct.unit, data.settings.currency])}

@@ -1,3 +1,4 @@
+import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
 import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
@@ -601,6 +602,7 @@ export interface Store {
   removeEntry: (id: string) => EntryResult
   addAccount: (a: Omit<Account, 'id' | 'status' | 'source'> & { source?: Account['source'] }) => string
   updateAccount: (id: string, patch: Partial<Account>) => boolean
+  resolvePurchaseDiscrepancy: (id: string, input: { status: PurchaseDiscrepancyStatus; reference: string; discount?: string }) => Promise<boolean>
   /** Reclassifica manualmente o ambiente de uma obrigação legada (`unassigned`), com auditoria. */
   setAccountEnvironment: (id: string, environment: NetworkId) => ClassifyResult
   /** Reclassifica manualmente o ambiente de um registro operacional legado (`unassigned`), com auditoria. */
@@ -1314,10 +1316,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, accounts: [{ ...a, id, status: 'open', source: a.source ?? 'manual', currency: a.currency ?? d.settings.currency, environment: getNetwork() }, ...d.accounts] }))
         return id
       },
+      resolvePurchaseDiscrepancy: async (id, input) => {
+        const environment = getNetwork()
+        const result = await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = decidePurchaseDiscrepancy(current, id, input, environment, new Date().toISOString())
+          return { next, value: next !== current }
+        })
+        return result === true
+      },
       updateAccount: (id, patch) => {
         const cur = dataRef.current.accounts.find((a) => a.id === id)
         if (!cur) {
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
+          return false
+        }
+        if (patch.purchaseDiscrepancyHistory !== undefined || (cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted') &&
+            (['amount', 'currency', 'source', 'sourceId', 'kind'] as const).some(key => patch[key] !== undefined && patch[key] !== cur[key]))) {
+          toast.error(t('O abatimento e o vínculo da compra estão registrados no histórico.', 'The discount and purchase link are recorded in the history.'))
           return false
         }
         // O ambiente de origem é imutável em edições comuns (classificação é via setAccountEnvironment).
