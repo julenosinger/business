@@ -359,8 +359,11 @@ export function receiptCompletesShipment(d: AppData, s: Shipment): boolean {
   if (!receipts.length || receipts.some((r) => r.orgId !== s.orgId || r.environment !== s.environment ||
       r.purchaseId !== s.orderRef?.id || r.lines.some((l) => l.damagedQty > 0 || l.discrepancy === 'over' ||
         !s.items.some((i) => i.id === l.itemId && i.productId === l.productId)))) return false
-  return s.items.every((i) => round2(receipts.reduce((sum, r) =>
-    sum + r.lines.filter((l) => l.itemId === i.id).reduce((n, l) => n + l.acceptedQty, 0), 0)) === i.qty)
+  return s.items.every(i => {
+    const accepted = receipts.reduce((sum, r) =>
+      sum + r.lines.filter(l => l.itemId === i.id).reduce((n, l) => n + l.acceptedQty, 0), 0)
+    return (i.quantityUnit === 'kg' ? Math.round(accepted * 1000) / 1000 : round2(accepted)) === i.qty
+  })
 }
 
 export interface TransitionOptions {

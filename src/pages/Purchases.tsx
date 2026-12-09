@@ -1,3 +1,5 @@
+import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from '@/lib/purchase-packaging'
+import { weightQuantityError } from '@/lib/quantity'
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { AlertTriangle, CalendarClock, FileText, Plus, ShoppingBag, Store, Trash2, Truck, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -16,7 +18,7 @@ import { useStore } from '@/lib/store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, entriesForEnvironment, inPeriod, monthPeriod, productsForEnvironment } from '@/lib/selectors'
-import { formatMinorCurrency, addDays, daysUntil, fmtDate, money, parseNum, today } from '@/lib/format'
+import { formatMinorCurrency, formatCurrency, num, addDays, daysUntil, fmtDate, money, parseNum, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { CAT_PURCHASE, type Account } from '@/lib/types'
 import { accountNote, openNote, purchaseNote } from '@/lib/note'
@@ -26,6 +28,7 @@ interface Line {
   productId: string
   qty: string
   manualCost?: string
+  kgPerPackage?: string
 }
 
 let seq = 1
@@ -161,23 +164,35 @@ export function Purchases() {
   const parsed = lines.map(line => {
     const product = products.find(p => p.id === line.productId)
     const table = tables.find(row => row.productId === line.productId)
-    const q = parseNum(line.qty)
+    const weighted = product?.saleByWeight === true && product.unit === 'kg'
+    let packaging: PurchasePackaging | undefined
+    if (weighted && line.kgPerPackage !== undefined) {
+      packaging = {
+        count: /^\d+$/.test(line.qty.trim()) ? Number(line.qty) : NaN,
+        kgPerPackage: weightQuantityError(line.kgPerPackage, Infinity) === null
+          ? Number(line.kgPerPackage.replace(',', '.')) : NaN,
+        pricePerPackage: parseNum(line.manualCost ?? ''),
+      }
+    }
+    const q = packaging ? unpackPurchase({ ...packaging, pricePerPackage: 0 })?.qty ?? NaN
+      : weighted && weightQuantityError(line.qty, Infinity) === null ? Number(line.qty.replace(',', '.'))
+      : weighted ? NaN : parseNum(line.qty)
     const tier = product && supplier ? purchaseCostTier(table, product, data.settings.currency, q) : undefined
     const suggested = tier?.unitCost ?? product?.cost
-    const cost = line.manualCost ?? (suggested === undefined ? '' : String(suggested))
-    return { ...line, product, tier, cost, q, c: parseNum(cost) }
+    const cost = line.manualCost ?? (packaging || suggested === undefined ? '' : String(suggested))
+    const c = packaging ? unpackPurchase(packaging)?.cost ?? NaN : parseNum(cost)
+    return { ...line, product, weighted, packaging, tier, cost, q, c }
   })
   const validLine = (line: typeof parsed[number]) => !!line.product && Number.isFinite(line.q) && line.q > 0 && Number.isFinite(line.c) && line.c >= 0
-  // As linhas incompletas não contribuem para o total parcial e mantêm seu lugar no formulário.
   const amounts = merchandiseBreakdown(parsed.map(line => validLine(line)
-    ? { quantity: line.q, unitValue: line.c }
+    ? purchaseMoneyLine({ qty: line.q, cost: line.c, packaging: line.packaging })
     : { quantity: 0, unitValue: 0 }), data.settings.currency)
   const total = amounts?.total ?? null
   const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
   const submit = () => {
     // Proteção contra duplo clique/submissão concorrente na mesma intenção.
-    if (submitting.current) return
+    if (submitting.current || !valid) return
     submitting.current = true
     try {
       // Só limpa o formulário e confirma após sucesso efetivo (sem falso sucesso).
@@ -186,7 +201,7 @@ export function Purchases() {
         paidNow,
         dueDate,
         awaitReceipt,
-        items: parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c })),
+        items: parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging })),
       })
       if (!ok) return
       toast.success(
@@ -258,7 +273,9 @@ export function Purchases() {
 
   // Após cadastrar um produto pelo formulário, seleciona-o na linha de origem e preenche o custo.
   const handleQuickCreated = (id: string) => {
-    if (quickAddLine != null) patch(quickAddLine, { productId: id, manualCost: undefined })
+    if (quickAddLine == null) return
+    const wasPackaged = lines.find(line => line.key === quickAddLine)?.kgPerPackage !== undefined
+    patch(quickAddLine, { productId: id, manualCost: undefined, kgPerPackage: undefined, ...(wasPackaged ? { qty: '' } : {}) })
   }
 
   return (
@@ -313,7 +330,7 @@ export function Purchases() {
                               setQuickAdd(true)
                               return
                             }
-                            patch(l.key, { productId: e.target.value, manualCost: undefined })
+                            patch(l.key, { productId: e.target.value, manualCost: undefined, ...(l.packaging ? { qty: '', kgPerPackage: undefined } : {}) })
                           }}
                         >
                           <option value="">{t('Produto', 'Product')}</option>
@@ -324,8 +341,8 @@ export function Purchases() {
                           ))}
                           <option value="__new__">{t('+ Cadastrar novo produto', '+ Add new product')}</option>
                         </select>
-                        <input aria-label={t('Quantidade', 'Quantity')} className={inputCls} inputMode="decimal" placeholder={t('Qtd', 'Qty')} value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} />
-                        <input aria-label={t('Custo unitário', 'Unit cost')} className={inputCls} inputMode="decimal" placeholder={t('Custo', 'Cost')} value={l.cost} onChange={(e) => patch(l.key, { manualCost: e.target.value })} />
+                        <input aria-label={l.packaging ? t('Quantidade de embalagens', 'Package count') : l.weighted ? t('Quantidade (kg)', 'Quantity (kg)') : t('Quantidade', 'Quantity')} className={inputCls} inputMode={l.packaging ? 'numeric' : 'decimal'} placeholder={l.packaging ? t('Emb.', 'Pkgs') : l.weighted ? 'kg' : t('Qtd', 'Qty')} value={l.qty} onChange={(e) => patch(l.key, { qty: e.target.value })} />
+                        <input aria-label={l.packaging ? t('Custo por embalagem', 'Cost per package') : l.weighted ? t('Custo por kg', 'Cost per kg') : t('Custo unitário', 'Unit cost')} className={inputCls} inputMode="decimal" placeholder={t('Custo', 'Cost')} value={l.cost} onChange={(e) => patch(l.key, { manualCost: e.target.value })} />
                         <button
                           aria-label={t('Remover item', 'Remove item')}
                           disabled={lines.length === 1}
@@ -335,7 +352,25 @@ export function Purchases() {
                           <Trash2 size={16} />
                         </button>
                       </div>
-                      {l.product && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      {l.weighted && <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <Field label={t('Comprar em', 'Purchase by')}>
+                          <select className={inputCls} value={l.packaging ? 'package' : 'kg'} onChange={e => patch(l.key, {
+                            kgPerPackage: e.target.value === 'package' ? '' : undefined, qty: '', manualCost: undefined,
+                          })}>
+                            <option value="kg">{t('Quilos (kg)', 'Kilograms (kg)')}</option>
+                            <option value="package">{t('Embalagens de peso fixo', 'Fixed-weight packages')}</option>
+                          </select>
+                        </Field>
+                        {l.packaging && <Field label={t('Peso líquido por embalagem (kg)', 'Net weight per package (kg)')}>
+                          <input className={inputCls} inputMode="decimal" value={l.kgPerPackage}
+                            onChange={e => patch(l.key, { kgPerPackage: e.target.value })} />
+                        </Field>}
+                        {l.packaging && <p className="col-span-full text-xs text-subtle">{validLine(l)
+                          ? `${num(l.q, 3)} kg · ${formatCurrency(l.c, data.settings.currency, 6)}/kg`
+                          : t('Informe a quantidade inteira de embalagens, o peso líquido em kg e o custo por embalagem.',
+                            'Enter a whole package count, the net weight in kg and the cost per package.')}</p>}
+                      </div>}
+                      {l.product && !l.packaging && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                         <p className="text-subtle">
                           {l.manualCost !== undefined && <span className="font-medium text-ink">{t('Custo manual. Sugestão atual', 'Manual cost. Current suggestion')} · </span>}
                           {l.tier && supplier

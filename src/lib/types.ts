@@ -1,3 +1,5 @@
+import type { PurchasePackaging } from './purchase-packaging'
+
 /** Ambiente operacional/financeiro de origem de um registro. `unassigned` = legado sem classificação. */
 export type Environment = NetworkId | 'unassigned'
 
@@ -591,6 +593,7 @@ export interface ShipmentPackage {
 }
 
 export interface ShipmentItem {
+  quantityUnit?: 'kg'
   /** Código HS/NCM do item (remessas internacionais). */
   hsCode?: string
   id: string
@@ -712,6 +715,8 @@ export interface ShipmentOrderRef {
 
 /** Item de uma compra registrada. */
 export interface PurchaseRefItem {
+  quantityUnit?: 'kg'
+  packaging?: PurchasePackaging
   productId: string
   name: string
   sku: string

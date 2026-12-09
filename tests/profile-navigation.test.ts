@@ -950,3 +950,47 @@ test('a captura serial ignora leituras instáveis e só substitui o peso manual 
     else Reflect.deleteProperty(navigator, 'serial')
   }
 })
+
+test('Compras converte embalagens para kg e mantém linhas por unidade na mesma compra', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Purchases))
+  try {
+    let kg = '', unit = ''
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      kg = store().addProduct({ sku: 'PKG', name: 'Café', category: 'Geral', unit: 'kg', saleByWeight: true,
+        stock: 0, minStock: 0, cost: 10, price: 40 })
+      unit = store().addProduct({ sku: 'UN', name: 'Sacola', category: 'Geral', unit: 'un',
+        stock: 2, minStock: 0, cost: 2, price: 4 })
+    })
+    const input = (label: string) => container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+    const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => React.act(() => {
+      element.value = value
+      Simulate.change(element)
+    })
+    change(container.querySelector<HTMLSelectElement>('select[aria-label="Produto"]')!, kg)
+    const field = (label: string) => [...container.querySelectorAll('label')].find(el => el.textContent?.startsWith(label))!
+    change(field('Comprar em').querySelector('select')!, 'package')
+    change(input('Quantidade de embalagens'), '2')
+    change(field('Peso líquido por embalagem (kg)').querySelector('input')!, '25,000')
+    change(input('Custo por embalagem'), '500')
+    expect(container.textContent).toContain('50 kg')
+    change(input('Quantidade de embalagens'), '2,5')
+    clickLabel(container, 'Registrar compra')
+    expect(store().data.purchases).toHaveLength(0)
+    change(input('Quantidade de embalagens'), '2')
+    clickLabel(container, 'Adicionar item')
+    change(container.querySelectorAll<HTMLSelectElement>('select[aria-label="Produto"]')[1]!, unit)
+    change(input('Quantidade'), '3')
+    clickLabel(container, 'Registrar compra')
+    expect(store().data.purchases[0]).toMatchObject({ total: 1006, items: [
+      { qty: 50, cost: 20, quantityUnit: 'kg', packaging: { count: 2, kgPerPackage: 25, pricePerPackage: 500 } },
+      { qty: 3, cost: 2 },
+    ] })
+    expect(store().data.accounts[0]).toMatchObject({ amount: 1006, kind: 'payable', status: 'open' })
+    expect(store().data.products.find(p => p.id === kg)).toMatchObject({ stock: 50, cost: 20 })
+    expect(store().data.products.find(p => p.id === unit)?.stock).toBe(5)
+  } finally {
+    unmount()
+  }
+})

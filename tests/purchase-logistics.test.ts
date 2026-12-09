@@ -498,3 +498,45 @@ test('receber uma compra após vender por peso preserva os gramas restantes', ()
     unmount()
   }
 })
+
+test('compra em embalagem preserva centavos, gramas e custo em recebimentos parciais e venda', async () => {
+  const { unpackPurchase } = await import('../src/lib/purchase-packaging')
+  const { purchaseNote } = await import('../src/lib/note')
+  const { store, unmount } = renderStore()
+  try {
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    const productId = commit(store, s => s.addProduct({
+      sku: 'PKG-G', name: 'Café', category: 'Geral', unit: 'kg', saleByWeight: true,
+      cost: 20, price: 40, stock: 0, minStock: 0,
+    }))
+    const packaging = { count: 2, kgPerPackage: 0.351, pricePerPackage: 7.01 }
+    const normalized = unpackPurchase(packaging)!
+    const purchase = { paidNow: false, dueDate: '2026-12-31', awaitReceipt: true,
+      items: [{ productId, ...normalized, packaging }] }
+    expect(commit(store, s => s.recordPurchase({ ...purchase, items: [{ ...purchase.items[0], qty: 1 }] }))).toBe(false)
+    expect(commit(store, s => s.recordPurchase(purchase))).toBe(true)
+    expect(store().data.products[0]?.stock).toBe(0)
+    expect(store().data.accounts[0]?.amount).toBe(14.02)
+    const shipment = store().data.shipments[0]!
+    expect(shipment.items[0]).toMatchObject({ qty: 0.702, quantityUnit: 'kg' })
+    const receive = (qty: number, damagedQty: number, operationId: string) => commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      operationId, notes: 'conferência',
+      lines: [{ itemId: shipment.items[0]!.id, receivedQty: qty, damagedQty }],
+    }))
+    expect(receive(0.3501, 0, 'invalid').ok).toBe(false)
+    expect(receive(0.352, 0.001, 'partial').ok).toBe(true)
+    expect(store().data.products[0]?.stock).toBe(0.351)
+    expect(store().data.purchases[0]?.receivedQty).toBe(0.351)
+    expect(receive(0.352, 0, 'excess').ok).toBe(false)
+    expect(receive(0.351, 0, 'rest').ok).toBe(true)
+    expect(receive(0.351, 0, 'rest').ok).toBe(false)
+    expect(store().data.products[0]?.stock).toBe(0.702)
+    expect(store().data.products[0]?.cost).toBeCloseTo(normalized.cost, 8)
+    expect(purchaseNote(store().data.purchases[0]!, store().data.settings)).not.toContain('class="divergence"')
+    expect(commit(store, s => s.recordSale({ method: 'pix', items: [{ productId, qty: 0.301, price: 40 }] })).ok).toBe(true)
+    expect(store().data.products[0]?.stock).toBe(0.401)
+    expect(store().data.sales[0]?.total).toBe(12.04)
+  } finally {
+    unmount()
+  }
+})

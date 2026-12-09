@@ -256,7 +256,13 @@ export function purchaseNote(purchase: PurchaseRef, settings: Settings): string 
     party: purchase.supplierName,
     status,
     total: purchase.total,
-    items: purchase.items.map((i) => ({ name: i.name, sku: i.sku, qty: i.qty, unitValue: i.cost, total: i.qty * i.cost })),
+    items: purchase.items.map(i => i.packaging
+      ? {
+        name: `${i.name} · ${num(i.packaging.kgPerPackage, 3)} kg/${t('embalagem', 'package')} · ${num(i.qty, 3)} kg`,
+        sku: i.sku, qty: i.packaging.count, unitValue: i.packaging.pricePerPackage,
+        total: i.packaging.count * i.packaging.pricePerPackage,
+      }
+      : { name: i.name, sku: i.sku, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.cost, total: i.qty * i.cost }),
     extra: [],
     environment: purchase.environment,
   })

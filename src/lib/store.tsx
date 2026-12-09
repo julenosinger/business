@@ -1,3 +1,4 @@
+import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
 import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
@@ -544,7 +545,7 @@ export interface PurchaseInput {
   supplierId?: string
   paidNow: boolean
   dueDate: string
-  items: { productId: string; qty: number; cost: number }[]
+  items: { productId: string; qty: number; cost: number; packaging?: PurchasePackaging }[]
   /** Registra a compra sem somar o estoque: ele só entra no recebimento de mercadorias (aba Logística). */
   awaitReceipt?: boolean
   /** Intenção estável da operação (idempotência). Reenvios com a mesma chave não duplicam. */
@@ -1766,7 +1767,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t('Produto não encontrado neste ambiente. Revise a compra.', 'Product not found in this environment. Review the purchase.'))
               return d
             }
-            if (!Number.isFinite(it.qty) || it.qty <= 0) {
+            const product = products.get(it.productId)!
+            const weighted = product.saleByWeight && product.unit === 'kg'
+            const pack = it.packaging && unpackPurchase(it.packaging)
+            if (it.packaging && (!weighted || !pack || pack.qty !== it.qty || pack.cost !== it.cost)) {
+              toast.error(t('Embalagem inválida na compra.', 'Invalid purchase package.'))
+              return d
+            }
+            if (!Number.isFinite(it.qty) || it.qty <= 0 || (weighted && weightInGrams(it.qty) === null)) {
               toast.error(t('Quantidade inválida na compra.', 'Invalid quantity in the purchase.'))
               return d
             }
@@ -1777,7 +1785,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const now = new Date().toISOString()
-          const total = merchandiseValue(input.items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency)
+          const total = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
           if (total === null) {
             toast.error(t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.'))
             return d
@@ -1790,12 +1798,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           for (const it of input.items) {
             const cur = consolidated.get(it.productId) ?? { qty: 0, value: 0 }
             cur.qty = products.get(it.productId)?.saleByWeight ? adjustWeightStock(cur.qty, it.qty) : cur.qty + it.qty
-            cur.value += it.qty * it.cost
+            const amount = purchaseMoneyLine(it)
+            cur.value += amount.quantity * amount.unitValue
             consolidated.set(it.productId, cur)
           }
           const purchaseItems = input.items.map((i) => {
             const p = products.get(i.productId)
-            return { productId: i.productId, name: p?.name ?? '', sku: p?.sku ?? '', qty: i.qty, cost: i.cost }
+            return { productId: i.productId, name: p?.name ?? '', sku: p?.sku ?? '', qty: i.qty, cost: i.cost,
+              ...(p?.saleByWeight && p.unit === 'kg' ? { quantityUnit: 'kg' as const } : {}),
+              ...(i.packaging ? { packaging: { ...i.packaging } } : {}) }
           })
           const description = t(`Compra de mercadorias - ${name}`, `Merchandise purchase - ${name}`)
           // "Pago agora" NÃO é liquidado automaticamente: vira uma conta a pagar (aberta) que só é baixada
