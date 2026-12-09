@@ -9,7 +9,25 @@ import { supplierPaymentPending } from './supplier-payment'
 import { inFlightIntentEnv } from './treasury-selectors'
 import type { Account, AppData, CurrencyCode } from './types'
 
+export interface SupplierRefund {
+  id: string
+  amountMinor: string
+  reference: string
+  requestedAt: string
+  requestedBy: string
+  status: 'pending' | 'confirmed' | 'canceled'
+  resolvedAt?: string
+  resolvedBy?: string
+  paymentReference?: string
+}
+
+export type SupplierRefundAction =
+  | { kind: 'request'; refundId: string; amount: string; reference: string }
+  | { kind: 'confirm'; refundId: string; reference: string }
+  | { kind: 'cancel'; refundId: string }
+
 export interface SupplierCredit {
+  refunds?: SupplierRefund[]
   amountMinor: string
   reference: string
   receiptId: string
@@ -50,10 +68,13 @@ export function supplierCreditPlan(data: AppData, source: Account, env: NetworkI
   const credit = source.supplierCredit
   const issued = credit ? minorFromString(credit.amountMinor) : null
   if (credit && (issued === null || credit.currency !== plan.currency || credit.receiptId !== plan.receiptId || credit.supplierId !== supplier.id)) return null
-  const available = issued === null ? 0n : issued - used
+  const refunds = credit?.refunds ?? []
+  const reserved = refunds.reduce((sum, refund) => sum + (refund.status === 'pending'
+    ? minorFromString(refund.amountMinor) ?? 0n : 0n), 0n)
+  const available = issued === null ? 0n : issued - used - reserved
   const max = position.advances < plan.difference ? position.advances : plan.difference
   if (!credit && max <= 0n) return null
-  return { ...plan, supplier, max, credit, available: available > 0n ? available : 0n, applications }
+  return { ...plan, supplier, max, credit, available: available > 0n ? available : 0n, reserved, refunds, applications }
 }
 
 export function creditTargetBalance(data: AppData, source: Account, target: Account): bigint | null {
@@ -93,7 +114,7 @@ export function applySupplierCredit(data: AppData, id: string, targetId: string,
   const balance = creditTargetBalance(data, source, target)
   const amount = parseMinor(raw.trim().replace(',', '.'), plan.currency)
   if (balance === null || amount === null || amount <= 0n || amount >= balance ||
-      amount > plan.available || amount > plan.max) return data
+      amount > plan.available || amount + plan.reserved > plan.max) return data
   const reduced = balance - amount
   const payable = Number(formatDecimal(reduced, plan.currency))
   if (fromNumber(payable, plan.currency) !== reduced) return data
@@ -118,4 +139,47 @@ export function applySupplierCredit(data: AppData, id: string, targetId: string,
         order.environment === env && order.currency === plan.currency ? { ...order, amountMinor: String(reduced) } : order),
     },
   }
+}
+
+export function updateSupplierRefund(data: AppData, sourceId: string, action: SupplierRefundAction, env: NetworkId, ctx: Ctx): AppData {
+  const source = data.accounts.find(account => account.id === sourceId)
+  const plan = source && supplierCreditPlan(data, source, env)
+  if (!source || !plan?.credit || !/^[a-zA-Z0-9-]{1,64}$/.test(action.refundId)) return data
+  const credit = plan.credit
+  const save = (refunds: SupplierRefund[], ledger = data.ledger): AppData => ({
+    ...data, ledger, accounts: data.accounts.map(account => account === source ? { ...account, supplierCredit: { ...credit, refunds } } : account),
+  })
+  const existing = plan.refunds.find(refund => refund.id === action.refundId)
+  if (action.kind === 'request') {
+    const amount = parseMinor(action.amount.trim().replace(',', '.'), plan.currency)
+    const reference = action.reference.trim()
+    if (existing || amount === null || amount <= 0n || amount > plan.available ||
+        amount + plan.reserved > plan.max || reference.length < 3 || reference.length > 300) return data
+    return save([...plan.refunds, { id: action.refundId, amountMinor: String(amount), reference, status: 'pending',
+      requestedAt: ctx.now, requestedBy: ctx.actor.id }])
+  }
+  if (!existing || existing.status !== 'pending') return data
+  const resolved = { resolvedAt: ctx.now, resolvedBy: ctx.actor.id }
+  if (action.kind === 'cancel') return save(plan.refunds.map(refund =>
+    refund === existing ? { ...refund, ...resolved, status: 'canceled' } : refund))
+
+  const amount = minorFromString(existing.amountMinor)
+  const reference = action.reference.trim()
+  if (amount === null || amount <= 0n || amount > plan.max || reference.length < 3 || reference.length > 300 ||
+      data.accounts.some(account => account.contactId === source.contactId && account.environment === env &&
+        account.currency === plan.currency && account.supplierCredit?.refunds?.some(refund =>
+          refund.status === 'confirmed' && refund.paymentReference?.toLowerCase() === reference.toLowerCase()))) return data
+
+  const result = postEvent(data.ledger, {
+    orgId: data.ledger.orgId, type: 'adjustment', idempotencyKey: `supplier-refund:${source.id}:${existing.id}`,
+    source: { module: 'adjustment', recordId: source.id }, environment: env, currency: plan.currency,
+    occurredAt: ctx.now, accountingDate: businessDate(ctx.now, data.settings.accountingTimeZone), confirmation: 'confirmed',
+    amountMinor: existing.amountMinor, payload: {
+      supplierCreditSource: source.id, supplierCreditPurchase: source.sourceId ?? '',
+      supplierRefundId: existing.id, reason: reference, debit: 'cash', credit: 'supplier_advance',
+    },
+  }, ctx)
+  if (!result.ok || result.duplicate || result.status !== 'posted') return data
+  return save(plan.refunds.map(refund => refund === existing
+    ? { ...refund, ...resolved, status: 'confirmed', paymentReference: reference } : refund), result.ledger)
 }

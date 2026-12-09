@@ -1,4 +1,4 @@
-import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit } from './supplier-credit'
+import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit, updateSupplierRefund, type SupplierRefundAction } from './supplier-credit'
 import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
 import { adjustWeightStock, weightInGrams } from './quantity'
@@ -603,6 +603,7 @@ export interface Store {
   removeEntry: (id: string) => EntryResult
   addAccount: (a: Omit<Account, 'id' | 'status' | 'source'> & { source?: Account['source'] }) => string
   updateAccount: (id: string, patch: Partial<Account>) => boolean
+  recordSupplierRefund: (id: string, action: SupplierRefundAction) => Promise<boolean>
   confirmSupplierCredit: (id: string, amount: string, reference: string) => Promise<boolean>
   applyCreditToPurchase: (id: string, targetId: string, amount: string, operation: string) => Promise<boolean>
   resolvePurchaseDiscrepancy: (id: string, input: { status: PurchaseDiscrepancyStatus; reference: string; discount?: string }) => Promise<boolean>
@@ -1318,6 +1319,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const id = uid()
         set((d) => ({ ...d, accounts: [{ ...a, id, status: 'open', source: a.source ?? 'manual', currency: a.currency ?? d.settings.currency, environment: getNetwork() }, ...d.accounts] }))
         return id
+      },
+      recordSupplierRefund: async (id, action) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = updateSupplierRefund(current, id, action, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
       },
       confirmSupplierCredit: async (id, amount, reference) => {
         const environment = getNetwork()

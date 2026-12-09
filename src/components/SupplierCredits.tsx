@@ -6,7 +6,7 @@ import { formatMinorCurrency } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
 import { useStore } from '@/lib/store'
-import { creditTargetBalance, supplierCreditPlan } from '@/lib/supplier-credit'
+import { creditTargetBalance, supplierCreditPlan, type SupplierRefundAction } from '@/lib/supplier-credit'
 import type { Account } from '@/lib/types'
 
 export function SupplierCredits({ accounts }: { accounts: Account[] }) {
@@ -70,8 +70,8 @@ function CreditModal({ source, plan, accounts, onClose }: {
     <div className="space-y-3">
       <p className="text-sm">{plan.credit ? t('Disponível', 'Available') : t('Valor máximo', 'Maximum amount')} · <b>{fmt(plan.credit ? plan.available : plan.max)}</b></p>
       {plan.credit && <p className="text-sm text-muted">{plan.credit.reference}</p>}
-      {plan.applications.length > 0 && <ul className="text-sm">
-        {plan.applications.map(event => <li key={event.id}>
+      {plan.applications.some(event => !event.payload.supplierRefundId) && <ul className="text-sm">
+        {plan.applications.filter(event => !event.payload.supplierRefundId).map(event => <li key={event.id}>
           {String(event.payload.purchaseId)} · {fmt(BigInt(event.amountMinor))} · {event.accountingDate}
         </li>)}
       </ul>}
@@ -79,6 +79,7 @@ function CreditModal({ source, plan, accounts, onClose }: {
         {t('Nenhuma compra recebida e em aberto deste fornecedor está disponível para aplicar o crédito.',
           'No received, open purchase from this supplier is available for this credit.')}
       </p>}
+      {plan.credit && <SupplierRefunds source={source} plan={plan} />}
       {showForm && <>
         {plan.credit ? <Field label={t('Compra para aplicar o crédito', 'Purchase to apply credit to')}>
           <select className={inputCls} value={target} onChange={e => setTarget(e.target.value)}>
@@ -103,4 +104,68 @@ function CreditModal({ source, plan, accounts, onClose }: {
       </>}
     </div>
   </Modal>
+}
+
+function SupplierRefunds({ source, plan }: { source: Account; plan: NonNullable<ReturnType<typeof supplierCreditPlan>> }) {
+  const { recordSupplierRefund } = useStore()
+  const [amount, setAmount] = useState('')
+  const [reference, setReference] = useState('')
+  const [selected, setSelected] = useState<string>()
+  const [evidence, setEvidence] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const execute = async (action: SupplierRefundAction) => {
+    setBusy(true)
+    setError(false)
+    const ok = await recordSupplierRefund(source.id, action)
+    setBusy(false)
+    if (!ok) setError(true)
+    else {
+      setSelected(undefined)
+      setEvidence('')
+      if (action.kind === 'request') {
+        setAmount('')
+        setReference('')
+        setRequestId(crypto.randomUUID())
+      }
+    }
+  }
+  return <section className="space-y-3 rounded-xl border border-line p-3">
+    <h3 className="font-semibold">{t('Reembolsos', 'Refunds')}</h3>
+    {plan.reserved > 0n && <p className="text-sm text-muted">
+      {t('Reservado para reembolso', 'Reserved for refunds')} · {formatMinorCurrency(plan.reserved, plan.currency)}
+    </p>}
+    {plan.refunds.map(refund => <div key={refund.id} className="space-y-2 border-b border-line pb-2 text-sm">
+      <p>{formatMinorCurrency(BigInt(refund.amountMinor), plan.currency)} · {refund.status === 'pending'
+        ? t('Pendente', 'Pending') : refund.status === 'confirmed' ? t('Recebido', 'Received') : t('Cancelado', 'Canceled')}</p>
+      <p className="text-muted">{refund.reference}{refund.paymentReference && ' · ' + refund.paymentReference}</p>
+      {refund.status === 'pending' && (selected === refund.id ? <>
+        <Field label={t('Referência do dinheiro recebido', 'Reference for funds received')}>
+          <input className={inputCls} value={evidence} maxLength={300} onChange={event => setEvidence(event.target.value)} />
+        </Field>
+        <Button small disabled={busy || evidence.trim().length < 3}
+          onClick={() => void execute({ kind: 'confirm', refundId: refund.id, reference: evidence })}>
+          {t('Confirmar entrada', 'Confirm receipt of funds')}
+        </Button>
+      </> : <div className="flex flex-wrap gap-2">
+        <Button small variant="ghost" disabled={busy} onClick={() => { setSelected(refund.id); setEvidence('') }}>{t('Registrar recebimento', 'Record receipt')}</Button>
+        <Button small variant="ghost" disabled={busy} onClick={() => void execute({ kind: 'cancel', refundId: refund.id })}>{t('Cancelar solicitação', 'Cancel request')}</Button>
+      </div>)}
+    </div>)}
+    {plan.available > 0n && <>
+      <Field label={t('Valor a reembolsar', 'Refund amount')}>
+        <input className={inputCls} inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} />
+      </Field>
+      <Field label={t('Referência da solicitação', 'Request reference')}>
+        <input className={inputCls} maxLength={300} value={reference} onChange={event => setReference(event.target.value)} />
+      </Field>
+      <Button small variant="ghost" disabled={busy || !amount.trim() || reference.trim().length < 3}
+        onClick={() => void execute({ kind: 'request', refundId: requestId, amount, reference })}>
+        {t('Reservar para reembolso', 'Reserve for refund')}
+      </Button>
+    </>}
+    {error && <p role="alert" className="text-sm text-bad">{t('Não foi possível registrar. Confira o saldo, a referência e a situação do reembolso.',
+      'Could not save. Check the balance, reference and refund status.')}</p>}
+  </section>
 }

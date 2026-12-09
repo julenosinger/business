@@ -684,6 +684,36 @@ test('crédito confirmado reaproveita o adiantamento pago e reduz outra compra s
     const entry = after.ledger.journal[after.ledger.journal.length - 1]!
     expect(reverseEntry(after.ledger, entry.id, 'Reversão direta', ctx).ok).toBe(false)
     expect(commit(store, s => s.cancelAccount(targetId)).ok).toBe(false)
+    const request = { kind: 'request', refundId: 'refund-1', amount: '2,00', reference: 'Solicitação ao fornecedor' } as const
+    await React.act(async () => { success = await store().recordSupplierRefund(sourceId, request) })
+    expect(success).toBe(true)
+    const reserved = store().data
+    expect(reserved.ledger.journal).toEqual(after.ledger.journal)
+    expect(supplierCreditPlan(reserved, reserved.accounts.find(a => a.id === sourceId)!, 'mainnet')).toMatchObject({
+      available: 100n, reserved: 200n,
+    })
+    expect(applySupplierCredit(reserved, sourceId, targetId, '1,01', 'blocked-reserve', 'mainnet', ctx)).toBe(reserved)
+    await React.act(async () => { success = await store().recordSupplierRefund(sourceId, { kind: 'cancel', refundId: request.refundId }) })
+    expect(success).toBe(true)
+    expect(supplierCreditPlan(store().data, store().data.accounts.find(a => a.id === sourceId)!, 'mainnet')?.available).toBe(300n)
+    await React.act(async () => { success = await store().recordSupplierRefund(sourceId, { ...request, refundId: 'refund-2' }) })
+    expect(success).toBe(true)
+    const confirm = { kind: 'confirm', refundId: 'refund-2', reference: 'Extrato 123' } as const
+    await React.act(async () => { success = await store().recordSupplierRefund(sourceId, confirm) })
+    expect(success).toBe(true)
+    const refunded = store().data
+    const paidSource = refunded.accounts.find(a => a.id === sourceId)!
+    expect(paidSource).toMatchObject({ amount: 1000, status: 'paid', settlements: [{ amount: 1000 }],
+      supplierCredit: { refunds: [{ status: 'canceled' }, { status: 'confirmed', paymentReference: 'Extrato 123' }] } })
+    expect(supplierCreditPlan(refunded, paidSource, 'mainnet')).toMatchObject({ available: 100n, reserved: 0n })
+    expect(refunded.products).toEqual(after.products)
+    expect(refunded.entries).toEqual(after.entries)
+    expect(refunded.ledger.events.filter(e => e.payload.supplierRefundId)).toMatchObject([
+      { status: 'posted', currency: 'BRL', amountMinor: '200', payload: { debit: 'cash', credit: 'supplier_advance' } },
+    ])
+    await React.act(async () => { success = await store().recordSupplierRefund(sourceId, confirm) })
+    expect(success).toBe(false)
+    expect(store().data).toEqual(refunded)
     commit(store, s => s.settleAccount(targetId))
     expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.payload.accountId === targetId &&
       e.amountMinor === '9600' && e.payload.advanceMinor === '0' && e.status === 'posted')).toBe(true)
