@@ -828,6 +828,8 @@ export interface ReceiptLine {
 }
 
 export interface GoodsReceipt {
+  /** O operador encerrou o saldo pendente desta remessa, com justificativa em notes. */
+  closedWithDifference?: true
   id: string
   orgId: string
   shipmentId: string

@@ -1,3 +1,4 @@
+import { receiptClosingDifference } from '@/lib/logistics'
 import { weightQuantityError } from '@/lib/quantity'
 import { useState } from 'react'
 import { PackageOpen } from 'lucide-react'
@@ -27,6 +28,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
   const [rows, setRows] = useState<Record<string, Row>>({})
   const [notes, setNotes] = useState('')
   const [choice, setChoice] = useState<'post' | 'already_counted' | ''>('')
+  const [closeWithDifference, setCloseWithDifference] = useState(false)
   const [allowExcess, setAllowExcess] = useState(false)
   const [error, setError] = useState('')
 
@@ -67,15 +69,16 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     return (i.quantityUnit === 'kg' ? Math.round(received * 1000) / 1000 : received) >= i.qty
   }) : receipts.length > 0
 
+  const closure = receiptClosingDifference(data, s)
   const discrepancies = receipts.some((r) => r.lines.some((l) => l.damagedQty > 0 || l.discrepancy === 'over'))
-  if (fullyReceived) {
+  if (fullyReceived || closure) {
     return (
       <section aria-label={t('Recebimento', 'Goods receipt')} className="space-y-2 rounded-xl border border-line p-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <PackageOpen size={16} className="text-violet" /> {t('Recebimento', 'Goods receipt')} · <span className="mono">{receipts.map((r) => r.id).join(', ')}</span>
           </h3>
-          <Badge tone={discrepancies ? 'warn' : 'ok'}>{discrepancies ? t('Requer revisão', 'Requires review') : t('Recebida', 'Received')}</Badge>
+          <Badge tone={closure || discrepancies ? 'warn' : 'ok'}>{closure ? t('Encerrado com diferença', 'Closed with discrepancy') : discrepancies ? t('Requer revisão', 'Requires review') : t('Recebida', 'Received')}</Badge>
         </div>
         <ul className="divide-y divide-line rounded-lg border border-line">
           {s.items.map((i) => (
@@ -83,6 +86,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
               <span className="min-w-0 flex-1 truncate">{i.name}</span>
               <span className="num shrink-0 text-xs text-muted">
                 {t('previsto', 'expected')} {quantityText(i.qty, i.quantityUnit)} · {t('recebido', 'received')} <b className="text-ink">{quantityText(receivedByItem.get(i.id) ?? 0, i.quantityUnit)}</b>
+                {closure && i.qty > (receivedByItem.get(i.id) ?? 0) && <> · {t('saldo encerrado', 'closed balance')} {quantityText(i.qty - (receivedByItem.get(i.id) ?? 0), i.quantityUnit)}</>}
               </span>
             </li>
           ))}
@@ -92,6 +96,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
         ) : (
           <p className="text-sm text-muted">{t('Estoque atualizado com as quantidades aceitas.', 'Stock updated with the accepted quantities.')}</p>
         )}
+        {closure && <p className="text-sm text-muted">{t('Motivo do encerramento', 'Closure reason')} · {closure.notes}</p>}
         <p className="text-xs text-subtle">
           {dateTimeText(receipts[0]?.receivedAt ?? '')} · {t('conferido por', 'checked by')} {receipts[0]?.receivedBy}
         </p>
@@ -126,6 +131,8 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
   const acceptedSummary = allWeight ? ` (${quantityText(toStock, 'kg')})` : hasWeight ? '' : ` (${num(toStock)} ${t('un', 'units')})`
   const partial = receivedQty > 0 && receivedQty < totalQty
 
+  const hasPendingWeight = purchase?.awaitsReceipt === true && s.items.some((item, index) =>
+    item.quantityUnit === 'kg' && Math.round((item.qty - (receivedByItem.get(item.id) ?? 0) - (accepted[index] ?? 0)) * 1000) > 0)
   const confirm = () => {
     const res = receiveShipmentGoods(s.id, {
       operationId, previousReceiptId,
@@ -136,6 +143,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
       notes,
       stockChoice: choice || undefined,
       allowExcess,
+      closeWithDifference: hasPendingWeight && closeWithDifference,
     })
     if (!res.ok) {
       setError(explain(res.errors))
@@ -145,6 +153,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
     setOpen(false)
     setError('')
     setAllowExcess(false)
+    setCloseWithDifference(false)
   }
 
   return (
@@ -171,6 +180,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
               setOperationId(crypto.randomUUID())
               setRows({})
               setNotes('')
+              setCloseWithDifference(false)
               setOpen(true)
             }}>
               {t('Conferir e receber', 'Check and receive')}
@@ -183,11 +193,15 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
             {s.items.map((i, idx) => {
               const r = row(i.id, i.qty, i.quantityUnit)
               const already = receivedByItem.get(i.id) ?? 0
+              const pendingKg = Math.max(0, Math.round((i.qty - already - (accepted[idx] ?? 0)) * 1000) / 1000)
               return (
                 <li key={i.id} className="rounded-lg border border-line p-2.5">
                   <p className="text-sm font-medium">
                     {i.name} <span className="text-xs text-subtle">· {t('previsto', 'expected')} {quantityText(i.qty, i.quantityUnit)}{already > 0 ? ` · ${t('já recebido', 'already received')} ${quantityText(already, i.quantityUnit)}` : ''}</span>
                   </p>
+                  {i.quantityUnit === 'kg' && <p className="mt-1 text-xs text-subtle">
+                    {t('Saldo após esta conferência', 'Balance after this receipt')} · {quantityText(pendingKg, 'kg')}
+                  </p>}
                   <div className="mt-2 grid grid-cols-3 gap-2">
                     <Field label={t('Recebido', 'Received') + (i.quantityUnit ? ' (kg)' : '')}>
                       <input className={`${inputCls} text-right`} inputMode="decimal" value={r.received} onChange={(e) => { setRows({ ...rows, [i.id]: { ...r, received: e.target.value } }); setError('') }} />
@@ -236,6 +250,16 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
             </label>
           ) : null}
 
+          {hasPendingWeight && <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-line p-3 text-sm">
+            <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={closeWithDifference}
+              onChange={e => { setCloseWithDifference(e.target.checked); setError('') }} />
+            <span>{t('Encerrar recebimento desta remessa com diferença', 'Close this shipment receipt with a discrepancy')}
+              <span className="block text-xs text-muted">{t(
+                'O saldo restante será encerrado. Informe o motivo. A conta a pagar mantém o valor original.',
+                'The remaining balance will be closed. Enter a reason. The payable keeps its original amount.',
+              )}</span>
+            </span>
+          </label>}
           <Field label={t('Observações (obrigatório se houver divergência)', 'Notes (required if there is a discrepancy)')}>
             <textarea className={`${inputCls} min-h-16 py-2`} value={notes} maxLength={300} onChange={(e) => { setNotes(e.target.value); setError('') }} />
           </Field>
@@ -248,8 +272,10 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
             <Button small variant="ghost" onClick={() => { setOpen(false); setError('') }}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button small disabled={!mode} onClick={confirm}>
-              {t('Confirmar recebimento', 'Confirm receipt')}
+            <Button small disabled={!mode || (hasPendingWeight && closeWithDifference && notes.trim().length < 3)} onClick={confirm}>
+              {hasPendingWeight && closeWithDifference
+                ? t('Encerrar com diferença', 'Close with discrepancy')
+                : t('Confirmar recebimento', 'Confirm receipt')}
             </Button>
           </div>
         </div>

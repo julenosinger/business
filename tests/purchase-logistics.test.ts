@@ -540,3 +540,43 @@ test('compra em embalagem preserva centavos, gramas e custo em recebimentos parc
     unmount()
   }
 })
+
+test('encerrar uma remessa em kg preserva o saldo aceito, o motivo e a conta a pagar', () => {
+  const { store, unmount } = renderStore()
+  try {
+    const productId = commit(store, s => s.addProduct({ sku: 'REAL-KG', name: 'Café', category: 'Geral', unit: 'kg',
+      saleByWeight: true, stock: 0, minStock: 0, cost: 20, price: 40 }))
+    expect(commit(store, s => s.recordPurchase({ paidNow: false, dueDate: '2026-12-31', awaitReceipt: true,
+      items: [{ productId, qty: 50, cost: 20 }] }))).toBe(true)
+    const shipment = store().data.shipments[0]!
+    const payable = store().data.accounts[0]!
+    const receive = (receivedQty: number, notes: string, closeWithDifference = false, damagedQty = 0) =>
+      commit(store, s => s.receiveShipmentGoods(shipment.id, {
+        notes, closeWithDifference,
+        lines: [{ itemId: shipment.items[0]!.id, receivedQty, damagedQty }],
+      }))
+
+    expect(receive(49, 'Primeira entrega').ok).toBe(true)
+    expect(store().data.shipments[0]?.status).toBe('ready')
+    const before = store().data
+    expect(receive(1, 'Entrega completa', true).ok).toBe(false)
+    expect(receive(0.65, '', true).ok).toBe(false)
+    expect(store().data).toEqual(before)
+
+    const reason = 'Fornecedor confirmou que não enviará o restante.'
+    expect(receive(0.651, reason, true, 0.001).ok).toBe(true)
+    expect(store().data.receipts[0]).toMatchObject({
+      closedWithDifference: true, notes: reason,
+      lines: [{ expectedQty: 1, receivedQty: 0.651, damagedQty: 0.001, acceptedQty: 0.65 }],
+    })
+    expect(store().data.shipments[0]?.status).toBe('delivered')
+    expect(store().data.purchases[0]).toMatchObject({ receivedQty: 49.65, total: 1000 })
+    expect(store().data.products[0]).toMatchObject({ stock: 49.65, cost: 20 })
+    expect(store().data.accounts[0]).toEqual(payable)
+    const closed = store().data
+    expect(receive(0.35, 'Nova tentativa').ok).toBe(false)
+    expect(store().data).toEqual(closed)
+  } finally {
+    unmount()
+  }
+})

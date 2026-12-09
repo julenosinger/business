@@ -352,6 +352,14 @@ export function updateShipment(d: AppData, id: string, input: ShipmentInput, now
   return { ok: true, data: replace(d, next), value: { changed: [...changed] } }
 }
 
+/** Evidência registrada para encerrar a conferência desta remessa, inclusive após recarga. */
+export function receiptClosingDifference(d: AppData, shipment: Shipment) {
+  return d.receipts.find(receipt => receipt.closedWithDifference === true &&
+    receipt.id === shipment.receiptId && receipt.shipmentId === shipment.id &&
+    receipt.orgId === shipment.orgId && receipt.environment === shipment.environment &&
+    shipment.orderRef?.kind === 'purchase' && receipt.purchaseId === shipment.orderRef.id)
+}
+
 /** An inbound order may be delivered directly from ready once all its items have been accepted. */
 export function receiptCompletesShipment(d: AppData, s: Shipment): boolean {
   if (s.direction !== 'inbound' || s.returnId || s.orderRef?.kind !== 'purchase' || !s.items.length) return false
@@ -376,7 +384,7 @@ export interface TransitionOptions {
 export function transitionShipment(d: AppData, id: string, to: ShipmentStatus, opts: TransitionOptions, now: string, today: string, actor: string): Outcome<{ status: ShipmentStatus }> {
   const cur = d.shipments.find((s) => s.id === id)
   if (!cur) return fail('not_found')
-  const received = cur.status === 'ready' && to === 'delivered' && receiptCompletesShipment(d, cur)
+  const received = cur.status === 'ready' && to === 'delivered' && (receiptCompletesShipment(d, cur) || !!receiptClosingDifference(d, cur))
   if (!received && !canTransition(cur.status, to)) return fail('not_allowed')
 
   const note = clean(opts.note, 300)

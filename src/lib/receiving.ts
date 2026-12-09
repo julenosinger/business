@@ -11,7 +11,7 @@ import { adjustWeightStock, weightInGrams } from './quantity'
 import type { AppData, GoodsReceipt, PurchaseRef, PurchaseRefItem, ReceiptLine, ReceiptStockMode, Shipment, StockMove } from './types'
 import type { NetworkId } from './network'
 import { weightedAverageFromValue } from './costing'
-import { DEFAULT_ORG, clean, event, fail, nextShipmentId, replace, round2, transitionShipment, receiptCompletesShipment, uid, type Outcome } from './logistics'
+import { DEFAULT_ORG, clean, event, fail, nextShipmentId, replace, round2, transitionShipment, receiptCompletesShipment, receiptClosingDifference, uid, type Outcome } from './logistics'
 
 export interface ReceiptLineInput {
   itemId: string
@@ -28,6 +28,7 @@ export interface ReceiptInput {
   stockChoice?: 'post' | 'already_counted'
   /** Confirmação explícita para receber quantidade acima da pedida (excedente). */
   allowExcess?: boolean
+  closeWithDifference?: boolean
 }
 
 export function nextPurchaseId(purchases: readonly { id: string }[]): string {
@@ -155,6 +156,7 @@ export interface ReceiptResult {
 export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput, now: string, today: string, actor: string, env: NetworkId = 'mainnet'): Outcome<ReceiptResult> {
   const cur = d.shipments.find((s) => s.id === shipmentId)
   if (!cur) return fail('not_found')
+  if (receiptClosingDifference(d, cur)) return fail('already_received')
   if (input.operationId && d.receipts.some((r) => r.shipmentId === cur.id && r.operationId === input.operationId)) return fail('already_received')
   if (input.previousReceiptId !== undefined && input.previousReceiptId !== (cur.receiptId ?? null)) return fail('already_received')
   if (cur.direction !== 'inbound') return fail('not_inbound')
@@ -201,8 +203,9 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       discrepancy: damaged > 0 ? 'damaged' : received < remainingExpected ? 'short' : received > remainingExpected ? 'over' : 'none',
     })
   }
+  const closeWithDifference = input.closeWithDifference === true
   const notes = clean(input.notes, 300)
-  if (lines.some((l) => l.discrepancy !== 'none') && notes.length < 3) return fail('receipt_note_required')
+  if ((closeWithDifference || lines.some((l) => l.discrepancy !== 'none')) && notes.length < 3) return fail('receipt_note_required')
 
   const purchase = cur.orderRef?.kind === 'purchase' && cur.orderRef.id ? d.purchases.find((p) => p.id === cur.orderRef?.id) : undefined
   if (cur.orderRef?.kind === 'purchase' && cur.orderRef.id && !purchase) return fail('unknown_purchase')
@@ -212,6 +215,9 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
   const purchaseReceived = purchase?.receivedQty ?? priorForPurchase.reduce((sum, r) => sum + r.lines.reduce((n, l) => n + l.acceptedQty, 0), 0)
   const previouslyCounted = purchase?.stockPosted && (purchase.awaitsReceipt === false ||
     (purchase.awaitsReceipt === undefined && !priorForPurchase.some((r) => r.stockMode === 'posted')))
+  if (closeWithDifference && (!purchase || purchase.awaitsReceipt !== true ||
+      !lines.some(line => line.acceptedQty < line.expectedQty &&
+        cur.items.some(item => item.id === line.itemId && item.quantityUnit === 'kg')))) return fail('invalid_receipt')
   const hasWeight = cur.items.some(i => i.quantityUnit === 'kg')
   const roundTotal = hasWeight || purchase?.items.some(i => i.quantityUnit === 'kg') ? round3 : round2
   const shipmentTotal = cur.items.reduce((s, i) => s + i.qty, 0)
@@ -288,6 +294,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     purchaseId: purchase?.id,
     lines,
     stockMode,
+    ...(closeWithDifference ? { closedWithDifference: true as const } : {}),
     ...(purchase && stockMode === 'posted' ? { acquisitionValue } : {}),
     notes,
     receivedAt: now,
@@ -296,17 +303,18 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     receivedBy: clean(actor, 60),
     environment: cur.environment ?? env,
   }
-  const ev = event({ kind: 'receipt', at: now, description: receiptId, fields: [stockMode, ...(hasExcess ? ['excess'] : [])], actor: clean(actor, 60) })
+  const ev = event({ kind: 'receipt', at: now, description: receiptId, fields: [stockMode, ...(closeWithDifference ? ['closed_with_difference'] : []), ...(hasExcess ? ['excess'] : [])], actor: clean(actor, 60) })
   const next: AppData = {
     ...replace(d, { ...cur, receiptId, events: [...cur.events, ev], updatedAt: now }),
     products,
     moves: moves.length ? [...moves, ...d.moves] : d.moves,
     receipts: [receipt, ...d.receipts],
-    purchases: purchase && stockMode === 'posted' ? d.purchases.map((p) => (p.id === purchase.id ? { ...p, stockPosted: true, receiptId, receivedQty: roundTotal(purchaseReceived + acceptedTotal) } : p)) : d.purchases,
+    purchases: purchase && stockMode === 'posted' && (!closeWithDifference || acceptedTotal > 0) ? d.purchases.map((p) => (p.id === purchase.id ? { ...p, stockPosted: true, receiptId, receivedQty: roundTotal(purchaseReceived + acceptedTotal) } : p)) : d.purchases,
   }
   const updated = next.shipments.find((s) => s.id === cur.id)!
-  const delivery = updated.status === 'ready' && receiptCompletesShipment(next, updated)
+  const delivery = updated.status === 'ready' && (closeWithDifference || receiptCompletesShipment(next, updated))
     ? transitionShipment(next, cur.id, 'delivered', { deliveredAt: today, note: receiptId }, now, today, actor)
     : undefined
+  if (closeWithDifference && delivery && !delivery.ok) return delivery
   return { ok: true, data: delivery?.ok ? delivery.data : next, value: { receiptId, stockMode, posted } }
 }
