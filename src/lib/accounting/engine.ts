@@ -429,6 +429,14 @@ export function reverseEntry(ledger: LedgerState, entryId: string, reason: strin
   if (ctx.actor.kind === 'agent') return { ok: false, ledger: withAudit(ledger, ctx, 'event.rejected', 'agent cannot reverse', { entryId }), errors: ['agent_cannot_post'] }
   const original = ledger.journal.find((j) => j.id === entryId)
   if (!original) return { ok: false, ledger, errors: ['not_found'] }
+  const originalEvent = ledger.events.find(e => e.id === original.eventId)
+  if (originalEvent && (typeof originalEvent.payload.supplierCreditSource === 'string' ||
+      (['purchase.recorded', 'payable.settled'].includes(originalEvent.type) && ledger.events.some(e =>
+        e.type === 'adjustment' && e.status === 'posted' && e.environment === original.environment && e.currency === original.currency &&
+        typeof e.payload.supplierCreditSource === 'string' &&
+        (e.payload.accountId === originalEvent.payload.accountId || e.payload.supplierCreditSource === originalEvent.payload.accountId))))) {
+    return { ok: false, ledger, errors: ['invalid_obligation_balance'] }
+  }
   if (original.reversalOf) return { ok: false, ledger, errors: ['is_reversal'] }
   if (isReversed(ledger, entryId)) return { ok: false, ledger, errors: ['already_reversed'] }
   if (isDateClosed(ledger, original.accountingDate, original.environment)) {

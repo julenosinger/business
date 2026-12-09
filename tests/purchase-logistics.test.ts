@@ -637,3 +637,57 @@ test('negociação e abatimento confirmado preservam aquisição, estoque e valo
     unmount()
   }
 })
+
+test('crédito confirmado reaproveita o adiantamento pago e reduz outra compra sem novo caixa', async () => {
+  const { supplierCreditPlan, applySupplierCredit } = await import('../src/lib/supplier-credit')
+  const { reverseEntry } = await import('../src/lib/accounting/engine')
+  const { store, unmount } = renderStore()
+  try {
+    commit(store, s => s.updateSettings({ currency: 'BRL' }))
+    commit(store, s => s.setLedgerAdapter('purchases', true))
+    commit(store, s => s.setLedgerAdapter('payables', true))
+    const supplierId = addSupplier(store)
+    const productId = commit(store, s => s.addProduct({ sku: 'CREDIT-KG', name: 'Café', category: 'Geral',
+      unit: 'kg', saleByWeight: true, stock: 0, minStock: 0, cost: 20, price: 40 }))
+    const base = { supplierId, paidNow: false, dueDate: '2026-12-31', items: [{ productId, qty: 50, cost: 20 }] }
+    expect(commit(store, s => s.recordPurchase({ ...base, awaitReceipt: true }))).toBe(true)
+    const shipment = store().data.shipments[0]!
+    const sourceId = store().data.accounts[0]!.id
+    expect(commit(store, s => s.receiveShipmentGoods(shipment.id, {
+      notes: 'Remessa entregue com falta.', closeWithDifference: true,
+      lines: [{ itemId: shipment.items[0]!.id, receivedQty: 49.65, damagedQty: 0 }],
+    })).ok).toBe(true)
+    commit(store, s => s.settleAccount(sourceId))
+    expect(store().data.accounts[0]?.status).toBe('paid')
+    expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.payload.advanceMinor === '700' && e.status === 'posted')).toBe(true)
+    expect(commit(store, s => s.recordPurchase({ ...base, items: [{ productId, qty: 5, cost: 20 }] }))).toBe(true)
+    const before = store().data
+    const targetId = before.accounts[0]!.id
+    let success = false
+    await React.act(async () => { success = await store().confirmSupplierCredit(sourceId, '7,00', 'Confirmação 456') })
+    expect(success).toBe(true)
+    expect(store().data.ledger.journal).toEqual(before.ledger.journal)
+    await React.act(async () => { success = await store().applyCreditToPurchase(sourceId, targetId, '4,00', 'partial-credit') })
+    expect(success).toBe(true)
+    const after = store().data
+    const source = after.accounts.find(a => a.id === sourceId)!
+    expect(supplierCreditPlan(after, source, 'mainnet')?.available).toBe(300n)
+    expect(source).toMatchObject({ amount: 1000, status: 'paid', settlements: [{ amount: 1000 }] })
+    expect(after.accounts[0]).toMatchObject({ amount: 96, status: 'open' })
+    expect(after.purchases).toEqual(before.purchases)
+    expect(after.entries).toEqual(before.entries)
+    expect(after.products).toEqual(before.products)
+    const ctx = { now: new Date().toISOString(), actor: { id: 'test', kind: 'user' as const } }
+    expect(applySupplierCredit(after, sourceId, targetId, '2,00', 'partial-credit', 'mainnet', ctx)).toBe(after)
+    expect(applySupplierCredit(after, sourceId, targetId, '3,01', 'excess-credit', 'mainnet', ctx)).toBe(after)
+    expect(applySupplierCredit(after, sourceId, targetId, '1,00', 'wrong-env', 'testnet', ctx)).toBe(after)
+    const entry = after.ledger.journal[after.ledger.journal.length - 1]!
+    expect(reverseEntry(after.ledger, entry.id, 'Reversão direta', ctx).ok).toBe(false)
+    expect(commit(store, s => s.cancelAccount(targetId)).ok).toBe(false)
+    commit(store, s => s.settleAccount(targetId))
+    expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.payload.accountId === targetId &&
+      e.amountMinor === '9600' && e.payload.advanceMinor === '0' && e.status === 'posted')).toBe(true)
+  } finally {
+    unmount()
+  }
+})

@@ -1,3 +1,4 @@
+import type { SupplierCredit } from './supplier-credit'
 import type { PurchaseDiscrepancyDecision } from './purchase-discrepancy'
 import type { PurchasePackaging } from './purchase-packaging'
 
@@ -185,6 +186,7 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  supplierCredit?: SupplierCredit
   purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]
   payrollBeneficiary?: string
   id: string

@@ -1,3 +1,4 @@
+import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit } from './supplier-credit'
 import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
 import { adjustWeightStock, weightInGrams } from './quantity'
@@ -602,6 +603,8 @@ export interface Store {
   removeEntry: (id: string) => EntryResult
   addAccount: (a: Omit<Account, 'id' | 'status' | 'source'> & { source?: Account['source'] }) => string
   updateAccount: (id: string, patch: Partial<Account>) => boolean
+  confirmSupplierCredit: (id: string, amount: string, reference: string) => Promise<boolean>
+  applyCreditToPurchase: (id: string, targetId: string, amount: string, operation: string) => Promise<boolean>
   resolvePurchaseDiscrepancy: (id: string, input: { status: PurchaseDiscrepancyStatus; reference: string; discount?: string }) => Promise<boolean>
   /** Reclassifica manualmente o ambiente de uma obrigação legada (`unassigned`), com auditoria. */
   setAccountEnvironment: (id: string, environment: NetworkId) => ClassifyResult
@@ -1316,6 +1319,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, accounts: [{ ...a, id, status: 'open', source: a.source ?? 'manual', currency: a.currency ?? d.settings.currency, environment: getNetwork() }, ...d.accounts] }))
         return id
       },
+      confirmSupplierCredit: async (id, amount, reference) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = registerSupplierCredit(current, id, amount, reference, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
+      applyCreditToPurchase: async (id, targetId, amount, operation) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = applySupplierCredit(current, id, targetId, amount, operation, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
       resolvePurchaseDiscrepancy: async (id, input) => {
         const environment = getNetwork()
         const result = await persistRecovery(dataRef.current.ledger.orgId, current => {
@@ -1330,9 +1347,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
           return false
         }
-        if (patch.purchaseDiscrepancyHistory !== undefined || (cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted') &&
-            (['amount', 'currency', 'source', 'sourceId', 'kind'] as const).some(key => patch[key] !== undefined && patch[key] !== cur[key]))) {
-          toast.error(t('O abatimento e o vínculo da compra estão registrados no histórico.', 'The discount and purchase link are recorded in the history.'))
+        const hasCredit = accountHasSupplierCredit(dataRef.current, cur)
+        if (patch.supplierCredit !== undefined || patch.purchaseDiscrepancyHistory !== undefined ||
+            ((hasCredit || cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted')) &&
+            (['amount', 'currency', 'source', 'sourceId', 'kind', ...(hasCredit ? ['contactId'] as const : [])] as const).some(key => patch[key] !== undefined && patch[key] !== cur[key]))) {
+          toast.error(t('O ajuste e o vínculo da compra estão registrados no histórico.', 'The adjustment and purchase link are recorded in the history.'))
           return false
         }
         // O ambiente de origem é imutável em edições comuns (classificação é via setAccountEnvironment).
@@ -1424,7 +1443,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         set((d) => settle(d, id, amount, treasuryTx))
       },
-      removeAccount: (id) => undoable((d) => ({ ...d, accounts: d.accounts.filter((a) => a.id !== id) }), t('Conta removida.', 'Bill removed.')),
+      removeAccount: (id) => {
+        const account = dataRef.current.accounts.find(a => a.id === id)
+        if (account && accountHasSupplierCredit(dataRef.current, account)) {
+          toast.error(t('A conta integra o histórico de crédito do fornecedor.', 'The bill is part of the supplier credit history.'))
+          return
+        }
+        undoable(d => ({ ...d, accounts: d.accounts.filter(a => a.id !== id) }), t('Conta removida.', 'Bill removed.'))
+      },
       preparePayment: (id, network) => {
         const acc = data.accounts.find((a) => a.id === id)
         if (!acc || acc.paymentNetwork === network) return

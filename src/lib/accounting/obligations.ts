@@ -70,6 +70,18 @@ export function settlementCapacity(ledger: LedgerState, draft: EventDraft): bigi
         net !== (subtype === 'receivable' ? -amount : amount - advance)) return null
     remaining -= amount - advance
   }
+  if (subtype === 'payable') {
+    for (const event of ledger.events) {
+      if (event.type !== 'adjustment' || typeof event.payload.supplierCreditSource !== 'string' ||
+          event.payload.accountId !== id || !sameContext(event)) continue
+      const entry = activeJournal(ledger, event)
+      if (!entry) continue
+      const amount = minorFromString(event.amountMinor)
+      if (amount === null || amount <= 0n || journalNet(ledger, entry, 'payable') !== amount ||
+          journalNet(ledger, entry, 'supplier_advance') !== -amount) return null
+      remaining -= amount
+    }
+  }
   return remaining
 }
 
@@ -86,6 +98,16 @@ export function purchasePosition(ledger: LedgerState, draft: EventDraft): { adva
   let advances = 0n
   let payments = 0n
   for (const event of ledger.events) {
+    if (event.type === 'adjustment' && event.payload.supplierCreditSource === draft.payload.accountId &&
+        event.payload.supplierCreditPurchase === draft.payload.purchaseId &&
+        event.currency === draft.currency && event.environment === draft.environment) {
+      const entry = activeJournal(ledger, event)
+      if (!entry) continue
+      const value = minorFromString(event.amountMinor)
+      if (value === null || value <= 0n || journalNet(ledger, entry, 'supplier_advance') !== -value) return null
+      advances -= value
+      continue
+    }
     if (event.payload.accountId !== draft.payload.accountId || event.payload.purchaseId !== draft.payload.purchaseId ||
         event.currency !== draft.currency || event.environment !== draft.environment) continue
     if (event.type !== 'payable.settled' && event.type !== 'purchase.recorded') continue
