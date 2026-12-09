@@ -668,3 +668,329 @@ test('a Agenda localiza o filtro e o formulário de data no idioma do app', asyn
     setLang('pt')
   }
 })
+
+test('equipamentos do PDV preserva o carrinho ao escolher o formato do comprovante', () => {
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().addProduct({ sku: 'CMP', name: 'Café', category: 'Geral', unit: 'un', cost: 2, price: 10, stock: 3, minStock: 0 })
+    })
+    clickLabel(container, 'Café')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    expect(cart.textContent).toContain('Café')
+    const before = store().data
+    clickLabel(container, 'Equipamentos do PDV')
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog, '80 mm')
+    expect(container.querySelector('[role=dialog] [aria-pressed="true"]')?.textContent).toBe('80 mm')
+    React.act(() => dialog.querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    expect(store().data).toEqual(before)
+    expect(cart.textContent).toContain('Café')
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales).toHaveLength(1)
+    expect(container.textContent).toContain('Imprimir comprovante · 80 mm')
+  } finally {
+    unmount()
+  }
+})
+
+test('o PDV digita peso em kg, aplica atacado e mantém a quantidade de produtos vendidos por unidade', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { saleNote } = await import('../src/lib/note')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'KG', name: 'Castanhas', category: 'Geral', unit: 'kg', saleByWeight: true,
+        stock: 1.001, minStock: 0, cost: 20, price: 40, wholesalePrice: 30 })
+      store().addProduct({ sku: 'UN', name: 'Sacola', category: 'Geral', unit: 'un',
+        stock: 2, minStock: 0, cost: 1, price: 2 })
+    })
+    clickLabel(container, 'Castanhas')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const finish = [...cart.querySelectorAll('button')].find(button => button.textContent?.includes('Registrar e confirmar pagamento'))!
+    const weight = cart.querySelector<HTMLInputElement>('[aria-label="Peso de Castanhas (kg)"]')!
+    const changeWeight = (value: string) => React.act(() => { weight.value = value; Simulate.change(weight) })
+    expect(finish.disabled).toBe(true)
+    for (const invalid of ['0', '0,3501', '1,002', '3e-1']) {
+      changeWeight(invalid)
+      expect(finish.disabled).toBe(true)
+    }
+    changeWeight('0,350')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(14))
+    clickLabel(cart, 'Atacado')
+    expect(weight.value).toBe('0,350')
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    clickLabel(container, 'Sacola')
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    const sale = store().data.sales[0]!
+    expect(sale.items[0]).toMatchObject({ qty: 0.35, quantityUnit: 'kg', price: 30 })
+    expect(sale.items[1]).toMatchObject({ qty: 1, price: 2 })
+    expect(sale.total).toBe(12.5)
+    expect(saleNote(sale, store().data.settings)).toContain('0,350 kg')
+    expect(saleNote(sale, store().data.settings)).toContain('/kg')
+    expect(store().data.products.find(p => p.sku === 'KG')?.stock).toBe(0.651)
+    expect(store().data.products.find(p => p.sku === 'UN')?.stock).toBe(1)
+    React.act(() => { store().cancelSale(sale.id) })
+    expect(store().data.products.find(p => p.sku === 'KG')?.stock).toBe(1.001)
+    expect(store().data.products.find(p => p.sku === 'UN')?.stock).toBe(2)
+  } finally {
+    unmount()
+  }
+})
+
+test('o cadastro do estoque salva um produto vendido por kg e carrega o modo após recarga', async () => {
+  const { Stock } = await import('../src/pages/Stock')
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Stock))
+  try {
+    clickLabel(container, 'Novo produto')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    const field = (label: string) => [...dialog().querySelectorAll('label')].find(el => el.textContent?.startsWith(label))!
+    const change = (input: HTMLInputElement | HTMLSelectElement, value: string) =>
+      React.act(() => { input.value = value; Simulate.change(input) })
+    change(field('Nome').querySelector('input')!, 'Café a granel')
+    clickLabel(dialog(), 'Estoque')
+    expect(field('Quantidade disponível').textContent).not.toContain('(kg)')
+    expect(field('Unidade de armazenamento')).toBeDefined()
+    clickLabel(dialog(), 'Geral')
+    const mode = field('Modo de venda').querySelector('select')!
+    expect(mode.value).toBe('unit')
+    change(mode, 'weight')
+    const unit = field('Unidade de medida').querySelector('input')!
+    expect(unit.value).toBe('kg')
+    expect(unit.readOnly).toBe(true)
+    clickLabel(dialog(), 'Estoque')
+    expect(field('Embalagem de armazenamento')).toBeDefined()
+    for (const [label, value] of [
+      ['Quantidade disponível (kg)', '25,500'],
+      ['Estoque mínimo (kg)', '0,350'],
+      ['Estoque máximo (kg)', '50.125'],
+      ['Ponto de reposição (kg)', '8,001'],
+    ]) change(field(label).querySelector('input')!, value)
+    change(field('Estoque mínimo (kg)').querySelector('input')!, '0,3501')
+    expect(dialog().querySelector('[role="alert"]')).not.toBeNull()
+    clickLabel(dialog(), 'Salvar')
+    expect(store().data.products).toHaveLength(0)
+    change(field('Estoque mínimo (kg)').querySelector('input')!, '0,350')
+    clickLabel(dialog(), 'Preços')
+    change(field('Preço de venda').querySelector('input')!, '40')
+    clickLabel(dialog(), 'Salvar')
+    expect(store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40, stock: 25.5, minStock: 0.35, maxStock: 50.125, reorderPoint: 8.001 })
+  } finally {
+    unmount()
+  }
+  const reloaded = renderPage(React.createElement(Stock))
+  try {
+    expect(reloaded.store().data.products[0]).toMatchObject({ name: 'Café a granel', unit: 'kg', saleByWeight: true, price: 40, stock: 25.5, minStock: 0.35, maxStock: 50.125, reorderPoint: 8.001 })
+  } finally {
+    reloaded.unmount()
+  }
+})
+
+test('o PDV lê uma etiqueta de peso configurada e só altera o carrinho até concluir a venda', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  const label = (sku: string, grams: string) => {
+    const body = '20' + sku + grams
+    const sum = [...body].reduce((total, digit, index) => total + Number(digit) * (index % 2 === 0 ? 1 : 3), 0)
+    return body + ((10 - sum % 10) % 10)
+  }
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: '00123', name: 'Café a granel', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1.001, minStock: 0, cost: 20, price: 40, wholesalePrice: 30 })
+      store().addProduct({ sku: '00124', name: 'Café em pacote', category: 'Geral', unit: 'un',
+        stock: 10, minStock: 0, cost: 20, price: 40 })
+    })
+    expect(container.textContent).not.toContain('Ler etiqueta de peso')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    const input = () => dialog().querySelector<HTMLInputElement>('input')!
+    const enter = (value: string) => React.act(() => {
+      const element = input()
+      element.value = value
+      Simulate.change(element)
+    })
+    clickLabel(container, 'Equipamentos do PDV')
+    enter('20')
+    clickLabel(dialog(), 'Salvar formato')
+    expect(localStorage.getItem('gbos:pos-weight-label')).toBe('{"prefix":"20","skuLength":5}')
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    clickLabel(cart, 'Atacado')
+    const before = store().data
+    const open = () => clickLabel(container, 'Ler etiqueta de peso')
+    const submit = () => React.act(() => Simulate.submit(dialog().querySelector('form')!))
+    const valid = label('00123', '00350')
+    open()
+    for (const code of [valid.slice(0, -1) + ((Number(valid.at(-1)) + 1) % 10),
+      label('00123', '00000'), label('99999', '00350'), label('00124', '00350'), label('00123', '01002')]) {
+      enter(code)
+      submit()
+      expect(dialog().querySelector('[role="alert"]')).not.toBeNull()
+      expect(cart.querySelectorAll('li')).toHaveLength(0)
+      expect(store().data).toEqual(before)
+    }
+
+    enter(valid)
+    submit()
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    open()
+    enter(valid)
+    submit()
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10.5))
+    expect(store().data).toEqual(before)
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]?.items[0]).toMatchObject({ qty: 0.35, quantityUnit: 'kg', price: 30 })
+    expect(store().data.products.find(p => p.sku === '00123')?.stock).toBe(0.651)
+  } finally {
+    unmount()
+  }
+})
+
+test('simular a balança preserva o peso manual e os registros da venda', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'KG-SIM', name: 'Farinha', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1, minStock: 0, cost: 20, price: 40 })
+    })
+    clickLabel(container, 'Farinha')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const weight = cart.querySelector<HTMLInputElement>('[aria-label="Peso de Farinha (kg)"]')!
+    React.act(() => { weight.value = '0,250'; Simulate.change(weight) })
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(10))
+    const before = store().data
+    clickLabel(cart, 'Simular balança')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog(), 'Simular leitura')
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain('0,350 kg')
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(money(14))
+    for (const [scenario, message] of [
+      ['unstable', 'Aguarde uma leitura estável.'],
+      ['zero', 'O peso deve ser maior que zero.'],
+      ['disconnected', 'Balança desconectada.'],
+    ]) {
+      React.act(() => {
+        const select = dialog().querySelector('select')!
+        select.value = scenario
+        Simulate.change(select)
+      })
+      clickLabel(dialog(), 'Simular leitura')
+      expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(message)
+    }
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    expect(weight.value).toBe('0,250')
+    expect(store().data).toEqual(before)
+    clickLabel(cart, 'Registrar e confirmar pagamento')
+    expect(store().data.sales[0]?.items[0]?.qty).toBe(0.25)
+    expect(store().data.products[0]?.stock).toBe(0.75)
+  } finally {
+    unmount()
+  }
+})
+
+test('a captura serial ignora leituras instáveis e só substitui o peso manual após confirmar', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Sales))
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'serial')
+  const chunks = ['US,0.250 kg\r\nST,0 g\r\nST,3', '50 g\r\n']
+  let closed = false
+  const readable = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk))
+      controller.close()
+    },
+  })
+  Object.defineProperty(navigator, 'serial', { configurable: true, value: {
+    requestPort: async () => ({
+      open: async ({ baudRate }: { baudRate: number }) => expect(baudRate).toBe(9600),
+      readable,
+      close: async () => { closed = true },
+    }),
+  } })
+  try {
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      store().addProduct({ sku: 'SER', name: 'Aveia', category: 'Geral', unit: 'kg',
+        saleByWeight: true, stock: 1, minStock: 0, cost: 20, price: 40 })
+    })
+    clickLabel(container, 'Equipamentos do PDV')
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]')!
+    clickLabel(dialog(), 'Salvar perfil serial')
+    React.act(() => dialog().querySelector<HTMLButtonElement>('[aria-label="Fechar"]')!.click())
+    clickLabel(container, 'Aveia')
+    const cart = container.querySelector<HTMLElement>('#pos-cart')!
+    const input = () => cart.querySelector<HTMLInputElement>('[aria-label="Peso de Aveia (kg)"]')!
+    React.act(() => {
+      input().value = '0,250'
+      Simulate.change(input())
+    })
+    const before = store().data
+    clickLabel(cart, 'Capturar peso')
+    await React.act(async () => {
+      const button = [...dialog().querySelectorAll('button')].find(b => b.textContent?.includes('Selecionar porta e ler'))!
+      button.click()
+    })
+    expect(closed).toBe(true)
+    expect(readable.locked).toBe(false)
+    expect(dialog().querySelector('[role="status"]')?.textContent).toBe('0,350 kg')
+    expect(input().value).toBe('0,250')
+    clickLabel(dialog(), 'Aplicar peso')
+    expect(Number(input().value.replace(',', '.'))).toBe(0.35)
+    expect(cart.querySelector('.display.num')?.textContent).toBe(money(14))
+    expect(store().data).toEqual(before)
+  } finally {
+    unmount()
+    if (previous) Object.defineProperty(navigator, 'serial', previous)
+    else Reflect.deleteProperty(navigator, 'serial')
+  }
+})
+
+test('Compras converte embalagens para kg e mantém linhas por unidade na mesma compra', async () => {
+  const { Simulate } = await import('react-dom/test-utils')
+  const { container, store, unmount } = renderPage(React.createElement(Purchases))
+  try {
+    let kg = '', unit = ''
+    React.act(() => {
+      store().updateSettings({ currency: 'BRL' })
+      kg = store().addProduct({ sku: 'PKG', name: 'Café', category: 'Geral', unit: 'kg', saleByWeight: true,
+        stock: 0, minStock: 0, cost: 10, price: 40 })
+      unit = store().addProduct({ sku: 'UN', name: 'Sacola', category: 'Geral', unit: 'un',
+        stock: 2, minStock: 0, cost: 2, price: 4 })
+    })
+    const input = (label: string) => container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+    const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => React.act(() => {
+      element.value = value
+      Simulate.change(element)
+    })
+    change(container.querySelector<HTMLSelectElement>('select[aria-label="Produto"]')!, kg)
+    const field = (label: string) => [...container.querySelectorAll('label')].find(el => el.textContent?.startsWith(label))!
+    change(field('Comprar em').querySelector('select')!, 'package')
+    change(input('Quantidade de embalagens'), '2')
+    change(field('Peso líquido por embalagem (kg)').querySelector('input')!, '25,000')
+    change(input('Custo por embalagem'), '500')
+    expect(container.textContent).toContain('50 kg')
+    change(input('Quantidade de embalagens'), '2,5')
+    clickLabel(container, 'Registrar compra')
+    expect(store().data.purchases).toHaveLength(0)
+    change(input('Quantidade de embalagens'), '2')
+    clickLabel(container, 'Adicionar item')
+    change(container.querySelectorAll<HTMLSelectElement>('select[aria-label="Produto"]')[1]!, unit)
+    change(input('Quantidade'), '3')
+    clickLabel(container, 'Registrar compra')
+    expect(store().data.purchases[0]).toMatchObject({ total: 1006, items: [
+      { qty: 50, cost: 20, quantityUnit: 'kg', packaging: { count: 2, kgPerPackage: 25, pricePerPackage: 500 } },
+      { qty: 3, cost: 2 },
+    ] })
+    expect(store().data.accounts[0]).toMatchObject({ amount: 1006, kind: 'payable', status: 'open' })
+    expect(store().data.products.find(p => p.id === kg)).toMatchObject({ stock: 50, cost: 20 })
+    expect(store().data.products.find(p => p.id === unit)?.stock).toBe(5)
+  } finally {
+    unmount()
+  }
+})

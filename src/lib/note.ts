@@ -11,6 +11,7 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
+import type { ReceiptPaper } from './pos-equipment'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
 import { merchandiseBreakdown, merchandiseValue } from './accounting/money'
 import { formatCurrency, formatMinorCurrency, fmtDate, num, round2 } from './format'
@@ -27,6 +28,7 @@ export interface NoteItem {
   name: string
   sku?: string
   qty: number
+  quantityUnit?: 'kg'
   unitValue: number
   total: number
 }
@@ -98,7 +100,33 @@ const CSS = `
   }
 `
 
-function renderNote(settings: Settings, p: NotePayload): string {
+function paperCss(paper: ReceiptPaper): string {
+  if (paper === 'a4') return ''
+  const width = paper === '58' ? 58 : 80
+  return `
+    @page { margin: 2mm; }
+    body { max-width: ${width - 4}mm; margin: 0 auto; padding: 2mm; font-size: 10px; overflow-wrap: anywhere; }
+    header { display: block; padding-bottom: 6px; margin-bottom: 6px; }
+    h1, .summary .row.grand { font-size: 13px; }
+    .number, .co, .emitted, th { font-size: 9px; }
+    table { margin-top: 6px; }
+    th, td { padding: 3px 2px; }
+    .summary { width: 100%; margin-top: 8px; }
+    .foot { margin-top: 10px; font-size: 9px; }
+    @media print { body { padding: 0; } }
+  `
+}
+
+export function printTestNote(paper: ReceiptPaper): string {
+  return `<!doctype html><html lang="${getLang() === 'pt' ? 'pt-BR' : 'en'}"><head><meta charset="utf-8">
+  <title>${t('Teste de impressão', 'Print test')}</title><style>${CSS}${paperCss(paper)}</style></head>
+  <body><h1>${BRAND_NAME}</h1><p>${t('Teste de impressão', 'Print test')} · ${paper === 'a4' ? 'A4' : paper + ' mm'}</p>
+  <p>${t('Confira a largura e a impressão dos acentos: café, pão e açúcar.', 'Check the print width and characters: café, pão, and açúcar.')}</p>
+  <button class="print-btn" onclick="window.print()">${t('Imprimir', 'Print')}</button>
+  <script>setTimeout(function(){ window.focus(); window.print(); }, 250);</script></body></html>`
+}
+
+function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a4'): string {
   const amounts = p.kind !== 'account'
     ? merchandiseBreakdown(p.items.map(i => ({ quantity: i.qty, unitValue: i.unitValue })), settings.currency)
     : undefined
@@ -115,8 +143,8 @@ function renderNote(settings: Settings, p: NotePayload): string {
         .map(
           (i, index) =>
             `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
-            `<td class="num">${num(i.qty)}</td>` +
-            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind !== 'account' ? 20 : undefined)}</td>` +
+            `<td class="num">${i.quantityUnit === 'kg' ? i.qty.toLocaleString(locale(), { minimumFractionDigits: 3 }) + ' kg' : num(i.qty)}</td>` +
+            `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind !== 'account' ? 20 : undefined)}${i.quantityUnit === 'kg' ? '/kg' : ''}</td>` +
             `<td class="num">${amounts ? formatMinorCurrency(amounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
         )
         .join('')
@@ -148,7 +176,7 @@ function renderNote(settings: Settings, p: NotePayload): string {
 
   return `<!doctype html>
 <html lang="${getLang() === 'pt' ? 'pt-BR' : 'en'}">
-<head><meta charset="utf-8"><title>${esc(p.kindLabel)} ${esc(p.number)} · ${BRAND_NAME}</title><style>${CSS}</style></head>
+<head><meta charset="utf-8"><title>${esc(p.kindLabel)} ${esc(p.number)} · ${BRAND_NAME}</title><style>${CSS}${paperCss(paper)}</style></head>
 <body>
   <header>
     <div>
@@ -188,7 +216,7 @@ function renderNote(settings: Settings, p: NotePayload): string {
 }
 
 /** Nota de uma venda (PDV). */
-export function saleNote(sale: Sale, settings: Settings): string {
+export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = 'a4'): string {
   const status = sale.canceledAt ? t('Cancelada', 'Canceled') : t('Concluída', 'Completed')
   const methodLabel =
     sale.method === 'prazo'
@@ -209,10 +237,10 @@ export function saleNote(sale: Sale, settings: Settings): string {
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, unitValue: i.price, total: i.qty * i.price })),
+    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, total: i.qty * i.price })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
     environment: sale.environment,
-  })
+  }, paper)
 }
 
 /** Nota de uma compra registrada. */
@@ -228,7 +256,13 @@ export function purchaseNote(purchase: PurchaseRef, settings: Settings): string 
     party: purchase.supplierName,
     status,
     total: purchase.total,
-    items: purchase.items.map((i) => ({ name: i.name, sku: i.sku, qty: i.qty, unitValue: i.cost, total: i.qty * i.cost })),
+    items: purchase.items.map(i => i.packaging
+      ? {
+        name: `${i.name} · ${num(i.packaging.kgPerPackage, 3)} kg/${t('embalagem', 'package')} · ${num(i.qty, 3)} kg`,
+        sku: i.sku, qty: i.packaging.count, unitValue: i.packaging.pricePerPackage,
+        total: i.packaging.count * i.packaging.pricePerPackage,
+      }
+      : { name: i.name, sku: i.sku, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.cost, total: i.qty * i.cost }),
     extra: [],
     environment: purchase.environment,
   })

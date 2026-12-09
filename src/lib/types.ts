@@ -1,3 +1,7 @@
+import type { SupplierCredit } from './supplier-credit'
+import type { PurchaseDiscrepancyDecision } from './purchase-discrepancy'
+import type { PurchasePackaging } from './purchase-packaging'
+
 /** Ambiente operacional/financeiro de origem de um registro. `unassigned` = legado sem classificação. */
 export type Environment = NetworkId | 'unassigned'
 
@@ -16,6 +20,7 @@ export interface SupplierCostTable {
 }
 
 export interface Product {
+  saleByWeight?: boolean
   id: string
   sku: string
   name: string
@@ -181,6 +186,8 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  supplierCredit?: SupplierCredit
+  purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]
   payrollBeneficiary?: string
   id: string
   kind: 'payable' | 'receivable'
@@ -279,6 +286,7 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  quantityUnit?: 'kg'
   name: string
   qty: number
   price: number
@@ -589,6 +597,7 @@ export interface ShipmentPackage {
 }
 
 export interface ShipmentItem {
+  quantityUnit?: 'kg'
   /** Código HS/NCM do item (remessas internacionais). */
   hsCode?: string
   id: string
@@ -710,6 +719,8 @@ export interface ShipmentOrderRef {
 
 /** Item de uma compra registrada. */
 export interface PurchaseRefItem {
+  quantityUnit?: 'kg'
+  packaging?: PurchasePackaging
   productId: string
   name: string
   sku: string
@@ -821,6 +832,8 @@ export interface ReceiptLine {
 }
 
 export interface GoodsReceipt {
+  /** O operador encerrou o saldo pendente desta remessa, com justificativa em notes. */
+  closedWithDifference?: true
   id: string
   orgId: string
   shipmentId: string

@@ -1,3 +1,7 @@
+import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit, reverseAppliedSupplierCredit, updateSupplierRefund, type SupplierRefundAction } from './supplier-credit'
+import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
+import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
+import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
 import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
@@ -543,7 +547,7 @@ export interface PurchaseInput {
   supplierId?: string
   paidNow: boolean
   dueDate: string
-  items: { productId: string; qty: number; cost: number }[]
+  items: { productId: string; qty: number; cost: number; packaging?: PurchasePackaging }[]
   /** Registra a compra sem somar o estoque: ele só entra no recebimento de mercadorias (aba Logística). */
   awaitReceipt?: boolean
   /** Intenção estável da operação (idempotência). Reenvios com a mesma chave não duplicam. */
@@ -599,6 +603,11 @@ export interface Store {
   removeEntry: (id: string) => EntryResult
   addAccount: (a: Omit<Account, 'id' | 'status' | 'source'> & { source?: Account['source'] }) => string
   updateAccount: (id: string, patch: Partial<Account>) => boolean
+  reverseSupplierCredit: (id: string, eventId: string, reason: string) => Promise<boolean>
+  recordSupplierRefund: (id: string, action: SupplierRefundAction) => Promise<boolean>
+  confirmSupplierCredit: (id: string, amount: string, reference: string) => Promise<boolean>
+  applyCreditToPurchase: (id: string, targetId: string, amount: string, operation: string) => Promise<boolean>
+  resolvePurchaseDiscrepancy: (id: string, input: { status: PurchaseDiscrepancyStatus; reference: string; discount?: string }) => Promise<boolean>
   /** Reclassifica manualmente o ambiente de uma obrigação legada (`unassigned`), com auditoria. */
   setAccountEnvironment: (id: string, environment: NetworkId) => ClassifyResult
   /** Reclassifica manualmente o ambiente de um registro operacional legado (`unassigned`), com auditoria. */
@@ -991,6 +1000,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       data,
       addProduct: (p, classifyOpening = true, document) => {
         const env = getNetwork()
+        if (p.saleByWeight && p.unit !== 'kg') {
+          toast.error(t('A venda por peso usa quilogramas (kg).', 'Sales by weight use kilograms (kg).'))
+          return ''
+        }
         const sku = p.sku.trim()
         const skuTaken = dataRef.current.products.some((x) => sku !== '' && x.sku === sku && x.environment === env)
         const { ok, errors } = validateProduct({ ...p, sku }, env, skuTaken)
@@ -1039,6 +1052,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         const merged = { ...cur, ...patch, environment: cur.environment }
+        if ((merged.saleByWeight && (merged.unit !== 'kg' || cur.unit !== 'kg')) ||
+          (cur.saleByWeight && merged.unit !== 'kg')) {
+          toast.error(t('Use um produto cadastrado em kg para vender por peso.', 'Use a product registered in kg to sell by weight.'))
+          return false
+        }
         const skuTaken = dataRef.current.products.some((x) => x.id !== id && merged.sku.trim() !== '' && x.sku === merged.sku.trim() && x.environment === cur.environment)
         const { ok, errors } = validateProduct(merged, getNetwork(), skuTaken)
         if (!ok) {
@@ -1072,7 +1090,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
             ),
             moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
               ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
@@ -1303,10 +1321,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, accounts: [{ ...a, id, status: 'open', source: a.source ?? 'manual', currency: a.currency ?? d.settings.currency, environment: getNetwork() }, ...d.accounts] }))
         return id
       },
+      reverseSupplierCredit: async (id, eventId, reason) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = reverseAppliedSupplierCredit(current, id, eventId, reason, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
+      recordSupplierRefund: async (id, action) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = updateSupplierRefund(current, id, action, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
+      confirmSupplierCredit: async (id, amount, reference) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = registerSupplierCredit(current, id, amount, reference, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
+      applyCreditToPurchase: async (id, targetId, amount, operation) => {
+        const environment = getNetwork()
+        return (await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = applySupplierCredit(current, id, targetId, amount, operation, environment, ledgerCtx(current))
+          return { next, value: next !== current }
+        })) === true
+      },
+      resolvePurchaseDiscrepancy: async (id, input) => {
+        const environment = getNetwork()
+        const result = await persistRecovery(dataRef.current.ledger.orgId, current => {
+          const next = decidePurchaseDiscrepancy(current, id, input, environment, new Date().toISOString())
+          return { next, value: next !== current }
+        })
+        return result === true
+      },
       updateAccount: (id, patch) => {
         const cur = dataRef.current.accounts.find((a) => a.id === id)
         if (!cur) {
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
+          return false
+        }
+        const hasCredit = accountHasSupplierCredit(dataRef.current, cur)
+        if (patch.supplierCredit !== undefined || patch.purchaseDiscrepancyHistory !== undefined ||
+            ((hasCredit || cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted')) &&
+            (['amount', 'currency', 'source', 'sourceId', 'kind', ...(hasCredit ? ['contactId'] as const : [])] as const).some(key => patch[key] !== undefined && patch[key] !== cur[key]))) {
+          toast.error(t('O ajuste e o vínculo da compra estão registrados no histórico.', 'The adjustment and purchase link are recorded in the history.'))
           return false
         }
         // O ambiente de origem é imutável em edições comuns (classificação é via setAccountEnvironment).
@@ -1398,7 +1459,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         set((d) => settle(d, id, amount, treasuryTx))
       },
-      removeAccount: (id) => undoable((d) => ({ ...d, accounts: d.accounts.filter((a) => a.id !== id) }), t('Conta removida.', 'Bill removed.')),
+      removeAccount: (id) => {
+        const account = dataRef.current.accounts.find(a => a.id === id)
+        if (account && accountHasSupplierCredit(dataRef.current, account)) {
+          toast.error(t('A conta integra o histórico de crédito do fornecedor.', 'The bill is part of the supplier credit history.'))
+          return
+        }
+        undoable(d => ({ ...d, accounts: d.accounts.filter(a => a.id !== id) }), t('Conta removida.', 'Bill removed.'))
+      },
       preparePayment: (id, network) => {
         const acc = data.accounts.find((a) => a.id === id)
         if (!acc || acc.paymentNetwork === network) return
@@ -1539,7 +1607,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
             products: d.products.map((p) => {
               const it = sale.items.find((i) => i.productId === p.id)
-              return it ? { ...p, stock: p.stock + it.qty } : p
+              return it ? { ...p, stock: it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, it.qty) : p.stock + it.qty } : p
             }),
             moves: [
               ...sale.items.flatMap((i) => i.productId === undefined ? [] : [{
@@ -1602,10 +1670,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           // Consolida produtos repetidos: a quantidade TOTAL por produto é validada contra o estoque.
           const grouped = new Map<string, SaleInput['items'][number]>()
+          const weightedProducts = new Set(d.products.filter(p => p.saleByWeight && p.unit === 'kg').map(p => p.id))
           for (const it of workOrder?.items ?? input.items) {
+            const weighted = it.serviceId === undefined && it.productId !== undefined && weightedProducts.has(it.productId)
+            if (weighted && (weightInGrams(it.qty) === null || it.qty <= 0)) {
+              toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
+              return d
+            }
             const key = JSON.stringify([it.productId, it.serviceId])
             const previous = grouped.get(key)
-            grouped.set(key, previous ? { ...previous, qty: previous.qty + it.qty } : it)
+            grouped.set(key, previous ? { ...previous, qty: weighted ? adjustWeightStock(previous.qty, it.qty) : previous.qty + it.qty } : it)
           }
           const customer = d.contacts.find((c) => c.id === input.customerId)
           if (customer && customer.environment && customer.environment !== env) {
@@ -1615,7 +1689,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const items: SaleItem[] = []
           for (const line of grouped.values()) {
             const { productId, serviceId, qty, price } = line
-            if (!Number.isSafeInteger(qty) || qty <= 0) {
+            const weighted = serviceId === undefined && productId !== undefined && weightedProducts.has(productId)
+            if (qty <= 0 || (weighted ? weightInGrams(qty) === null : !Number.isSafeInteger(qty))) {
               toast.error(t('Quantidade inválida no pedido. Revise o carrinho.', 'Invalid quantity in the order. Review the cart.'))
               return d
             }
@@ -1641,7 +1716,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost })
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost, ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
           const date = today()
           const saleId = uid()
@@ -1656,7 +1731,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ...d,
             products: d.products.map((p) => {
               const it = items.find((i) => i.productId === p.id)
-              return it ? { ...p, stock: Math.max(0, p.stock - it.qty) } : p
+              return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
             moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
@@ -1749,7 +1824,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t('Produto não encontrado neste ambiente. Revise a compra.', 'Product not found in this environment. Review the purchase.'))
               return d
             }
-            if (!Number.isFinite(it.qty) || it.qty <= 0) {
+            const product = products.get(it.productId)!
+            const weighted = product.saleByWeight && product.unit === 'kg'
+            const pack = it.packaging && unpackPurchase(it.packaging)
+            if (it.packaging && (!weighted || !pack || pack.qty !== it.qty || pack.cost !== it.cost)) {
+              toast.error(t('Embalagem inválida na compra.', 'Invalid purchase package.'))
+              return d
+            }
+            if (!Number.isFinite(it.qty) || it.qty <= 0 || (weighted && weightInGrams(it.qty) === null)) {
               toast.error(t('Quantidade inválida na compra.', 'Invalid quantity in the purchase.'))
               return d
             }
@@ -1760,7 +1842,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const now = new Date().toISOString()
-          const total = merchandiseValue(input.items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency)
+          const total = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
           if (total === null) {
             toast.error(t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.'))
             return d
@@ -1772,13 +1854,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const consolidated = new Map<string, { qty: number; value: number }>()
           for (const it of input.items) {
             const cur = consolidated.get(it.productId) ?? { qty: 0, value: 0 }
-            cur.qty += it.qty
-            cur.value += it.qty * it.cost
+            cur.qty = products.get(it.productId)?.saleByWeight ? adjustWeightStock(cur.qty, it.qty) : cur.qty + it.qty
+            const amount = purchaseMoneyLine(it)
+            cur.value += amount.quantity * amount.unitValue
             consolidated.set(it.productId, cur)
           }
           const purchaseItems = input.items.map((i) => {
             const p = products.get(i.productId)
-            return { productId: i.productId, name: p?.name ?? '', sku: p?.sku ?? '', qty: i.qty, cost: i.cost }
+            return { productId: i.productId, name: p?.name ?? '', sku: p?.sku ?? '', qty: i.qty, cost: i.cost,
+              ...(p?.saleByWeight && p.unit === 'kg' ? { quantityUnit: 'kg' as const } : {}),
+              ...(i.packaging ? { packaging: { ...i.packaging } } : {}) }
           })
           const description = t(`Compra de mercadorias - ${name}`, `Merchandise purchase - ${name}`)
           // "Pago agora" NÃO é liquidado automaticamente: vira uma conta a pagar (aberta) que só é baixada
@@ -1807,7 +1892,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
-                  return c ? { ...p, stock: p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
+                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
                 }),
             moves: awaiting
               ? d.moves

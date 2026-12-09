@@ -23,7 +23,9 @@ import { requestsForNetwork, inFlightIntentEnv, treasuryOpsForNetwork } from '@/
 import { movementPeriod, treasuryMovements } from '@/lib/treasury-movement'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { t } from '@/lib/i18n'
-import { usdcRateOf } from '@/lib/format'
+import { activeJournal } from '@/lib/accounting/obligations'
+import { minorFromString } from '@/lib/accounting/money'
+import { formatMinorCurrency, usdcRateOf } from '@/lib/format'
 
 export function Treasury() {
   const { address, isConnected } = useAccount()
@@ -31,6 +33,12 @@ export function Treasury() {
   const { payAccountId, requestPay, intent, requestIntent } = useNav()
   const shareBase = useShareBase()
   const network = useNetwork()
+  const supplierRefunds = data.ledger.events.flatMap(event => {
+    if (event.type !== 'adjustment' || event.environment !== network ||
+        typeof event.payload.supplierRefundId !== 'string' || !activeJournal(data.ledger, event)) return []
+    const amount = minorFromString(event.amountMinor)
+    return amount === null ? [] : [{ event, amount }]
+  }).reverse()
   const institution = gatewayDirectDepositor(data.settings, network)
   const [scope,setScope] = useState('')
   const balanceIdentity = scope || institution || address
@@ -147,6 +155,16 @@ export function Treasury() {
           activityCount={movement.recorded}
           period={period}
         />
+
+        {supplierRefunds.length > 0 && <details className="rounded-2xl border border-line bg-surface p-4">
+          <summary className="cursor-pointer text-sm font-semibold">{t('Reembolsos de fornecedores confirmados', 'Confirmed supplier refunds')}</summary>
+          <ul className="mt-2 divide-y divide-line">
+            {supplierRefunds.map(({ event, amount }) => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
+              <span>{String(event.payload.supplierCreditPurchase)} · {event.accountingDate} · {String(event.payload.reason)}</span>
+              <b>{formatMinorCurrency(amount, event.currency)}</b>
+            </li>)}
+          </ul>
+        </details>}
 
         <div className="grid items-stretch gap-4 lg:grid-cols-[1.5fr_1fr] sm:gap-5">
           <div className="order-2 min-w-0 lg:order-1">

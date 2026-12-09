@@ -426,9 +426,30 @@ export function settlePendingEvent(ledger: LedgerState, idempotencyKey: string, 
 export const isReversed = (ledger: LedgerState, entryId: string): boolean => ledger.journal.some((j) => j.reversalOf === entryId)
 
 export function reverseEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx): OpResult<{ entryId: string }> {
+  return reverseLinkedEntry(ledger, entryId, reason, ctx, false)
+}
+
+/** Used by the supplier-credit operation that also restores the payable balance. */
+export function reverseSupplierCreditEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx): OpResult<{ entryId: string }> {
+  const event = ledger.events.find(item => item.type === 'adjustment' && item.journalEntryId === entryId &&
+    typeof item.payload.supplierCreditSource === 'string' && typeof item.payload.accountId === 'string' &&
+    !item.payload.supplierRefundId && item.payload.debit === 'payable' && item.payload.credit === 'supplier_advance')
+  if (!event) return { ok: false, ledger, errors: ['invalid_obligation_balance'] }
+  return reverseLinkedEntry(ledger, entryId, reason, ctx, true)
+}
+
+function reverseLinkedEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx, supplierCredit: boolean): OpResult<{ entryId: string }> {
   if (ctx.actor.kind === 'agent') return { ok: false, ledger: withAudit(ledger, ctx, 'event.rejected', 'agent cannot reverse', { entryId }), errors: ['agent_cannot_post'] }
   const original = ledger.journal.find((j) => j.id === entryId)
   if (!original) return { ok: false, ledger, errors: ['not_found'] }
+  const originalEvent = ledger.events.find(e => e.id === original.eventId)
+  if (!supplierCredit && originalEvent && (typeof originalEvent.payload.supplierCreditSource === 'string' ||
+      (['purchase.recorded', 'payable.settled'].includes(originalEvent.type) && ledger.events.some(e =>
+        e.type === 'adjustment' && e.status === 'posted' && e.environment === original.environment && e.currency === original.currency &&
+        typeof e.payload.supplierCreditSource === 'string' &&
+        (e.payload.accountId === originalEvent.payload.accountId || e.payload.supplierCreditSource === originalEvent.payload.accountId))))) {
+    return { ok: false, ledger, errors: ['invalid_obligation_balance'] }
+  }
   if (original.reversalOf) return { ok: false, ledger, errors: ['is_reversal'] }
   if (isReversed(ledger, entryId)) return { ok: false, ledger, errors: ['already_reversed'] }
   if (isDateClosed(ledger, original.accountingDate, original.environment)) {

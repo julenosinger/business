@@ -27,3 +27,27 @@ export function parseQuantity(raw: string, stock: number): number | null {
   if (quantityError(raw, stock) !== null) return null
   return Number(raw.trim())
 }
+
+/** Converte quilogramas em gramas sem aceitar frações de grama. */
+export function weightInGrams(kg: number): number | null {
+  const grams = Math.round(kg * 1000)
+  return Number.isSafeInteger(grams) && grams / 1000 === kg ? grams : null
+}
+
+export function weightQuantityError(raw: string, stock: number): QuantityError | null {
+  const value = raw.trim()
+  if (!value) return 'empty'
+  if (!/^\d+(?:[.,]\d{1,3})?$/.test(value)) return 'invalid'
+  const kg = Number(value.replace(',', '.'))
+  if (weightInGrams(kg) === null) return 'invalid'
+  if (kg === 0) return 'zero'
+  return kg > stock ? 'over_stock' : null
+}
+
+export function adjustWeightStock(stock: number, delta: number): number {
+  const stockGrams = weightInGrams(stock)
+  const deltaGrams = weightInGrams(delta)
+  return stockGrams !== null && deltaGrams !== null && Number.isSafeInteger(stockGrams + deltaGrams)
+    ? (stockGrams + deltaGrams) / 1000
+    : stock + delta
+}
