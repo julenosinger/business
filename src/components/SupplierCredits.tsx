@@ -6,7 +6,7 @@ import { formatMinorCurrency } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
 import { useStore } from '@/lib/store'
-import { creditTargetBalance, supplierCreditPlan, type SupplierRefundAction } from '@/lib/supplier-credit'
+import { creditTargetBalance, reversibleCreditApplication, supplierCreditPlan, type SupplierRefundAction } from '@/lib/supplier-credit'
 import type { Account } from '@/lib/types'
 
 export function SupplierCredits({ accounts }: { accounts: Account[] }) {
@@ -70,11 +70,7 @@ function CreditModal({ source, plan, accounts, onClose }: {
     <div className="space-y-3">
       <p className="text-sm">{plan.credit ? t('Disponível', 'Available') : t('Valor máximo', 'Maximum amount')} · <b>{fmt(plan.credit ? plan.available : plan.max)}</b></p>
       {plan.credit && <p className="text-sm text-muted">{plan.credit.reference}</p>}
-      {plan.applications.some(event => !event.payload.supplierRefundId) && <ul className="text-sm">
-        {plan.applications.filter(event => !event.payload.supplierRefundId).map(event => <li key={event.id}>
-          {String(event.payload.purchaseId)} · {fmt(BigInt(event.amountMinor))} · {event.accountingDate}
-        </li>)}
-      </ul>}
+      <CreditApplications source={source} plan={plan} />
       {plan.credit && plan.available > 0n && !targets.length && <p className="text-sm text-muted">
         {t('Nenhuma compra recebida e em aberto deste fornecedor está disponível para aplicar o crédito.',
           'No received, open purchase from this supplier is available for this credit.')}
@@ -104,6 +100,54 @@ function CreditModal({ source, plan, accounts, onClose }: {
       </>}
     </div>
   </Modal>
+}
+
+function CreditApplications({ source, plan }: { source: Account; plan: NonNullable<ReturnType<typeof supplierCreditPlan>> }) {
+  const { data, reverseSupplierCredit } = useStore()
+  const [selected, setSelected] = useState<string>()
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const applications = plan.applications.filter(event => !event.payload.supplierRefundId)
+  if (!applications.length && !plan.reversedApplications.length) return null
+
+  const reverse = async (eventId: string) => {
+    setBusy(true)
+    const ok = await reverseSupplierCredit(source.id, eventId, reason)
+    setBusy(false)
+    setError(!ok)
+    if (ok) { setSelected(undefined); setReason('') }
+  }
+
+  return <section className="space-y-2">
+    <h3 className="text-sm font-semibold">{t('Histórico de aplicações', 'Application history')}</h3>
+    <ul className="space-y-2 text-sm">
+      {applications.map(event => <li key={event.id} className="space-y-2 rounded-lg border border-line p-2">
+        <p>{String(event.payload.purchaseId)} · {formatMinorCurrency(BigInt(event.amountMinor), plan.currency)} · {event.accountingDate}</p>
+        {reversibleCreditApplication(data, source, event) && (selected === event.id ? <>
+          <Field label={t('Motivo do estorno', 'Reversal reason')} required>
+            <textarea className={inputCls} value={reason} maxLength={300} onChange={e => setReason(e.target.value)} />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button small disabled={busy || reason.trim().length < 3} onClick={() => void reverse(event.id)}>
+              {t('Confirmar estorno', 'Confirm reversal')}
+            </Button>
+            <Button small variant="ghost" disabled={busy} onClick={() => { setSelected(undefined); setError(false) }}>
+              {t('Voltar', 'Back')}
+            </Button>
+          </div>
+        </> : <Button small variant="ghost" disabled={busy} onClick={() => { setSelected(event.id); setReason(''); setError(false) }}>
+          {t('Estornar aplicação', 'Reverse application')}
+        </Button>)}
+      </li>)}
+      {plan.reversedApplications.map(({ event, reversal }) => <li key={event.id} className="rounded-lg border border-line p-2">
+        <p>{String(event.payload.purchaseId)} · {formatMinorCurrency(BigInt(event.amountMinor), plan.currency)} · {t('Estornado', 'Reversed')}</p>
+        <p className="text-muted">{reversal.postedAt.slice(0, 10)} · {reversal.postedBy.id} · {reversal.reason}</p>
+      </li>)}
+    </ul>
+    {error && <p role="alert" className="text-sm text-bad">{t('Estorno indisponível. Confira a situação da conta e do período contábil.',
+      'Reversal unavailable. Check the payable and accounting period.')}</p>}
+  </section>
 }
 
 function SupplierRefunds({ source, plan }: { source: Account; plan: NonNullable<ReturnType<typeof supplierCreditPlan>> }) {

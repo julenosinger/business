@@ -1,8 +1,8 @@
 import { businessDate } from './business-date'
-import { postEvent, type Ctx } from './accounting/engine'
+import { postEvent, reverseSupplierCreditEntry, type Ctx } from './accounting/engine'
 import { fromNumber, formatDecimal, minorFromString, parseMinor } from './accounting/money'
 import { activeJournal, purchasePosition, settlementCapacity } from './accounting/obligations'
-import type { EventDraft } from './accounting/types'
+import type { EventDraft, FinancialEvent } from './accounting/types'
 import type { NetworkId } from './network'
 import { purchaseDiscrepancy } from './purchase-discrepancy'
 import { supplierPaymentPending } from './supplier-payment'
@@ -64,6 +64,14 @@ export function supplierCreditPlan(data: AppData, source: Account, env: NetworkI
 
   const applications = data.ledger.events.filter(e => e.type === 'adjustment' &&
     e.payload.supplierCreditSource === source.id && e.environment === env && e.currency === plan.currency && activeJournal(data.ledger, e))
+  const reversedApplications = data.ledger.events.flatMap(event => {
+    if (event.type !== 'adjustment' || event.payload.supplierCreditSource !== source.id ||
+        event.payload.supplierRefundId || event.environment !== env || event.currency !== plan.currency ||
+        !event.journalEntryId) return []
+    const reversal = data.ledger.journal.find(entry => entry.reversalOf === event.journalEntryId &&
+      entry.orgId === data.ledger.orgId && entry.environment === env && entry.currency === plan.currency)
+    return reversal ? [{ event, reversal }] : []
+  })
   const used = applications.reduce((sum, event) => sum + (minorFromString(event.amountMinor) ?? 0n), 0n)
   const credit = source.supplierCredit
   const issued = credit ? minorFromString(credit.amountMinor) : null
@@ -74,7 +82,7 @@ export function supplierCreditPlan(data: AppData, source: Account, env: NetworkI
   const available = issued === null ? 0n : issued - used - reserved
   const max = position.advances < plan.difference ? position.advances : plan.difference
   if (!credit && max <= 0n) return null
-  return { ...plan, supplier, max, credit, available: available > 0n ? available : 0n, reserved, refunds, applications }
+  return { ...plan, supplier, max, credit, available: available > 0n ? available : 0n, reserved, refunds, applications, reversedApplications }
 }
 
 export function creditTargetBalance(data: AppData, source: Account, target: Account): bigint | null {
@@ -182,4 +190,35 @@ export function updateSupplierRefund(data: AppData, sourceId: string, action: Su
   if (!result.ok || result.duplicate || result.status !== 'posted') return data
   return save(plan.refunds.map(refund => refund === existing
     ? { ...refund, ...resolved, status: 'confirmed', paymentReference: reference } : refund), result.ledger)
+}
+
+export function reversibleCreditApplication(data: AppData, source: Account, event: FinancialEvent): Account | undefined {
+  if (event.type !== 'adjustment' || event.payload.supplierCreditSource !== source.id || event.payload.supplierRefundId ||
+      event.payload.supplierCreditPurchase !== source.sourceId || event.environment !== source.environment ||
+      event.currency !== source.currency || !activeJournal(data.ledger, event)) return undefined
+  const target = data.accounts.find(account => account.id === event.payload.accountId && account.sourceId === event.payload.purchaseId)
+  return target && creditTargetBalance(data, source, target) !== null ? target : undefined
+}
+
+export function reverseAppliedSupplierCredit(data: AppData, id: string, eventId: string, reason: string, env: NetworkId, ctx: Ctx): AppData {
+  const source = data.accounts.find(account => account.id === id)
+  const plan = source && supplierCreditPlan(data, source, env)
+  const event = plan?.applications.find(application => application.id === eventId)
+  if (!source || !plan?.credit || !event || !event.journalEntryId || reason.trim().length < 3 || reason.trim().length > 300) return data
+  const target = reversibleCreditApplication(data, source, event)
+  const applied = minorFromString(event.amountMinor)
+  const balance = target ? fromNumber(target.amount, plan.currency) : null
+  if (!target || applied === null || applied <= 0n || balance === null) return data
+  const restored = balance + applied
+  const payable = Number(formatDecimal(restored, plan.currency))
+  if (fromNumber(payable, plan.currency) !== restored) return data
+  const result = reverseSupplierCreditEntry(data.ledger, event.journalEntryId, reason.trim(), ctx)
+  if (!result.ok) return data
+  return {
+    ...data,
+    accounts: data.accounts.map(account => account === target ? { ...account, amount: payable } : account),
+    ledger: { ...result.ledger, purchaseOrders: result.ledger.purchaseOrders?.map(order =>
+      order.accountId === target.id && order.purchaseId === target.sourceId && order.orgId === data.ledger.orgId &&
+      order.environment === env && order.currency === plan.currency ? { ...order, amountMinor: String(restored) } : order) },
+  }
 }

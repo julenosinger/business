@@ -660,7 +660,11 @@ test('crédito confirmado reaproveita o adiantamento pago e reduz outra compra s
     commit(store, s => s.settleAccount(sourceId))
     expect(store().data.accounts[0]?.status).toBe('paid')
     expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.payload.advanceMinor === '700' && e.status === 'posted')).toBe(true)
-    expect(commit(store, s => s.recordPurchase({ ...base, items: [{ productId, qty: 5, cost: 20 }] }))).toBe(true)
+    expect(commit(store, s => s.recordPurchase({ ...base, awaitReceipt: true, items: [{ productId, qty: 5, cost: 20 }] }))).toBe(true)
+    const targetShipment = store().data.shipments[0]!
+    expect(commit(store, s => s.receiveShipmentGoods(targetShipment.id, {
+      notes: '', lines: [{ itemId: targetShipment.items[0]!.id, receivedQty: 5, damagedQty: 0 }],
+    })).ok).toBe(true)
     const before = store().data
     const targetId = before.accounts[0]!.id
     let success = false
@@ -714,9 +718,33 @@ test('crédito confirmado reaproveita o adiantamento pago e reduz outra compra s
     await React.act(async () => { success = await store().recordSupplierRefund(sourceId, confirm) })
     expect(success).toBe(false)
     expect(store().data).toEqual(refunded)
+    const application = refunded.ledger.events.find(e => e.payload.supplierCreditSource === sourceId && e.payload.accountId === targetId)!
+    await React.act(async () => { success = await store().reverseSupplierCredit(sourceId, application.id, '') })
+    expect(success).toBe(false)
+    await React.act(async () => { success = await store().reverseSupplierCredit(sourceId, application.id, 'Aplicação na compra errada') })
+    expect(success).toBe(true)
+    const reversed = store().data
+    expect(reversed.accounts.find(a => a.id === targetId)).toMatchObject({ amount: 100, status: 'open' })
+    expect(reversed.ledger.purchaseOrders?.find(order => order.accountId === targetId)?.amountMinor).toBe('10000')
+    expect(reversed.ledger.journal.filter(j => j.reversalOf === application.journalEntryId)).toMatchObject([
+      { reason: 'Aplicação na compra errada' },
+    ])
+    expect(supplierCreditPlan(reversed, reversed.accounts.find(a => a.id === sourceId)!, 'mainnet')).toMatchObject({
+      available: 500n, reversedApplications: [{ event: { id: application.id } }],
+    })
+    expect(reversed.entries).toEqual(refunded.entries)
+    expect(reversed.products).toEqual(refunded.products)
+    await React.act(async () => { success = await store().reverseSupplierCredit(sourceId, application.id, 'Tentativa duplicada') })
+    expect(success).toBe(false)
+    expect(store().data).toEqual(reversed)
+    await React.act(async () => { success = await store().applyCreditToPurchase(sourceId, targetId, '4,00', 'apply-again') })
+    expect(success).toBe(true)
+    const appliedAgain = store().data.ledger.events.find(e => e.idempotencyKey.endsWith(':apply-again'))!
     commit(store, s => s.settleAccount(targetId))
     expect(store().data.ledger.events.some(e => e.type === 'payable.settled' && e.payload.accountId === targetId &&
       e.amountMinor === '9600' && e.payload.advanceMinor === '0' && e.status === 'posted')).toBe(true)
+    await React.act(async () => { success = await store().reverseSupplierCredit(sourceId, appliedAgain.id, 'Pagamento já feito') })
+    expect(success).toBe(false)
   } finally {
     unmount()
   }
