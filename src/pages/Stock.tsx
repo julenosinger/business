@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { parseRate } from '@/lib/accounting/money'
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Boxes, History, Layers, Pencil, Plus, Search, Tag, Trash2, Wallet } from 'lucide-react'
@@ -7,7 +8,7 @@ import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { costCurrency } from '@/lib/inventory-currency'
 import { originalMoney } from '@/lib/format'
@@ -141,7 +142,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
   const margin = price > 0 ? ((price - cost) / price) * 100 : 0
   const markup = cost > 0 ? ((price - cost) / cost) * 100 : 0
 
-  const save = () => {
+  const save = async () => {
     if (!valid) return
     const base = {
       sku: form.sku.trim(),
@@ -182,9 +183,9 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
       taxRef: form.taxRef.trim() || undefined,
     }
     if (editing) {
-      if (updateProduct(editing.id, base)) onClose()
+      if ((await updateProduct(editing.id, base))) onClose()
     } else {
-      if (addProduct({ ...base, cost, stock: openingStock }, classifyOpening, openingDoc)) onClose()
+      if ((await addProduct({ ...base, cost, stock: openingStock }, classifyOpening, openingDoc))) onClose()
     }
   }
 
@@ -421,7 +422,7 @@ function ProductModal({ product, onClose }: { product: Product | 'new' | null; o
           {t('Na aba Estoque, use valores em kg de zero ou mais, com até três casas decimais.',
             'In the Stock tab, enter non-negative kg values with up to three decimal places.')}
         </p>}
-        <Button disabled={!valid} onClick={save}>{t('Salvar', 'Save')}</Button>
+        <Button disabled={!valid} onClick={uiAction(save)}>{t('Salvar', 'Save')}</Button>
       </div>
     </Modal>
   )
@@ -444,9 +445,9 @@ function MoveModal({ target, onClose }: { target: { product: Product; kind: 'in'
   const valid = !Number.isNaN(q) && q >= 0 && (kind === 'adjust' || q > 0) && !tooMuch && (!eligible || !opening || (document.trim().length>=3 && !!parseRate(cost.replace(',','.'))))
   const title = kind === 'in' ? t('Entrada de estoque', 'Stock in') : kind === 'out' ? t('Saída de estoque', 'Stock out') : t('Ajuste de inventário', 'Inventory adjustment')
 
-  const done = () => {
+  const done = async () => {
     if (!target) return
-    moveStock(target.product.id, kind, q, note.trim() || title, eligible && opening ? {unitCost:cost.replace(',','.'),document} : undefined)
+    (await moveStock(target.product.id, kind, q, note.trim() || title, eligible && opening ? {unitCost:cost.replace(',','.'),document} : undefined))
     setQty('')
     setNote('')
     onClose()
@@ -473,7 +474,7 @@ function MoveModal({ target, onClose }: { target: { product: Product; kind: 'in'
             <Button variant="ghost" onClick={onClose}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button disabled={!valid} onClick={done}>
+            <Button disabled={!valid} onClick={uiAction(done)}>
               {t('Confirmar', 'Confirm')}
             </Button>
           </div>
@@ -581,7 +582,7 @@ export function Stock() {
       <button title={t('Editar', 'Edit')} aria-label={t('Editar', 'Edit')} onClick={() => setEditing(p)} className={`${iconBtn} text-muted`}>
         <Pencil size={16} />
       </button>
-      <button title={t('Remover', 'Remove')} aria-label={t('Remover', 'Remove')} onClick={() => removeProduct(p.id)} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
+      <button title={t('Remover', 'Remove')} aria-label={t('Remover', 'Remove')} onClick={uiAction(async () => (await removeProduct(p.id)))} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
         <Trash2 size={16} />
       </button>
     </div>

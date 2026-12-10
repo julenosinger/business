@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { CalendarDays, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,7 +11,7 @@ import { t } from '@/lib/i18n'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, employeesForEnvironment } from '@/lib/selectors'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { Appointment } from '@/lib/types'
 
 function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment; onClose: () => void }) {
@@ -24,22 +25,22 @@ function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment
   const [duration, setDuration] = useState(appointment?.durationMinutes.toString() ?? '')
   const [error, setError] = useState('')
   return <Modal open title={appointment ? t('Reagendar atendimento', 'Reschedule appointment') : t('Novo atendimento', 'New appointment')} onClose={onClose}>
-    <form className="space-y-3" onSubmit={event => {
+    <form className="space-y-3" onSubmit={uiAction(async event => {
       event.preventDefault()
       const fields = new FormData(event.currentTarget)
       const field = (name: string) => {
         const value = fields.get(name)
         return typeof value === 'string' ? value : ''
       }
-      const result = saveAppointment({
+      const result = (await saveAppointment({
         customerId: field('customer'), serviceId, employeeId: field('professional') || undefined,
         startsAt: date + 'T' + field('time'), durationMinutes: Number(duration),
-      }, appointment?.id)
+      }, appointment?.id))
       if (result === 'ok') onClose()
       else setError(result === 'conflict'
         ? t('O profissional ou o cliente já tem um atendimento nesse horário.', 'The professional or customer already has an appointment at that time.')
         : t('Confira o cliente, o serviço, o profissional e o horário.', 'Check the customer, service, professional, and time.'))
-    }}>
+    })}>
       <Field label={t('Cliente', 'Customer')}>
         <select className={inputCls} name="customer" required defaultValue={appointment?.customerId ?? ''}>
           <option value="">{t('Selecione um cliente', 'Select a customer')}</option>
@@ -93,8 +94,8 @@ export function Agenda() {
   const [pendingCancel, setPendingCancel] = useState<Appointment | null>(null)
   const appointments = data.appointments.filter(item => item.environment === network && (!date || item.startsAt.startsWith(date)))
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
-  const close = (item: Appointment, status: 'canceled' | 'completed') => {
-    if (!closeAppointment(item.id, status)) toast.error(t('O atendimento já foi atualizado.', 'The appointment has already been updated.'))
+  const close = async (item: Appointment, status: 'canceled' | 'completed') => {
+    if (!(await closeAppointment(item.id, status))) toast.error(t('O atendimento já foi atualizado.', 'The appointment has already been updated.'))
   }
 
   return <div className="space-y-4 sm:space-y-5">
@@ -125,7 +126,7 @@ export function Agenda() {
                 {item.status === 'scheduled' && <>
                   <Button small variant="ghost" onClick={() => setEditor({ network, appointment: item })}>{t('Reagendar', 'Reschedule')}</Button>
                   <Button small variant="ghost" onClick={() => setPendingCancel(item)}>{t('Cancelar', 'Cancel')}</Button>
-                  <Button small onClick={() => close(item, 'completed')}>{t('Concluir', 'Complete')}</Button>
+                  <Button small onClick={uiAction(() => close(item, 'completed'))}>{t('Concluir', 'Complete')}</Button>
                 </>}
                 {item.status === 'completed' && !item.saleId && (available
                   ? <Button small onClick={() => openProfileIntent({ kind: 'appointment', appointmentId: item.id })}>{t('Cobrar no PDV', 'Charge in POS')}</Button>
@@ -140,7 +141,7 @@ export function Agenda() {
       <p className="text-sm text-muted">{pendingCancel.serviceName} · {pendingCancel.customerName}</p>
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={() => setPendingCancel(null)}>{t('Voltar', 'Back')}</Button>
-        <Button onClick={() => { close(pendingCancel, 'canceled'); setPendingCancel(null) }}>{t('Confirmar cancelamento', 'Confirm cancellation')}</Button>
+        <Button onClick={uiAction(async () => { await close(pendingCancel, 'canceled'); setPendingCancel(null) })}>{t('Confirmar cancelamento', 'Confirm cancellation')}</Button>
       </div>
     </Modal>}
   </div>

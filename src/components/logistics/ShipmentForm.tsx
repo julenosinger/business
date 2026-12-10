@@ -1,9 +1,10 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button, Field, Modal, inputCls } from '@/components/ui'
 import { DateField } from '@/components/DateField'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { CURRENCIES, DIRECTIONS, type ShipmentInput } from '@/lib/logistics'
 import { money, parseNum } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -190,7 +191,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
   const patchPkg = (key: number, p: Partial<PkgRow>) => set('packages', form.packages.map((x) => (x.key === key ? { ...x, ...p } : x)))
   const patchItem = (key: number, p: Partial<ItemRow>) => set('items', form.items.map((x) => (x.key === key ? { ...x, ...p } : x)))
 
-  const submit = () => {
+  const submit = async () => {
     if (etaInvalid) {
       setError(t('Corrija a data prevista de entrega antes de salvar.', 'Fix the estimated delivery date before saving.'))
       return
@@ -218,7 +219,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
       freightCost: numOrZero(form.freightCost),
       estimatedDelivery: form.estimatedDelivery || undefined,
     }
-    const res = editing ? updateShipment(editing.id, input) : createShipment(input)
+    const res = editing ? (await updateShipment(editing.id, input)) : (await createShipment(input))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -463,7 +464,7 @@ export function ShipmentForm({ target, onClose, onSaved }: Props) {
           <Button variant="ghost" onClick={onClose}>
             {t('Cancelar', 'Cancel')}
           </Button>
-          <Button onClick={submit}>{editing ? t('Salvar alterações', 'Save changes') : t('Criar remessa', 'Create shipment')}</Button>
+          <Button onClick={uiAction(submit)}>{editing ? t('Salvar alterações', 'Save changes') : t('Criar remessa', 'Create shipment')}</Button>
         </div>
       </div>
     </Modal>

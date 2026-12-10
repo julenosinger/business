@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { displayProjection, outstandingProjection } from '@/lib/reporting-fx'
 import { payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
@@ -15,7 +16,7 @@ import { Bar, C } from '@/components/charts'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, employeesForEnvironment } from '@/lib/selectors'
@@ -161,9 +162,9 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
           left={<EnvironmentBadge />}
           onCancel={onClose}
           submitDisabled={!form.name.trim() || !(salary > 0) || !walletOk || !isValidIso(form.admission) || emailInvalid || (!phone.valid && !unchangedPhone)}
-          onSubmit={() => {
+          onSubmit={uiAction(async () => {
             const payload = { ...form, phoneE164: phone.e164, name: form.name.trim(), salary, wallet: form.wallet.trim(), email: form.email.trim() }
-            const res = editing ? updateEmployee(editing.id, payload) : addEmployee({ ...payload, active: true })
+            const res = editing ? (await updateEmployee(editing.id, payload)) : (await addEmployee({ ...payload, active: true }))
             if (res.ok) {
               draft.clear()
               onClose()
@@ -171,7 +172,7 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
             } else {
               toast.error(res.message)
             }
-          }}
+          })}
         />
       </div>
     </Modal>
@@ -194,8 +195,8 @@ export function Employees() {
   const paidThisMonth = payrollAccounts.filter((a) => a.status === 'paid' && !payrollNeedsProof(data,a)).length
   const complete = active.length > 0 && payrollAccounts.length >= active.length
 
-  const generate = () => {
-    const n = runPayroll(month, addDays(`${month}-01`, 34).slice(0, 8) + '05')
+  const generate = async () => {
+    const n = (await runPayroll(month, addDays(`${month}-01`, 34).slice(0, 8) + '05'))
     toast[n ? 'success' : 'info'](
       n
         ? t(`Folha de ${monthTitle(month)} gerada: ${n} pagamento(s).`, `${monthTitle(month)} payroll created: ${n} payment(s).`)
@@ -225,7 +226,7 @@ export function Employees() {
     )
 
   const activeBadge = (e: Employee) => (
-    <button onClick={() => updateEmployee(e.id, { active: !e.active })} aria-label={e.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+    <button onClick={uiAction(async () => (await updateEmployee(e.id, { active: !e.active })))} aria-label={e.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
       <Badge tone={e.active ? 'ok' : 'neutral'}>{e.active ? t('Ativo', 'Active') : t('Inativo', 'Inactive')}</Badge>
     </button>
   )
@@ -253,7 +254,7 @@ export function Employees() {
         <button aria-label={t('Editar', 'Edit')} onClick={() => setTarget(e)} className={`${iconBtn} text-muted`}>
           <Pencil size={15} />
         </button>
-        <button aria-label={t('Remover', 'Remove')} onClick={() => removeEmployee(e.id)} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
+        <button aria-label={t('Remover', 'Remove')} onClick={uiAction(async () => (await removeEmployee(e.id)))} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
           <Trash2 size={15} />
         </button>
       </div>
@@ -278,7 +279,7 @@ export function Employees() {
                 <Coins size={16} /> {t(`Pagar folha em USDC (${openPayroll.length})`, `Pay payroll in USDC (${openPayroll.length})`)}
               </Button>
             ) : null}
-            <Button variant="ghost" onClick={generate} disabled={active.length === 0}>
+            <Button variant="ghost" onClick={uiAction(generate)} disabled={active.length === 0}>
               <Receipt size={16} /> {t('Gerar folha de', 'Create payroll for')} {monthTitle(month)}
             </Button>
             <Button onClick={() => setTarget('new')}>

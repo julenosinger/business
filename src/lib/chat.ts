@@ -1,3 +1,4 @@
+import { serializeLocalAction } from './erp-persistence'
 import { useSyncExternalStore } from 'react'
 import { record, validId, validAnalysis, matchesReceipt, type ExecutionReceipt } from './ai-contract'
 import { records, putRecord, deleteRecord, workspaceKey, subscribeWorkspace, importLegacy } from './ai-storage'
@@ -154,11 +155,27 @@ function createStore(org?: string, executionOrg = org) {
     listeners.forEach((fn) => fn())
     return !state.storageError
   }
+  // The lock covers the synchronous read/decision/write only. Provider requests run
+  // outside it. Navigation remains per tab in sessionStorage.
+  function serialize(change: () => void): void {
+    if (!org || (typeof indexedDB === 'undefined' && !navigator.locks)) { change(); return }
+    const mutation = () => {
+      refresh()
+      if (!state.storageError) change()
+    }
+    const task = navigator.locks ? navigator.locks.request('gbos:ai:chat:' + org, mutation) : serializeLocalAction(mutation)
+    void task.catch(() => {
+      state = { ...state, storageError:true }
+      listeners.forEach(fn=>fn())
+    })
+  }
   function updateMessage(conversationId: string, messageId: string, patch: Partial<ChatMessage>): void {
+    serialize(() => {
     const next = state.conversations.map((c) =>
       c.id === conversationId ? { ...c, messages: c.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)) } : c,
     )
     commit(next, state.activeId)
+    })
   }
 
   function unavailableText(): string {
@@ -300,7 +317,7 @@ function createStore(org?: string, executionOrg = org) {
     newConversation: (): void => {
       commit(state.conversations, null)
     },
-    removeConversation: (id: string): void => {
+    removeConversation: (id: string): void => serialize(() => {
       if (inFlight && inFlight.conversationId === id) {
         inFlight.cancelled = true
         inFlight.abort.abort()
@@ -308,8 +325,11 @@ function createStore(org?: string, executionOrg = org) {
       }
       const next = state.conversations.filter((c) => c.id !== id)
       commit(next, state.activeId === id ? null : state.activeId)
+    }),
+    send: (...args: Parameters<typeof send>) => {
+      const target = state.activeId
+      serialize(() => { if (state.activeId === target) send(...args) })
     },
-    send,
     cancelResponse,
   }
 

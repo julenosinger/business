@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { ClipboardList, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,7 +11,7 @@ import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { saleBreakdown } from '@/lib/sale-pricing'
 import { contactsForEnvironment, productsForEnvironment } from '@/lib/selectors'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { SaleItemReference, WorkOrder, WorkOrderStatus } from '@/lib/types'
 import { orderItemKey } from '@/lib/work-orders'
 
@@ -53,15 +54,15 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
   const amounts = items.length === lines.length ? saleBreakdown(items, currency) : null
 
   return <Modal open size="form" title={order ? t('Editar orçamento', 'Edit quote') : t('Novo orçamento', 'New quote')} onClose={onClose}>
-    <form className="space-y-4" onSubmit={event => {
+    <form className="space-y-4" onSubmit={uiAction(async event => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
       const customerId = data.get('customer')
       const description = data.get('description')
       if (typeof customerId === 'string' && typeof description === 'string' && amounts &&
-          saveWorkOrder({ customerId, description, items }, order?.id)) onClose()
+          (await saveWorkOrder({ customerId, description, items }, order?.id))) onClose()
       else setInvalid(true)
-    }}>
+    })}>
       <Field label={t('Cliente', 'Customer')}>
         <select className={inputCls} name="customer" required defaultValue={order?.customerId ?? ''}>
           <option value="">{t('Selecione um cliente', 'Select a customer')}</option>
@@ -115,8 +116,8 @@ export function WorkOrders() {
   const [confirm, setConfirm] = useState<{ order: WorkOrder; status: 'approved' | 'canceled' } | null>(null)
   const orders = data.workOrders.filter(order => order.environment === network).slice().reverse()
 
-  const move = (order: WorkOrder, status: WorkOrderStatus) => {
-    if (!moveWorkOrder(order.id, status)) toast.error(t('A ordem já foi atualizada.', 'The work order has already been updated.'))
+  const move = async (order: WorkOrder, status: WorkOrderStatus) => {
+    if (!(await moveWorkOrder(order.id, status))) toast.error(t('A ordem já foi atualizada.', 'The work order has already been updated.'))
   }
 
   return <div className="space-y-4 sm:space-y-5">
@@ -146,8 +147,8 @@ export function WorkOrders() {
                 <Button small variant="ghost" disabled={order.currency !== data.settings.currency} onClick={() => setEditor({ environment: network, order })}>{t('Editar', 'Edit')}</Button>
                 <Button small onClick={() => setConfirm({ order, status: 'approved' })}>{t('Registrar aprovação', 'Record approval')}</Button>
               </>}
-              {order.status === 'approved' && <Button small onClick={() => move(order, 'in_progress')}>{t('Iniciar execução', 'Start work')}</Button>}
-              {order.status === 'in_progress' && <Button small onClick={() => move(order, 'completed')}>{t('Concluir', 'Complete')}</Button>}
+              {order.status === 'approved' && <Button small onClick={uiAction(() => move(order, 'in_progress'))}>{t('Iniciar execução', 'Start work')}</Button>}
+              {order.status === 'in_progress' && <Button small onClick={uiAction(() => move(order, 'completed'))}>{t('Concluir', 'Complete')}</Button>}
               {['draft', 'approved', 'in_progress'].includes(order.status) &&
                 <Button small variant="ghost" onClick={() => setConfirm({ order, status: 'canceled' })}>{t('Cancelar', 'Cancel')}</Button>}
               {order.status === 'completed' && !order.saleId && (order.currency === data.settings.currency
@@ -163,7 +164,7 @@ export function WorkOrders() {
       <p className="text-sm text-muted">{confirm.order.customerName} · {formatCurrency(confirm.order.total, confirm.order.currency)}</p>
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={() => setConfirm(null)}>{t('Voltar', 'Back')}</Button>
-        <Button onClick={() => { move(confirm.order, confirm.status); setConfirm(null) }}>{t('Confirmar', 'Confirm')}</Button>
+        <Button onClick={uiAction(async () => { await move(confirm.order, confirm.status); setConfirm(null) })}>{t('Confirmar', 'Confirm')}</Button>
       </div>
     </Modal>}
   </div>

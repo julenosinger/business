@@ -1,15 +1,16 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { Button, Field, Modal, inputCls } from './ui'
 import { parseNum } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { CatalogService } from '@/lib/types'
 
 export function ServiceEditor({ service, onClose }: { service?: CatalogService; onClose: () => void }) {
   const { saveService, data } = useStore()
   const [error, setError] = useState(false)
   return <Modal open onClose={onClose} title={service ? t('Editar serviço', 'Edit service') : t('Novo serviço', 'New service')}>
-    <form className="space-y-3" onSubmit={event => {
+    <form className="space-y-3" onSubmit={uiAction(async event => {
       event.preventDefault()
       const form = new FormData(event.currentTarget)
       const field = (key: string) => {
@@ -25,9 +26,9 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
         durationMinutes: duration ? parseNum(duration) : undefined,
         active: form.has('active'),
       }
-      if (saveService(input, service?.id)) onClose()
+      if ((await saveService(input, service?.id))) onClose()
       else setError(true)
-    }}>
+    })}>
       <Field label={t('Nome do serviço', 'Service name')}>
         <input className={inputCls} type="text" required maxLength={120} name="name" defaultValue={service?.name ?? ''} />
       </Field>

@@ -300,6 +300,9 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  cogsZeroReview?: { key:string; reason:string; evidence:string; originalEntry:string; reviewer:string; at:string; fxEvidence:string }
+  cogsRecoveryId?: string
+  intentPayload?: string
   cogsStatus?: 'pending_review'
   /** Original denomination captured at creation; legacy records may lack it. */
   currency?: CurrencyCode

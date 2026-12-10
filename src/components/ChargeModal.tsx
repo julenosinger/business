@@ -14,7 +14,7 @@ import { checkoutUrlFor, getChargeAvailability, obligationOutstandingMinor } fro
 import { gatewayDirectReceiving } from '@/lib/gateway-direct'
 import { createChargeApi, syncObligationApi, PaymentApiError } from '@/lib/payment-api'
 import { fromNumber } from '@/lib/accounting/money'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { money, parseNum, toUsdc, today, usdcFmt, usdcRateOf } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Amount } from '@/onchain-money'
@@ -229,14 +229,14 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
         }
         const accId =
           selected === NEW
-            ? addAccount({
+            ? (await addAccount({
                 kind: 'receivable',
                 description,
                 contactName: t('Cobrança avulsa', 'One-off charge'),
                 amount: fiatValue,
                 dueDate: today(),
                 category: 'Serviços prestados',
-              })
+              }))
             : selected
         const client = getPublicClient(config, { chainId: receiving.chainId })
         let fromBlock = '0'
@@ -256,7 +256,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           setError(t('Não há valor marcado disponível para esta cobrança. Tente novamente.', 'No tagged amount available for this charge. Please try again.'))
           return
         }
-        const id = addRequest({
+        const id = (await addRequest({
           accountId: accId,
           description,
           fiatAmount: fiatValue,
@@ -269,7 +269,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           paymentRail: 'gateway_direct',
           quotedUsdcMinor: baseAmount.raw.toString(),
           paymentTag: newPaymentTag(baseAmount.raw,exact.raw),
-        })
+        }))
         if (session !== sessionRef.current) return
         setCreatedId(id)
       } else if (gatewayValid) {
@@ -311,14 +311,14 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
         // Fluxo legado (transferência ERC20 simples para carteira convencional) — preservado.
         const accId =
           selected === NEW
-            ? addAccount({
+            ? (await addAccount({
                 kind: 'receivable',
                 description,
                 contactName: t('Cobrança avulsa', 'One-off charge'),
                 amount: fiatValue,
                 dueDate: today(),
                 category: 'Serviços prestados',
-              })
+              }))
             : selected
         const client = getPublicClient(config, { chainId: chain.chainId })
         let fromBlock = '0'
@@ -338,7 +338,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           setError(t('Não há valor marcado disponível para esta cobrança. Tente novamente.', 'No tagged amount available for this charge. Please try again.'))
           return
         }
-        const id = addRequest({
+        const id = (await addRequest({
           accountId: accId,
           description,
           fiatAmount: fiatValue,
@@ -348,7 +348,7 @@ export function ChargeModal({ open, accountId, onClose }: Props) {
           recipient: treasuryRecipient,
           fromBlock,
           paymentRail: 'legacy_transfer',
-        })
+        }))
         if (session !== sessionRef.current) return
         setCreatedId(id)
       }

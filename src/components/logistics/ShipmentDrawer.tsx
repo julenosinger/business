@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { businessDate } from '@/lib/business-date'
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
@@ -6,7 +7,7 @@ import { toast } from 'sonner'
 import { Badge, Button, Field, inputCls } from '@/components/ui'
 import { DateField, DateTimeField } from '@/components/DateField'
 import { isValidIso } from '@/lib/dates'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { DOCUMENT_TYPES, isLocked, isOverdue, lastTrackingEvent, originalDeadline, nextStatuses } from '@/lib/logistics'
 import { fmtDate, num, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -139,14 +140,14 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
   }, [open, onClose])
 
   const s = shipment
-  const confirmTransition = () => {
+  const confirmTransition = async () => {
     if (!s || !pending) return
     // Data de entrega digitada errada nunca vira "hoje" em silêncio.
     if (pending === 'delivered' && !isValidIso(deliveredAt)) {
       setError(explain(['invalid_date']))
       return
     }
-    const res = transitionShipment(s.id, pending, { note, deliveredAt: pending === 'delivered' ? deliveredAt : undefined })
+    const res = (await transitionShipment(s.id, pending, { note, deliveredAt: pending === 'delivered' ? deliveredAt : undefined }))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -157,14 +158,14 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
     setError('')
   }
 
-  const addEvent = () => {
+  const addEvent = async () => {
     if (!s) return
     const ts = new Date(trk.occurredAt)
     if (Number.isNaN(ts.getTime())) {
       setTrkError(explain(['invalid_date']))
       return
     }
-    const res = addShipmentEvent(s.id, { occurredAt: ts.toISOString(), location: trk.location, description: trk.description })
+    const res = (await addShipmentEvent(s.id, { occurredAt: ts.toISOString(), location: trk.location, description: trk.description }))
     if (!res.ok) {
       setTrkError(explain(res.errors))
       return
@@ -174,9 +175,9 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
     setTrkError('')
   }
 
-  const addDoc = () => {
+  const addDoc = async () => {
     if (!s) return
-    const res = addShipmentDocument(s.id, doc)
+    const res = (await addShipmentDocument(s.id, doc))
     if (!res.ok) {
       setDocError(explain(res.errors))
       return
@@ -244,11 +245,11 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                       <Button
                         small
                         variant="danger"
-                        onClick={() => {
-                          const res = removeShipmentDraft(s.id)
+                        onClick={uiAction(async () => {
+                          const res = (await removeShipmentDraft(s.id))
                           if (res.ok) onClose()
                           else setError(explain(res.errors))
-                        }}
+                        })}
                       >
                         <Trash2 size={14} /> {t('Apagar rascunho', 'Delete draft')}
                       </Button>
@@ -278,7 +279,7 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                         <Button small variant="ghost" onClick={() => { setPending(null); setError('') }}>
                           {t('Cancelar', 'Cancel')}
                         </Button>
-                        <Button small onClick={confirmTransition}>
+                        <Button small onClick={uiAction(confirmTransition)}>
                           {t('Confirmar', 'Confirm')}
                         </Button>
                       </div>
@@ -392,7 +393,7 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                         </p>
                       ) : null}
                       <div className="flex justify-end">
-                        <Button small onClick={addEvent}>
+                        <Button small onClick={uiAction(addEvent)}>
                           <PlusCircle size={14} /> {t('Registrar evento', 'Record event')}
                         </Button>
                       </div>
@@ -443,7 +444,7 @@ export function ShipmentDrawer({ shipment, onClose, onEdit, onRequestReturn }: P
                           ))}
                         </select>
                         <input aria-label={t('Referência do documento', 'Document reference')} className={inputCls} value={doc.reference} maxLength={60} placeholder={t('Número ou referência', 'Number or reference')} onChange={(e) => { setDoc({ ...doc, reference: e.target.value }); setDocError('') }} />
-                        <Button small variant="subtle" onClick={addDoc}>
+                        <Button small variant="subtle" onClick={uiAction(addDoc)}>
                           <FilePlus2 size={14} /> {t('Adicionar', 'Add')}
                         </Button>
                       </div>

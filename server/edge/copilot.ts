@@ -451,7 +451,7 @@ export async function nativeCopilot(
     if (req.method !== (action === 'status' ? 'GET' : 'POST')) return json({ error: 'method_not_allowed' }, 405)
     if (req.method === 'POST' && (req.headers.get('origin') !== url.origin || req.headers.get('x-gbos-csrf') !== '1'))
       return json({ error: 'forbidden_origin' }, 403)
-    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3a-integration')
+    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH))
       return action === 'status' ? status('local_reports_only') : json({ error: 'runtime_not_configured' }, 503)
     const db = env.AI_DB
     const body = async () => {

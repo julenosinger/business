@@ -1,9 +1,10 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { Plus, Receipt, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Field, inputCls } from '@/components/ui'
 import { DateField } from '@/components/DateField'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { estimateFreight } from '@/lib/carriers'
 import { freightTotal, freightVariance } from '@/lib/freight'
 import { isFreightPosted } from '@/lib/logistics'
@@ -49,13 +50,13 @@ export function FreightPanel({ s }: { s: Shipment }) {
     setEditing(true)
   }
   const num0 = (v: string) => (v.trim() === '' ? 0 : parseNum(v))
-  const save = () => {
-    const res = setShipmentFreight(s.id, {
+  const save = async () => {
+    const res = (await setShipmentFreight(s.id, {
       freightCost: num0(cost),
       estimated: estimated.trim() === '' ? undefined : parseNum(estimated),
       insurance: num0(insurance),
       fees: fees.map((f) => ({ label: f.label, amount: num0(f.amount) })),
-    })
+    }))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -63,8 +64,8 @@ export function FreightPanel({ s }: { s: Shipment }) {
     toast.success(t('Custos atualizados.', 'Costs updated.'))
     setEditing(false)
   }
-  const post = () => {
-    const res = postShipmentFreight(s.id, due)
+  const post = async () => {
+    const res = (await postShipmentFreight(s.id, due))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -133,7 +134,7 @@ export function FreightPanel({ s }: { s: Shipment }) {
                   <span className="label mb-1 block">{t('Vencimento', 'Due date')}</span>
                   <DateField wrapperClassName="w-44" className="!min-h-9" value={due} onChange={setDue} />
                 </label>
-                <Button small onClick={post}>
+                <Button small onClick={uiAction(post)}>
                   {t('Lançar em contas a pagar', 'Post to payables')}
                 </Button>
               </>
@@ -184,7 +185,7 @@ export function FreightPanel({ s }: { s: Shipment }) {
             <Button small variant="ghost" onClick={() => setEditing(false)}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button small onClick={save}>
+            <Button small onClick={uiAction(save)}>
               {t('Salvar custos', 'Save costs')}
             </Button>
           </div>

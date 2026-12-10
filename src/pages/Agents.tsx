@@ -38,7 +38,7 @@ import { chatWorkspace, migrateChats, useChat } from '@/lib/chat'
 import { legacyAvailable, unattributedHistory } from '@/lib/ai-storage'
 import { fetchChatStatus, type AiStatus } from '@/lib/ai-runtime'
 import { useNav } from '@/lib/nav'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { t } from '@/lib/i18n'
 
 const tabs = ['overview', 'agents', 'catalog', 'activity', 'settings'] as const
@@ -57,7 +57,7 @@ export function Agents() {
   return <Center key={currentScope(data)} />
 }
 function Center() {
-  const { data } = useStore()
+  const { data, snapshot } = useStore()
   const org = data.ledger.orgId
   const scope = currentScope(data)
   const { agents, error } = useAgentWorkspace(scope)
@@ -397,7 +397,7 @@ function Center() {
                     ),
                   )
                 )
-                  void adoptPrevious(data)
+                  void adoptPrevious(data, snapshot)
                     .then(() => window.location.reload())
                     .catch(() =>
                       setProblem(

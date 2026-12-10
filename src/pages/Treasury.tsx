@@ -1,3 +1,5 @@
+import { SubmissionRecovery } from '@/components/treasury/SubmissionRecovery'
+import { uiAction } from '@/lib/ui-action'
 import { useEffect, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { MotionConfig } from 'framer-motion'
@@ -14,7 +16,7 @@ import { ActivityTable } from '@/components/treasury/ActivityTable'
 import { PaymentQueue } from '@/components/treasury/PaymentQueue'
 import { RequestsCard } from '@/components/treasury/RequestsCard'
 import { type Period } from '@/components/treasury/shared'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type Intent } from '@/lib/nav'
 import { useShareBase } from '@/lib/invoice'
 import { useGatewayBalances } from '@/lib/gateway'
@@ -137,6 +139,7 @@ export function Treasury() {
       <div className="space-y-4 sm:space-y-5">
         <TreasuryHeader isConnected={isConnected} address={address} fetching={gw.isFetching} onRefresh={refresh} />
 
+        <SubmissionRecovery />
         {balanceIdentity && <p className="break-all text-xs text-muted">{scope ? t('Saldo do depositante selecionado','Selected depositor balance') : institution ? t('Depositante institucional','Institutional depositor') : t('Saldo da carteira conectada','Connected wallet balance')} · {balanceIdentity}{gw.isFetching ? ' · '+t('Atualizando','Refreshing') : gw.data ? ' · '+t('Última consulta','Last query')+' '+new Date(gw.data.asOf).toLocaleTimeString() : ''}</p>}
         <label className="block text-xs text-muted">{t('Identidade no histórico','History identity')}
           <select className="ml-2 max-w-full rounded border bg-surface p-1" value={scope} onChange={e=>setScope(e.target.value)}>
@@ -196,11 +199,11 @@ export function Treasury() {
             isConnected={isConnected}
             rate={rate}
             onPay={(id) => open('spend', id)}
-            onPrepare={(id) => {
-              preparePayment(id, network)
+            onPrepare={uiAction(async (id) => {
+              (await preparePayment(id, network))
               open('spend', id)
-            }}
-            onCancel={cancelAccount}
+            })}
+            onCancel={uiAction(cancelAccount)}
             onCancelMany={cancelAccounts}
             onBatch={setBatchIds}
           />
@@ -210,7 +213,7 @@ export function Treasury() {
             shareBase={shareBase}
             enabled={isConnected}
             onNew={openCharge}
-            onCancel={(id) => updateRequest(id, { status: 'canceled' })}
+            onCancel={uiAction(async (id) => (await updateRequest(id, { status: 'canceled' })))}
           />
         </div>
 

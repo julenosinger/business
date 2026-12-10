@@ -20,12 +20,12 @@ export function canAdopt(data: AppData) {
   )
 }
 /** Invoked only after ownership confirmation. Retains every original. A claimed partial copy can be retried. */
-export async function adoptPrevious(data: AppData) {
+export async function adoptPrevious(data: AppData, snapshot?: () => Promise<AppData>) {
   const from = previousScope(data),
     to = currentScope(data)
   if (!navigator.locks) throw Error('lock_unavailable')
-  await navigator.locks.request('gbos:ai:adopt:' + from, () => {
-    const live = JSON.parse(localStorage.getItem('gbos:v1') ?? 'null') as AppData | null
+  await navigator.locks.request('gbos:ai:adopt:' + from, async () => {
+    const live = snapshot ? await snapshot() : JSON.parse(localStorage.getItem('gbos:v1') ?? 'null') as AppData | null
     if (!live || currentScope(live) !== to || !canAdopt(data)) throw Error('profile_changed')
     const prefix = workspaceKey(to),
       source = workspaceKey(from),

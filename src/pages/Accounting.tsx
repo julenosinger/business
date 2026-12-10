@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { serviceRevenueMinor } from '@/lib/sale-pricing'
 import { displayProjection, saleProjection, reportingContext } from '@/lib/reporting-fx'
@@ -18,7 +19,7 @@ import { GeneralLedgerTab } from '@/components/accounting/GeneralLedgerTab'
 import { ChartOfAccountsTab } from '@/components/accounting/ChartOfAccountsTab'
 import { ReconciliationTab } from '@/components/accounting/ReconciliationTab'
 import { PeriodsTab } from '@/components/accounting/PeriodsTab'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { useUrlParam } from '@/lib/router'
@@ -106,12 +107,12 @@ function EntryModal({ target, onClose }: { target: Entry | 'new' | null; onClose
           </Button>
           <Button
             disabled={!(value > 0) || !description.trim() || !isValidIso(date)}
-            onClick={() => {
+            onClick={uiAction(async () => {
               const payload = { type, category, description: description.trim(), amount: value, date }
-              const res = editing ? updateEntry(editing.id, payload) : addEntry(payload)
+              const res = editing ? (await updateEntry(editing.id, payload)) : (await addEntry(payload))
               // Fecha somente após sucesso confirmado; em falha, preserva os dados digitados.
               if (res.ok) onClose()
-            }}
+            })}
           >
             {t('Salvar', 'Save')}
           </Button>
@@ -160,11 +161,11 @@ export function Accounting() {
   const totalCats = cats.reduce((s, c) => s + c.total, 0)
   const unassignedEntries = data.entries.filter((e) => !e.environment || e.environment === 'unassigned')
 
-  const classifyEntry = (id: string, env: 'mainnet' | 'testnet') => {
+  const classifyEntry = async (id: string, env: 'mainnet' | 'testnet') => {
     const e = data.entries.find((x) => x.id === id)
     if (!e) return
     if (window.confirm(t(`Classificar o lançamento "${e.description}" como ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? Esta ação fica registrada na auditoria.`, `Classify the "${e.description}" entry as ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? This action is recorded in the audit trail.`))) {
-      setEntryEnvironment(id, env)
+      (await setEntryEnvironment(id, env))
     }
   }
 
@@ -188,7 +189,7 @@ export function Accounting() {
       </button>
       <button
         aria-label={t('Remover lançamento', 'Remove entry')}
-        onClick={() => removeEntry(e.id)}
+        onClick={uiAction(async () => (await removeEntry(e.id)))}
         className="flex size-9 items-center justify-center rounded-lg text-subtle hover:bg-fill/10 hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
       >
         <Trash2 size={15} />
@@ -251,10 +252,10 @@ export function Accounting() {
                     </div>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <Button small variant="subtle" onClick={() => classifyEntry(e.id, 'mainnet')}>
+                    <Button small variant="subtle" onClick={uiAction(() => classifyEntry(e.id, 'mainnet'))}>
                       {t('Mainnet', 'Mainnet')}
                     </Button>
-                    <Button small variant="subtle" onClick={() => classifyEntry(e.id, 'testnet')}>
+                    <Button small variant="subtle" onClick={uiAction(() => classifyEntry(e.id, 'testnet'))}>
                       {t('Testnet', 'Testnet')}
                     </Button>
                   </div>

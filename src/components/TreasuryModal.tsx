@@ -1,3 +1,4 @@
+import { rememberSubmission, pendingSubmissions } from '@/lib/gateway-submission'
 import { preparePayrollSigner } from '@/lib/payroll-signer'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { PayrollFundingWarning } from './PayrollFundingWarning'
@@ -13,7 +14,7 @@ import { Button, Field, Modal, inputCls } from '@/components/ui'
 import { ChainIcon } from '@/components/ChainIcon'
 import { GATEWAY_CHAINS, appKit, chainByKey, explainError, gatewayChainsFor, isValidAddress, type GatewayBalances, type GatewayChainId } from '@/lib/gateway'
 import { arcGatewayKeyOf, useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { Amount, parseAmount } from '@/onchain-money'
 import { USDC_DECIMALS, getUsdc } from '@/onchain-facts'
 import { money, toUsdc, usdcFmt, usdcRateOf } from '@/lib/format'
@@ -66,7 +67,7 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
   const store = useStore()
-  const { data, addTreasuryOp, submitSalary, preparePayment, updateContact, updateEmployee } = store
+  const { data, preparePayment, updateContact, updateEmployee } = store
   const network = useNetwork()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [amountText, setAmountText] = useState('')
@@ -134,12 +135,17 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
     if (!amount || !mode || !connector) return
     const amountStr = amount.toString()
     try {
+    if (pendingSubmissions(data).some(r=>r.op.accountId===account?.id && r.op.kind===mode && r.op.chain===origin.key &&
+      (account || (r.op.amount===amountStr && sameAddress(r.op.wallet,address) && (mode==='deposit' || sameAddress(r.op.recipient,recipient.trim())))))) {
+      setPhase({kind:'error',message:t('Recupere o comprovante existente na Tesouraria.','Recover the existing receipt in Treasury.')})
+      return
+    }
       setPhase({ kind: 'working', label: t('Confirme na sua carteira e aguarde a confirmação...', 'Confirm in your wallet and wait for confirmation...') })
       const provider = await getProvider(origin.chainId)
       if (mode === 'deposit') {
         const adapter = await createViemAdapterFromProvider({provider})
         const res = await appKit.unifiedBalance.deposit({ from: { adapter, chain: origin.key }, amount: amountStr })
-        addTreasuryOp({ kind: 'deposit', chain: origin.key, amount: amountStr, txHash: res.txHash, explorerUrl: res.explorerUrl, status: 'pending', wallet: address, note: t('Depósito no saldo unificado', 'Deposit into unified balance') })
+        await rememberSubmission(store,{ kind: 'deposit', chain: origin.key, amount: amountStr, txHash: res.txHash, explorerUrl: res.explorerUrl, wallet: address, note: t('Depósito no saldo unificado', 'Deposit into unified balance') })
         setPhase({ kind: 'done', url: res.explorerUrl, hash: res.txHash })
       } else {
         if (!destChain) {
@@ -175,16 +181,12 @@ export function TreasuryModal({ mode, account, balances, defaultRecipient, onClo
           ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
           note: account ? account.description : t('Envio de USDC', 'USDC transfer'),
         }
-        if (signer) {
-          const reservation = signer.reservation()
-          if (!reservation || !await submitSalary(reservation, {txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
-            throw Error(t('Submissão requer recuperação pelo comprovante.', 'Submission requires receipt recovery.'))
-        } else addTreasuryOp(operation)
+        await rememberSubmission(store,operation,signer?.reservation())
         // Prepara (persiste o ambiente escolhido) a obrigação, mesmo que a baixa só ocorra após verificação.
-        if (account) preparePayment(account.id, network)
+        if (account) await preparePayment(account.id, network)
         if (account && newWallet && saveWallet) {
-          if (account.employeeId) updateEmployee(account.employeeId, { wallet: to })
-          else if (account.contactId) updateContact(account.contactId, { wallet: to })
+          if (account.employeeId) await updateEmployee(account.employeeId, { wallet: to })
+          else if (account.contactId) await updateContact(account.contactId, { wallet: to })
         }
         setPhase({ kind: 'done', url: res.explorerUrl, hash: res.txHash })
       }

@@ -1,8 +1,9 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { CheckCircle2, ClipboardCheck, PackageCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Field, inputCls } from '@/components/ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { allPicked, fulfillmentOf, needsFulfillment, pickedOf, trackedItems } from '@/lib/stock-checks'
 import { num } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -77,15 +78,15 @@ export function FulfillmentPanel({ s }: { s: Shipment }) {
                       <Button
                         small
                         variant="ghost"
-                        onClick={() => {
+                        onClick={uiAction(async () => {
                           const raw = qty[i.id]
                           const v = raw === undefined || raw.trim() === '' ? NaN : parseNum(raw)
-                          if (run(pickShipmentItem(s.id, i.id, v))) setQty({ ...qty, [i.id]: '' })
-                        }}
+                          if (run((await pickShipmentItem(s.id, i.id, v)))) setQty({ ...qty, [i.id]: '' })
+                        })}
                       >
                         {t('Salvar', 'Save')}
                       </Button>
-                      <Button small variant="subtle" onClick={() => run(pickShipmentItem(s.id, i.id, i.qty))}>
+                      <Button small variant="subtle" onClick={uiAction(async () => run((await pickShipmentItem(s.id, i.id, i.qty))))}>
                         {t('Separar tudo', 'Pick all')}
                       </Button>
                     </span>
@@ -100,7 +101,7 @@ export function FulfillmentPanel({ s }: { s: Shipment }) {
           {canPick ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-subtle">{t('A embalagem confere o estoque e libera o despacho.', 'Packing checks stock and unlocks dispatch.')}</p>
-              <Button small disabled={!allPicked(s)} onClick={() => run(packShipment(s.id), t('Remessa embalada.', 'Shipment packed.'))}>
+              <Button small disabled={!allPicked(s)} onClick={uiAction(async () => run((await packShipment(s.id)), t('Remessa embalada.', 'Shipment packed.')))}>
                 <ClipboardCheck size={14} /> {t('Embalar e conferir estoque', 'Pack and check stock')}
               </Button>
             </div>
@@ -142,7 +143,7 @@ export function FulfillmentPanel({ s }: { s: Shipment }) {
               <input className={inputCls} value={pod.note} maxLength={300} onChange={(e) => setPod({ ...pod, note: e.target.value })} />
             </Field>
             <div className="flex justify-end">
-              <Button small onClick={() => run(recordShipmentPod(s.id, pod), t('Comprovante registrado.', 'Proof of delivery recorded.'))}>
+              <Button small onClick={uiAction(async () => run((await recordShipmentPod(s.id, pod)), t('Comprovante registrado.', 'Proof of delivery recorded.')))}>
                 {t('Registrar comprovante', 'Record proof')}
               </Button>
             </div>
@@ -152,7 +153,7 @@ export function FulfillmentPanel({ s }: { s: Shipment }) {
 
       {s.status === 'delivered' && f.pod && !f.closedAt ? (
         <div className="flex justify-end">
-          <Button small onClick={() => run(closeShipmentFulfillment(s.id), t('Expedição encerrada.', 'Fulfillment closed.'))}>
+          <Button small onClick={uiAction(async () => run((await closeShipmentFulfillment(s.id)), t('Expedição encerrada.', 'Fulfillment closed.')))}>
             {t('Encerrar expedição', 'Close fulfillment')}
           </Button>
         </div>
