@@ -1,6 +1,9 @@
+import { preparePayrollSigner } from '@/lib/payroll-signer'
+import { gatewayDirectDepositor } from '@/lib/gateway-direct'
+import { PayrollFundingWarning } from './PayrollFundingWarning'
+import { paymentPrefill, sameAddress, salaryInFlight } from '@/lib/payroll-payment'
 import { SupplierRecipient } from './SupplierRecipient'
 import { supplierRecipients } from '@/lib/supplier-payment'
-import { paymentPrefill } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { useAccount, useSwitchChain } from 'wagmi'
 import type { EIP1193Provider } from 'viem'
@@ -19,6 +22,7 @@ import { USDC_DECIMALS } from '@/onchain-facts'
 interface Row {
   id: string
   title: string
+  payroll: boolean
   party: string
   fiat: number
   wallet: string
@@ -43,7 +47,8 @@ const wasRejected = (err: unknown) => /user rejected|rejected the request|denied
 export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null; balances: GatewayBalances | undefined; onClose: () => void }) {
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
-  const { data, addTreasuryOp, reserveSalary, submitSalary, updateContact, updateEmployee } = useStore()
+  const store = useStore()
+  const { data, addTreasuryOp, submitSalary, updateContact, updateEmployee } = store
   const network = useNetwork()
   const [rows, setRows] = useState<Row[]>([])
   const [originKey, setOriginKey] = useState<string>(arcGatewayKeyOf(network))
@@ -70,6 +75,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
           {
             id: a.id,
             title: a.description,
+            payroll: a.source === 'payroll',
             party: a.contactName,
             fiat: a.amount,
             wallet,
@@ -91,7 +97,12 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
   const limit = data.settings.approvalLimit
   const needsConfirm = Boolean(limit && Number(total.toString()) > limit)
   const origin = chainByKey(originKey)
-  const canRun = Boolean(address && connector && rowsValid && !overBalance && !running && (!needsConfirm || confirmed))
+  const salaries = pending.filter(row => row.payroll)
+  const expected = gatewayDirectDepositor(data.settings, network)
+  const wrongFunding = salaries.length > 0 && !sameAddress(expected, address)
+  const awaitingReview = salaries.some(a => salaryInFlight(data, a.id))
+  const eligible = pending.some(row => !row.payroll || (!wrongFunding && !salaryInFlight(data, row.id)))
+  const canRun = eligible && Boolean(address && connector && rowsValid && !overBalance && !running && (!needsConfirm || confirmed))
   const spendChains = (balances?.byChain ?? []).filter((b) => b.amount > 0)
 
   const run = async () => {
@@ -102,7 +113,6 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
     try {
       if (chainId !== origin.chainId) await switchChainAsync({ chainId: origin.chainId })
       const provider = (await connector.getProvider()) as EIP1193Provider
-      const adapter = await createViemAdapterFromProvider({ provider })
       for (const row of rows) {
         if (row.status === 'done') continue
         const amount = parseUsdc(row.amountText)
@@ -112,9 +122,13 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
         try {
           const amountStr = amount.toString()
           const account = data.accounts.find((a) => a.id === row.id)
-          const reservation = account?.source === 'payroll' ? await reserveSalary({kind:'spend',accountId:row.id,chain:origin.key,
-            destChain:destChain.key,amount:amountStr,wallet:address,recipient:wallet,note:row.title}) : undefined
-          if (account?.source === 'payroll' && !reservation) throw Error(t('Confira a obrigação, beneficiário, câmbio e pendências.', 'Check obligation, beneficiary, FX and pending operations.'))
+          if (!account || row.payroll !== (account.source === 'payroll'))
+            throw Error(t('A obrigação mudou. Reabra o lote.', 'The obligation changed. Reopen the batch.'))
+          const signer = row.payroll ? await preparePayrollSigner(provider, {
+            kind:'spend', accountId:row.id, chain:origin.key, destChain:destChain.key,
+            amount:amountStr, wallet:address, recipient:wallet, note:row.title,
+          }, store, connector.uid) : undefined
+          const adapter = await createViemAdapterFromProvider({provider:signer?.provider ?? provider})
           const res = await appKit.unifiedBalance.spend({
             from: { adapter, allocations: { amount: amountStr, chain: origin.key } },
             to: { chain: destChain.key, recipientAddress: wallet, useForwarder: true },
@@ -138,8 +152,9 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
           ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
             note: row.title,
           }
-          if (reservation) {
-            if (!await submitSalary(reservation,{txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
+          if (signer) {
+            const reservation = signer.reservation()
+            if (!reservation || !await submitSalary(reservation,{txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
               throw Error(t('Recupere a submissão pelo comprovante.', 'Recover this submission using its receipt.'))
           } else addTreasuryOp(operation)
           if (saveWallets && account) {
@@ -169,6 +184,8 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
           <p className="text-sm text-muted">{t('Nenhuma conta a pagar selecionada.', 'No payables selected.')}</p>
         ) : (
           <>
+            {wrongFunding && <PayrollFundingWarning expected={expected} connected={address} />}
+            {awaitingReview && <p role="status" className="text-sm text-warn">{t('Há salários com envios já registrados. Confira a Conciliação antes de repetir o lote.', 'Some salaries already have linked transfers. Check Reconciliation before retrying the batch.')}</p>}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={t('Debitar saldo da rede', 'Debit balance from network')}>
                 <div className="relative">

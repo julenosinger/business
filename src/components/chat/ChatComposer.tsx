@@ -8,11 +8,12 @@ interface Props {
   onSend: (text: string) => void
   /** Incrementar para devolver o foco ao campo (ex.: após escolher uma sugestão). */
   focusTick?: number
+  sendAvailable?: boolean
   disabled?: boolean
 }
 
 /** Campo de composição fixo no rodapé do workspace (controlado pelo pai). Enter envia, Shift+Enter quebra linha. */
-export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled = false }: Props) {
+export function ChatComposer({ value, onChange, onSend, focusTick = 0, sendAvailable = true, disabled = false }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null)
 
   // Cresce com o conteúdo até o limite (max-h do CSS) e volta ao tamanho mínimo quando esvazia.
@@ -27,7 +28,7 @@ export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled 
     if (focusTick > 0) ref.current?.focus()
   }, [focusTick])
 
-  const canSend = !disabled && value.trim().length > 0
+  const canSend = sendAvailable && !disabled && value.trim().length > 0
 
   const submit = () => {
     if (!canSend) return
@@ -54,6 +55,7 @@ export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled 
               submit()
             }
           }}
+          maxLength={4000}
           rows={1}
           aria-label={t('Escreva sua mensagem', 'Type your message')}
           placeholder={t('Pergunte sobre o seu negócio…', 'Ask about your business…')}

@@ -240,3 +240,86 @@ test('a five-thousandth salary cannot authorize a cent even when both amounts wo
   expect(salaryAuthorization(d,a.id,{...op,amount:'0.010000'},at)).toBeUndefined()
   expect(salaryAuthorization(d,a.id,{...op,amount:'0.005000'},at)?.amountMinor).toBe('5000')
 })
+
+test('only the configured Mainnet payroll depositor may authorize a new spend, including legacy institutional settings', () => {
+  const { d, a, op } = fixture()
+  expect(salaryAuthorization(d, a.id, op, at)).toBeDefined()
+  const other = '0x' + '3'.repeat(40)
+  d.settings.treasuryDepositors = { mainnet: other }
+  expect(salaryAuthorization(d, a.id, op, at)).toBeUndefined()
+  expect(salaryAuthorization(d, a.id, { ...op, wallet: other }, at)).toBeDefined()
+  for (const changes of [{ chain: 'unknown' }, { destChain: 'Arc_Testnet' }]) {
+    expect(salaryAuthorization(d, a.id, { ...op, wallet: other, ...changes }, at)).toBeUndefined()
+  }
+  d.treasuryOps = [{ ...op, status:'confirmed', reviewReason:'funding_identity', accountingStatus:'requires_review' }]
+  expect(salaryAuthorization(d, a.id, { ...op, wallet: other }, at)).toBeUndefined()
+  expect(a.status).toBe('open')
+})
+
+test('real Store and Circle wallet adapter bind a payroll signature to the live connector, depositor, organization and reservation', async () => {
+  const { preparePayrollSigner } = await import('../src/lib/payroll-signer')
+  const { createViemAdapterFromProvider } = await import('@circle-fin/adapter-viem-v2')
+  const { d, a, op } = fixture()
+  localStorage.setItem('gbos:v1', JSON.stringify(d))
+  let store!: Store
+  function Capture() { store = useStore(); return null }
+  const root = createRoot(document.createElement('div'))
+  React.act(() => root.render(React.createElement(StoreProvider, null, React.createElement(Capture))))
+  let address = wallet, uid = 'fixture-connector', chain = '0x13b2', signed = 0
+  let duringPrompt = () => {}
+  const signature = '0x' + 'a'.repeat(130)
+  const provider = Object.freeze({
+    request: async ({ method, params }: {method:string; params?:string[]}) => {
+      if (method === 'eth_accounts') return [address]
+      if (method === 'eth_chainId') return chain
+      if (method === 'eth_signTypedData_v4') {
+        expect(params?.[0]?.toLowerCase()).toBe(wallet)
+        signed++
+        duringPrompt()
+        return signature
+      }
+      throw Error('unexpected wallet request: ' + method)
+    },
+  }) as unknown as import('viem').EIP1193Provider
+  const current = () => ({ address, connector:{uid} })
+  const start = () => preparePayrollSigner(provider, op, store, 'fixture-connector', current)
+  const sign = (s: Awaited<ReturnType<typeof start>>) => s.provider.request({
+    method:'eth_signTypedData_v4', params:[wallet as `0x${string}`, '{}'],
+  })
+  try {
+    address = beneficiary
+    await expect(start()).rejects.toThrow()
+    address = wallet
+    const signer = await start()
+    uid = 'another-connector'
+    await expect(sign(signer)).rejects.toThrow()
+    uid = 'fixture-connector'
+    chain = '0x1'
+    await expect(sign(signer)).rejects.toThrow()
+    chain = '0x13b2'
+    const otherOrg = {...d, ledger:{...d.ledger, orgId:'other'}}
+    localStorage.setItem('gbos:v1', JSON.stringify(otherOrg))
+    await expect(sign(signer)).rejects.toThrow()
+    localStorage.setItem('gbos:v1', JSON.stringify(d))
+    expect(signed).toBe(0)
+    expect(signer.reservation()).toBeUndefined()
+    const adapter = await createViemAdapterFromProvider({provider:signer.provider})
+    await React.act(async () => {
+      expect(await adapter.signTypedData({
+        types:{PayrollFixture:[{name:'value',type:'uint256'}]}, primaryType:'PayrollFixture',
+        domain:{name:'Fixture',version:'1',chainId:5042}, message:{value:'1'},
+      }, {chain:'Arc'})).toBe(signature)
+    })
+    expect(signed).toBe(1)
+    expect(store.data.treasuryOps).toHaveLength(1)
+    expect(store.data.accounts[0]!.status).toBe('open')
+    await expect(start()).rejects.toThrow()
+    duringPrompt = () => { address = beneficiary }
+    await expect(sign(signer)).rejects.toThrow()
+    expect(store.data.treasuryOps).toHaveLength(1)
+    expect(store.data.accounts[0]!.id).toBe(a.id)
+    expect(store.data.entries).toHaveLength(0)
+  } finally {
+    React.act(() => root.unmount())
+  }
+})
