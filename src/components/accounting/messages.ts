@@ -58,6 +58,7 @@ export function reasonText(reason: ReconReason): string {
     duplicate_candidate: t('Possível duplicidade: mesmo dia, tipo, valor, categoria e descrição.', 'Possible duplicate: same day, type, amount, category and description.'),
     removed_record: t('O registro do Livro-Caixa não existe mais, mas o lançamento segue ativo.', 'The Cash Book record no longer exists, but its journal entry is still active.'),
     sale_canceled_unreversed: t('Venda cancelada sem estorno contábil (revisar manualmente).', 'Sale canceled without an accounting reversal (review manually).'),
+    sale_cogs_review: t('CMV pendente de comprovação do custo e da moeda.', 'COGS awaits documented cost and currency.'),
     sale_missing: t('Venda sem lançamento contábil.', 'Sale without a journal entry.'),
     purchase_missing: t('Compra sem lançamento contábil.', 'Purchase without a journal entry.'),
     obligation_missing: t('Conta sem lançamento da obrigação (criada antes da integração).', 'Account without an obligation entry (created before the integration).'),

@@ -56,7 +56,7 @@ import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
 import { canMoveWorkOrder, orderItemKey } from './work-orders'
 import { appointmentTime } from './appointments'
-import { weightedAverageFromValue } from './costing'
+import { addAcquisition, costInCurrency } from './inventory-currency'
 import { tierValidationError } from './supplier-costs'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
 import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
@@ -1032,7 +1032,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => {
           const envNow = getNetwork()
           const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && p.cost > 0 ? { openingCurrency: d.settings.currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
-          return { ...d, products: [{ ...p, sku, id, environment: envNow }, ...d.products], moves: [...first, ...d.moves] }
+          return { ...d, products: [{ ...p, sku, id, environment: envNow, costCurrency: d.settings.currency }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
       },
@@ -1098,7 +1098,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost),costCurrency:d.settings.currency} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
             ),
             moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
               ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
@@ -1694,6 +1694,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             toast.error(t('Há cliente de outro ambiente neste pedido. Revalide o carrinho.', 'This order has a customer from another environment. Revalidate the cart.'))
             return d
           }
+          const date = today()
           const items: SaleItem[] = []
           for (const line of grouped.values()) {
             const { productId, serviceId, qty, price } = line
@@ -1724,12 +1725,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost, ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
+            const basis = costInCurrency(d, p, d.settings.currency, date)
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: basis?.unit ?? 0, ...(!basis ? { costPending: true as const } : basis.fxId ? {costFxId: basis.fxId} : {}), ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
-          const date = today()
+          const costPending = items.some(item => item.costPending)
           const saleId = uid()
           const total = saleTotal(items, d.settings.currency)
-          const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
+          const cogs = costPending ? 0 : merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
           if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
@@ -1769,7 +1771,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ...d.entries,
             ]
           }
-          const sale: Sale = { currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          const sale: Sale = { ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
             next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
@@ -1900,7 +1902,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
-                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
+                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, ...addAcquisition(d, p, c.qty, c.value, d.settings.currency, date) } : p
                 }),
             moves: awaiting
               ? d.moves

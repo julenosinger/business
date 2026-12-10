@@ -32,7 +32,7 @@ function sample() {
     name: 'private product name',
     category: 'demo',
     unit: 'ea',
-    cost: 0.1,
+    costCurrency: 'USDC', cost: 0.1,
     price: 0.2,
     stock: 1,
     minStock: 2,

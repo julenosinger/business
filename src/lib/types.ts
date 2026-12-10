@@ -20,6 +20,8 @@ export interface SupplierCostTable {
 }
 
 export interface Product {
+  /** Currency of the moving average. Explicit null means its basis is under review. */
+  costCurrency?: CurrencyCode | null
   saleByWeight?: boolean
   id: string
   sku: string
@@ -288,6 +290,8 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  costFxId?: string
+  costPending?: true
   quantityUnit?: 'kg'
   name: string
   qty: number
@@ -296,6 +300,7 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  cogsStatus?: 'pending_review'
   /** Original denomination captured at creation; legacy records may lack it. */
   currency?: CurrencyCode
   workOrderId?: string

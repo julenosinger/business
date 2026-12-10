@@ -606,7 +606,7 @@ export function Sales() {
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
                       <td className={`${td} num text-right font-semibold`}>{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</td>
-                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
+                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
                       <td className={`${td} text-right`}>
                         <div className="flex items-center justify-end gap-1">
                           {noteButton(s)}
@@ -633,7 +633,7 @@ export function Sales() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
-                      {s.canceledAt ? null : <span className="num text-xs text-ok">{originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
+                      {s.canceledAt ? null : <span className="num text-xs text-ok">{s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
                     </span>
                     <span className="flex items-center gap-1">
                       {noteButton(s)}

@@ -53,7 +53,7 @@ function fixture() {
       category: 'item',
       unit: 'ea',
       price: 0.08,
-      cost: 0.05,
+      costCurrency: 'USDC', cost: 0.05,
       sku: 'private-sku',
       stock: 96,
       minStock: 10,

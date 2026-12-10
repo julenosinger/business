@@ -14,7 +14,7 @@ export function FxNotice({ lines, currency }: { lines: FxLine[]; currency: Curre
   return (
     <div role="status" className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
       <strong>
-        {t('Conversão pendente', 'Pending currency conversion')} · {currency}
+        {pending.some(line => line.issue === 'unverified_cost') ? t('Custo pendente de comprovação', 'Cost evidence pending') : t('Conversão pendente', 'Pending currency conversion')} · {currency}
       </strong>
       <p>{t('Totais afetados estão incompletos.', 'Affected totals are incomplete.')}</p>
       <ul>

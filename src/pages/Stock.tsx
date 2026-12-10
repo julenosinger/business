@@ -9,6 +9,8 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { useStore } from '@/lib/store'
 import { useNetwork } from '@/lib/network'
+import { costCurrency } from '@/lib/inventory-currency'
+import { originalMoney } from '@/lib/format'
 import { contactsForEnvironment, lowStockForEnvironment, productsForEnvironment, stockValueForEnvironment } from '@/lib/selectors'
 import { fmtDate, money, num, parseNum, pct } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -606,7 +608,7 @@ export function Stock() {
       />
 
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-        <KpiTile tone="ok" icon={<Wallet size={20} />} label={t('Valor em estoque (custo)', 'Inventory value (cost)')} value={money(cost)} sub={t('a preço de custo', 'at cost price')} />
+        <KpiTile tone="ok" icon={<Wallet size={20} />} label={t('Valor em estoque (custo)', 'Inventory value (cost)')} value={money(cost)} sub={Number.isFinite(cost) ? t('a preço de custo', 'at cost price') : t('Custo ou câmbio pendente', 'Cost or exchange rate pending')} />
         <KpiTile
           tone="violet"
           icon={<Tag size={20} />}
@@ -749,7 +751,7 @@ export function Stock() {
                           {isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : `${num(p.stock, p.saleByWeight ? 3 : 2)} ${p.unit}`}
                           {level(p)}
                         </td>
-                        <td className={`${td} num text-right`}>{money(p.cost)}</td>
+                        <td className={`${td} num text-right`}>{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</td>
                         <td className={`${td} num text-right`}>{money(p.price)}</td>
                         <td className={`${td} num text-right ${margin < 20 ? 'text-warn' : 'text-ok'}`}>{pct(margin).replace('+', '')}</td>
                         <td className={`${td} text-right`}>{actions(p)}</td>
@@ -784,7 +786,7 @@ export function Stock() {
                     <dl className="grid grid-cols-3 gap-2 text-xs">
                       <div>
                         <dt className="text-subtle">{t('Custo', 'Cost')}</dt>
-                        <dd className="num font-semibold">{money(p.cost)}</dd>
+                        <dd className="num font-semibold">{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</dd>
                       </div>
                       <div>
                         <dt className="text-subtle">{t('Preço', 'Price')}</dt>

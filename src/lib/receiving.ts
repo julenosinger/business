@@ -8,9 +8,9 @@ import { adjustWeightStock, weightInGrams } from './quantity'
 // - Compra ligada já lançada (stockPosted = true, fluxo padrão da aba Compras): o estoque já foi somado, então nada é somado de novo.
 // - Sem compra ligada: o usuário precisa escolher explicitamente entre somar ou registrar que o estoque já foi lançado.
 // - Itens danificados não entram no estoque. A decisão sobre eles (devolver, descartar, reestocar) fica para a fase de devoluções.
-import type { AppData, GoodsReceipt, PurchaseRef, PurchaseRefItem, ReceiptLine, ReceiptStockMode, Shipment, StockMove } from './types'
+import type { AppData, Product, GoodsReceipt, PurchaseRef, PurchaseRefItem, ReceiptLine, ReceiptStockMode, Shipment, StockMove } from './types'
 import type { NetworkId } from './network'
-import { weightedAverageFromValue } from './costing'
+import { addAcquisition } from './inventory-currency'
 import { DEFAULT_ORG, clean, event, fail, nextShipmentId, replace, round2, transitionShipment, receiptCompletesShipment, receiptClosingDifference, uid, type Outcome } from './logistics'
 
 export interface ReceiptLineInput {
@@ -220,10 +220,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
         cur.items.some(item => item.id === line.itemId && item.quantityUnit === 'kg')))) return fail('invalid_receipt')
   const hasWeight = cur.items.some(i => i.quantityUnit === 'kg')
   const roundTotal = hasWeight || purchase?.items.some(i => i.quantityUnit === 'kg') ? round3 : round2
-  const shipmentTotal = cur.items.reduce((s, i) => s + i.qty, 0)
-  const shipmentReceived = [...receivedByItem.values()].reduce((s, x) => s + x, 0)
   const acceptedTotal = roundTotal(lines.reduce((s, l) => s + (l.acceptedQty ?? 0), 0))
-  const excessQty = roundTotal(shipmentReceived + acceptedTotal - shipmentTotal)
 
   const allocQueue = purchase ? remainingPurchaseAllocation(purchase, d.receipts) : new Map<string, { cost: number; qty: number }[]>()
   const requestedByProduct = new Map<string, number>()
@@ -234,12 +231,10 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
     roundTotal(qty) > roundTotal((allocQueue.get(id) ?? []).reduce((sum, line) => sum + line.qty, 0)))
 
   // Remessa integralmente recebida (sem excedente) não aceita nova baixa.
-  const fullyReceived = hasWeight
-    ? lines.every(line => line.expectedQty === 0)
-    : shipmentReceived >= shipmentTotal
-  if (purchase && excessQty <= 0 && fullyReceived) return fail('already_received')
+  const fullyReceived = lines.every(line => line.expectedQty === 0)
+  if (purchase && acceptedTotal === 0 && fullyReceived) return fail('already_received')
   // Excedente (receber acima do pedido da compra) exige confirmação explícita.
-  if (purchase && (exceedsOrder || excessQty > 0 || lines.some((l) => l.acceptedQty > l.expectedQty)) && input.allowExcess !== true) return fail('excess_not_confirmed')
+  if (purchase && (exceedsOrder || lines.some((l) => l.acceptedQty > l.expectedQty)) && input.allowExcess !== true) return fail('excess_not_confirmed')
 
   // Define se o estoque entra agora (permite recebimentos parciais e excedentes sucessivos).
   let stockMode: ReceiptStockMode
@@ -267,19 +262,18 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
       const product = products.find(p => p.id === l.productId && (!p.environment || p.environment === environment))
       if (!product) return fail('unknown_product')
       // Produto na compra: aloca por linha; excedente é valorizado pelo custo atual. Fora da compra: custo atual.
-      let value: number
+      let basis: Pick<Product, 'cost' | 'costCurrency'> = { cost: product.cost, costCurrency: product.costCurrency }
       if (!previouslyCounted && allocQueue.has(l.productId)) {
         const r = allocatePurchaseValue(allocQueue.get(l.productId) ?? [], l.acceptedQty, weighted)
         acquisitionValue += r.value
-        value = r.value + r.excess * product.cost
+        if (r.excess < addedQty) basis = addAcquisition(d, product, addedQty, r.value, purchase?.currency ?? null, today, r.excess)
         if (r.excess > 0) hasExcess = true
       } else {
-        value = addedQty * product.cost
         if (previouslyCounted) hasExcess = true
       }
       products = products.map((p) =>
         p === product
-          ? { ...p, stock: (weighted || (p.saleByWeight && p.unit === 'kg')) ? adjustWeightStock(p.stock, addedQty) : round2(p.stock + addedQty), cost: weightedAverageFromValue(p.stock, p.cost, addedQty, value) }
+          ? { ...p, stock: (weighted || (p.saleByWeight && p.unit === 'kg')) ? adjustWeightStock(p.stock, addedQty) : round2(p.stock + addedQty), ...basis }
           : p,
       )
       moves.push({ id: uid(), productId: l.productId, kind: 'in', qty: addedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })

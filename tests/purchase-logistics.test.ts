@@ -372,6 +372,7 @@ describe('custos de compra por fornecedor', () => {
     const table = { environment: 'mainnet' as const, supplierId, productId, unit: 'kg', currency: 'BRL' as const,
       tiers: [{ minQty: 24, unitCost: 7 }, { minQty: 1, unitCost: 8 }] }
     commit(ctx.store, s => s.updateSettings({ currency: 'BRL' }))
+    commit(ctx.store, s => s.recordLedgerFxRate({ from: 'BRL', to: 'USDC', rate: '1', source: 'Synthetic purchase-cost scenario', at: '2020-01-01T00:00:00Z' }))
     return { ...ctx, table }
   }
 
@@ -745,6 +746,34 @@ test('crédito confirmado reaproveita o adiantamento pago e reduz outra compra s
       e.amountMinor === '9600' && e.payload.advanceMinor === '0' && e.status === 'posted')).toBe(true)
     await React.act(async () => { success = await store().reverseSupplierCredit(sourceId, appliedAgain.id, 'Pagamento já feito') })
     expect(success).toBe(false)
+  } finally {
+    unmount()
+  }
+})
+
+test('an authorized surplus on one SKU does not make the remaining SKU an excess receipt', () => {
+  const { store, unmount } = renderStore()
+  try {
+    const [a, b] = ['A', 'B'].map(sku => commit(store, s => s.addProduct({
+      sku, name: sku, category: 'Fixture', unit: 'un', cost: 1, price: 2, stock: 0, minStock: 0,
+    })))
+    expect(commit(store, s => s.recordPurchase({
+      paidNow: false, dueDate: '2026-12-31', awaitReceipt: true,
+      items: [a!, b!].map(productId => ({ productId, qty: 1, cost: 1 })),
+    }))).toBe(true)
+    const shipment = store().data.shipments[0]!
+    const receive = (operationId: string, qtyA: number, qtyB: number, allowExcess = false) =>
+      commit(store, s => s.receiveShipmentGoods(shipment.id, {
+        operationId, allowExcess, notes: 'Synthetic delivery',
+        lines: shipment.items.map(i => ({ itemId: i.id, receivedQty: i.productId === a ? qtyA : qtyB, damagedQty: 0 })),
+      }))
+    expect(receive('first', 2, 0).ok).toBe(false)
+    expect(receive('first', 2, 0, true).ok).toBe(true)
+    expect(receive('second', 0, 1).ok).toBe(true)
+    expect(receive('second', 0, 1).ok).toBe(false)
+    expect(store().data.products.find(p => p.id === a)?.stock).toBe(2)
+    expect(store().data.products.find(p => p.id === b)?.stock).toBe(1)
+    expect(store().data.receipts).toHaveLength(2)
   } finally {
     unmount()
   }
