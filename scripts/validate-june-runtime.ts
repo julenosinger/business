@@ -25,7 +25,7 @@ const origin = 'https://abcdef12.global-business-os-746.pages.dev',
   model = 'fixture/local',
   secret = randomUUID() + randomUUID()
 let providerCalls = 0
-const runtime = () =>
+const runtime = (branch = 'work/ai-intelligence-2.2-june-cloudflare') =>
   new Miniflare({
     modules: true,
     script: bundle.outputFiles[0].text,
@@ -33,7 +33,8 @@ const runtime = () =>
     d1Databases: ['AI_DB'],
     d1Persist: scratch,
     bindings: {
-      CF_PAGES_BRANCH: 'work/ai-intelligence-2.2-june-cloudflare',
+      CF_PAGES_BRANCH: branch,
+      CF_PAGES_COMMIT_SHA: 'test-release',
       AI_PREVIEW_ORIGIN: origin,
       GBOS_AI_PROVIDER: 'june',
       JUNE_API_KEY: 'synthetic-only',
@@ -114,6 +115,17 @@ try {
   console.log(
     'workerd/D1: schema, HTTPS session, concurrent admission, one provider dispatch, persisted usage, restart, replay and logout verified. Provider fixture only.',
   )
+  await worker.dispose()
+  worker = runtime('work/ai-intelligence-2.3a-integration')
+  const res = await worker.dispatchFetch(origin + '/api/copilot/status')
+  assert.equal(res.status,200)
+  assert.match(res.headers.get('content-type') ?? '',/application\/json/)
+  assert.equal(res.headers.get('x-gbos-pages-release'),'test-release')
+  assert.equal(((await res.json()) as JuneStatus).state,'local_reports_only')
+  assert.equal((await post('chat',accepted)).status,503)
+  assert.equal(providerCalls,1)
+  console.log('Integration branch: JSON status 200, release header, local_reports_only and chat 503 with synthetic bindings.')
+
 } finally {
   await worker.dispose()
   await rm(scratch, { recursive: true, force: true })

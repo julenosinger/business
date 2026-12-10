@@ -9,7 +9,7 @@ import {
 import { businessInstructions } from '../../src/lib/ai-safety'
 import { authorizedAgent, enabledAgents } from '../../src/lib/ai-tool-authorization'
 import { fields, tools, validInput, validReport, type ToolInput, type ToolReport } from '../../src/lib/business-tools'
-import { nativeBranch, type JuneStatus, type JuneFrame } from '../../src/lib/june-contract'
+import { type JuneStatus, type JuneFrame } from '../../src/lib/june-contract'
 import {
   approvedModels,
   catalogue,
@@ -444,14 +444,14 @@ export async function nativeCopilot(
     if (
       url.protocol !== 'https:' ||
       !url.hostname.endsWith('.global-business-os-746.pages.dev') ||
-      env.CF_PAGES_BRANCH !== nativeBranch
+      !env.CF_PAGES_BRANCH?.startsWith('work/ai-intelligence-')
     )
       return json({ error: 'route_unavailable' }, 404)
     if (!['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
     if (req.method !== (action === 'status' ? 'GET' : 'POST')) return json({ error: 'method_not_allowed' }, 405)
     if (req.method === 'POST' && (req.headers.get('origin') !== url.origin || req.headers.get('x-gbos-csrf') !== '1'))
       return json({ error: 'forbidden_origin' }, 403)
-    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin)
+    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3a-integration')
       return action === 'status' ? status('local_reports_only') : json({ error: 'runtime_not_configured' }, 503)
     const db = env.AI_DB
     const body = async () => {
