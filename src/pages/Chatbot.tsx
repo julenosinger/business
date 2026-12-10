@@ -1,3 +1,4 @@
+import { EnterpriseDesk } from '@/components/chat/EnterpriseDesk'
 import { BusinessToolsPanel } from '@/components/chat/BusinessToolsPanel'
 import { currentScope } from '@/lib/ai-profile'
 import { useEffect, useRef, useState } from 'react'
@@ -487,6 +488,7 @@ function Copilot() {
               )}
             </div>
 
+            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'}/>}
             <ChatComposer
               value={composer}
               onChange={setComposer}

@@ -20,6 +20,7 @@ export interface JuneModel {
   eligible: boolean
 }
 export interface JuneStatus {
+  localCapabilities?: string[]
   runtime: 'june-edge'
   state: JuneState
   authenticated: boolean

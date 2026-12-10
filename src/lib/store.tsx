@@ -571,7 +571,7 @@ export type LogisticsResult<T> = { ok: true; value: T } | { ok: false; errors: l
 export interface Store {
   data: AppData
   snapshot: () => AppData
-  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string) => string
+  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string, documentedCurrency?: CurrencyCode | null) => string
   updateProduct: (id: string, patch: Partial<Product>) => boolean
   removeProduct: (id: string) => void
   moveStock: (productId: string, kind: 'in' | 'out' | 'adjust', qty: number, note: string, opening?: {unitCost:string; document:string}) => void
@@ -1017,7 +1017,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
     return {
       data,
       snapshot: () => dataRef.current,
-      addProduct: (p, classifyOpening = true, document) => {
+      addProduct: (p, classifyOpening = true, document, documentedCurrency) => {
         const env = getNetwork()
         if (p.saleByWeight && p.unit !== 'kg') {
           toast.error(t('A venda por peso usa quilogramas (kg).', 'Sales by weight use kilograms (kg).'))
@@ -1042,8 +1042,9 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const id = uid()
         set((d) => {
           const envNow = getNetwork()
-          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && p.cost > 0 ? { openingCurrency: d.settings.currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
-          return { ...d, products: [{ ...p, sku, id, environment: envNow, costCurrency: d.settings.currency }, ...d.products], moves: [...first, ...d.moves] }
+          const currency = documentedCurrency === undefined ? d.settings.currency : documentedCurrency
+          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && currency && p.cost > 0 ? { openingCurrency: currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
+          return { ...d, products: [{ ...p, sku, id, environment: envNow, costCurrency: currency }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
       },

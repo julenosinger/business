@@ -246,3 +246,28 @@ export function useCommittedStore(): DurableStore {
   // Embedded synchronous Store adapters return immediately. Await also supports those results.
   return domain as unknown as DurableStore
 }
+
+/** Explicit local operator confirmation. The provider has no access to this command. */
+export async function confirmEnterprise(plan: import('./enterprise/actions').Plan) {
+  const { stageAction, verifyPlan } = await import('./enterprise/actions')
+  const run = async () => {
+    const base = await readState()
+    const prior = verifyPlan(base, plan)
+    if (prior) return prior
+    const draft = { current: base.data }
+    setCurrency(base.data.settings.currency)
+    setBusinessZone(base.data.settings.accountingTimeZone)
+    const commands = storeCommands(base.data, draft, next => { draft.current = next },
+      () => Promise.reject(Error('denied')), () => { throw Error('denied') })
+    const action = JSON.parse(plan.serialized) as import('./enterprise/actions').EnterpriseAction
+    const records = stageAction(commands, action, plan.id)
+    const receipt: import('./enterprise/actions').EnterpriseReceipt = {
+      id:plan.id,scope:plan.scope,actor:plan.actor,environment:'mainnet',revision:base.revision+1,
+      generation:base.generation,date:new Date().toISOString(),permission:'copilot.execute',digest:plan.digest,records,action,
+    }
+    const next = await commitState(base, {...draft.current, enterpriseReceipts:[...(base.data.enterpriseReceipts??[]),receipt]})
+    announce(next)
+    return receipt
+  }
+  return navigator.locks ? navigator.locks.request(persistedChannel,run) : run()
+}
