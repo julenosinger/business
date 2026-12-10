@@ -8,6 +8,7 @@ import { getLang, t } from '@/lib/i18n'
 import { review, type EnterpriseAction, type Plan } from '@/lib/enterprise/actions'
 import { extract, type Attachment } from '@/lib/enterprise/documents'
 import { remember, forget, resume } from '@/lib/enterprise/intention'
+import { AttachmentLifecycle, initialAttachments, type AttachmentPhase } from '@/lib/enterprise/attachment-lifecycle'
 import { attachments } from '@/lib/enterprise/attachments'
 import { classify, columns, limits, mapHeaders, message, type Field, type NumericLocale, type Row, type Sheet } from '@/lib/enterprise/sheet'
 import type { AppData } from '@/lib/types'
@@ -59,27 +60,75 @@ export function EnterpriseDesk({scope,thread}:{scope:string;thread:string}){
   const [tab,setTab]=useState('docs'),[plan,setPlan]=useState<Plan|null>(null),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false)
   const alive=useRef(true),inFlight=useRef(false)
   const [retryFile,setRetryFile]=useState<File|null>(null)
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
-  useEffect(()=>{let active=true;void attachments(scope,thread).then(x=>{if(active)setDocs(x)}).catch(()=>{if(active)setFeedback(message('storage'))});return()=>{active=false}},[scope,thread])
+  const [state,setState]=useState(initialAttachments)
+  const [lifecycle]=useState(()=>new AttachmentLifecycle(setState))
+  const version=useRef(0)
+  const working=['selected','validating','processing','saving','removing'].includes(state.phase)
+  const unavailable=busy||working
+  useEffect(()=>{
+    alive.current=true
+    const revision=++version.current
+    const hydration=new AbortController()
+    void attachments(scope,thread,undefined,hydration.signal).then(list=>{
+      if(!hydration.signal.aborted&&revision===version.current){setDocs(list);setState({id:0,phase:list.length?'ready':'empty',name:list[0]?.name??''})}
+    }).catch(()=>{if(!hydration.signal.aborted&&revision===version.current)setFeedback(message('storage'))})
+    return()=>{hydration.abort();alive.current=false;lifecycle.invalidate()}
+  },[scope,thread,lifecycle])
   async function task(fn:()=>Promise<void>){
-    if(inFlight.current)return;inFlight.current=true;setBusy(true);setFeedback('')
+    if(inFlight.current||working)return
+    inFlight.current=true;setBusy(true);setFeedback('')
     try{await fn()}catch(e){if(alive.current)setFeedback(msg(e))}finally{inFlight.current=false;if(alive.current)setBusy(false)}
   }
-  function upload(files:File[]){void task(async()=>{
-    if(files.length>limits.files||files.length+docs.length>limits.files)throw Error('limit')
-    for(const file of files){setRetryFile(file);setFeedback(t('Extraindo','Extracting')+' '+file.name)
-      const doc=await extract(file)
-      if(!alive.current||currentScope((await readState()).data)!==scope)throw Error('stale')
-      const list=await attachments(scope,thread,{add:doc});setDocs(list);setSelected(doc.id);setSheet(0);setRetryFile(null)}
+  async function upload(files:File[]){
+    if(!files.length||inFlight.current||plan)return
+    version.current++
+    const op=lifecycle.begin('selected',files[0].name)
+    let name=files[0].name
     setFeedback('')
-  })}
+    try{
+      if(files.length>limits.files)throw Error('limit')
+      for(const file of files){
+        name=file.name
+        if(!lifecycle.step(op.id,'validating',name))return
+        setRetryFile(file)
+        if(!file.size||file.size>limits.bytes)throw Error('limit')
+        lifecycle.step(op.id,'processing',name)
+        const doc=await extract(file)
+        if(!lifecycle.current(op.id))return
+        if(currentScope((await readState()).data)!==scope)throw Error('denied')
+        if(!lifecycle.step(op.id,'saving',name))return
+        const list=await attachments(scope,thread,{add:doc},op.signal)
+        if(!lifecycle.current(op.id))return
+        setDocs(list);setSelected(doc.id);setSheet(0);setQuery('');setRetryFile(null)
+      }
+      lifecycle.step(op.id,'ready',name)
+    }catch(e){if(lifecycle.step(op.id,'failed',name))setFeedback(msg(e))}
+  }
+  async function remove(doc:Attachment){
+    if(inFlight.current||plan)return
+    version.current++
+    const op=lifecycle.begin('removing',doc.name)
+    setFeedback('');setRetryFile(null)
+    try{
+      const list=await attachments(scope,thread,{remove:doc.id},op.signal)
+      if(!lifecycle.current(op.id))return
+      const next=list.find(d=>d.id===selected)??list[0]
+      setDocs(list);setSelected(next?.id??'');setSheet(0);setQuery('')
+      lifecycle.step(op.id,next?'ready':'empty',next?.name??'')
+    }catch(e){if(lifecycle.step(op.id,'failed',doc.name))setFeedback(msg(e))}
+  }
+  const statuses:Record<AttachmentPhase,string>={
+    empty:t('Nenhum anexo','No attachments'),selected:t('Selecionado','Selected'),validating:t('Validando','Validating'),
+    processing:t('Processando','Processing'),saving:t('Salvando','Saving'),ready:t('Pronto','Ready'),failed:t('Falha','Failed'),
+    removing:t('Removendo','Removing'),canceled:t('Cancelado','Canceled'),
+  }
   const prepare:Submit=(a)=>{void task(async()=>{const base=await readState();if(JSON.stringify(base.data)!==JSON.stringify(data))throw Error('stale');const next=await review(base,scope,a);remember(scope,thread,next);setPlan(next)})}
   const doc=docs.find(d=>d.id===selected)??docs[0]
-  const close=()=>{if(!inFlight.current){forget(scope,thread);setOpen(false);setPlan(null);setFeedback('')}}
-  return <div className="shrink-0 px-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!busy&&!plan){setOpen(true);setTab('docs');upload(Array.from(e.dataTransfer.files))}}}>
+  const close=()=>{if(!inFlight.current&&!working){forget(scope,thread);setOpen(false);setPlan(null);setFeedback('')}}
+  return <div className="shrink-0 px-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!unavailable&&!plan){setOpen(true);setTab('docs');void upload(Array.from(e.dataTransfer.files))}}}>
     <button className={button+' inline-flex items-center gap-2'} onClick={()=>{setOpen(true);void task(async()=>{const saved=await resume(await readState(),scope,thread);if(saved?.plan){remember(scope,thread,saved.plan);setPlan(saved.plan)}else if(saved?.receipt){setFeedback(t('Gravado','Committed')+' · '+saved.receipt.id);forget(scope,thread)}})}}><Paperclip size={16}/>{t('Documentos e operações','Documents and operations')}</button>
     <Modal open={open} onClose={close} size="form" title={t('Documentos e operações','Documents and operations')}>
-    <div className="space-y-3 text-sm">
+    <div className="space-y-3 text-sm" data-attachment-state={state.phase} data-attachment-operation={state.id}>
     {feedback&&<p role="status">{feedback}</p>}
     {busy&&<progress aria-label={t('Processando','Processing')}/>}
     {plan ? <section className="space-y-3"><h3>{t('Aguardando confirmação','Awaiting confirmation')}</h3><p>{plan.actor} · {plan.scope} · {plan.currency} · {t('Revisão','Revision')} {plan.revision}</p>
@@ -87,13 +136,15 @@ export function EnterpriseDesk({scope,thread}:{scope:string;thread:string}){
     <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded border border-line p-2">{JSON.stringify(JSON.parse(plan.serialized),null,2)}</pre>
     <button className={button} disabled={busy} onClick={()=>{forget(scope,thread);setPlan(null)}}>{t('Cancelar','Cancel')}</button>{' '}
     <button className={button} disabled={busy} onClick={()=>void task(async()=>{const receipt=await confirmEnterprise(plan);forget(scope,thread);setPlan(null);setFeedback(t('Gravado','Committed')+' · '+receipt.id)})}>{t('Confirmar gravação','Confirm and save')}</button></section>:<>
-    <div className="flex flex-wrap gap-2">{[['docs',t('Documentos','Documents')],['ops',t('Operações','Operations')],['audit',t('Histórico','History')]].map(([k,v])=><button key={k} aria-pressed={k===tab} className={button} onClick={()=>setTab(k)}>{v}</button>)}</div>
+    <div className="flex flex-wrap gap-2">{[['docs',t('Documentos','Documents')],['ops',t('Operações','Operations')],['audit',t('Histórico','History')]].map(([k,v])=><button key={k} aria-pressed={k===tab} disabled={unavailable} className={button} onClick={()=>setTab(k)}>{v}</button>)}</div>
     {tab==='ops'?<BusinessForm data={data} submit={prepare}/>:tab==='audit'?<ul>{(data.enterpriseReceipts??[]).filter(r=>r.scope===scope).slice(-30).reverse().map(r=><li className="break-all" key={r.id}>{r.date} · {r.action.kind} · {r.actor} · {r.id} · {r.records.join(', ')}</li>)}</ul>:<>
     <label className="block rounded border border-dashed border-line p-3">{t('Selecionar ou soltar documentos','Select or drop documents')} · PDF, DOCX, TXT, CSV, XLSX · 2 MB
-    <input className="block max-w-full" type="file" multiple disabled={busy} accept=".txt,.csv,.docx,.pdf,.xlsx" onChange={e=>{upload(Array.from(e.target.files??[]));e.target.value=''}}/></label>
-    {retryFile&&!busy&&<button className={button} onClick={()=>retryFile&&upload([retryFile])}>{t('Tentar novamente','Retry')}</button>}
-    {docs.map(d=><div key={d.id} className="flex items-center justify-between gap-2"><button className="min-w-0 truncate" onClick={()=>{setSelected(d.id);setSheet(0);setQuery('')}}>{d.name} · {d.format.toUpperCase()} · {d.size} B</button><button className={button} onClick={()=>void task(async()=>{setDocs(await attachments(scope,thread,{remove:d.id}));setSheet(0)})}>{t('Remover','Remove')}</button></div>)}
-    {doc&&<section className="space-y-3" key={doc.id}><p className="break-all">{doc.name} · SHA-256 {doc.id}</p>
+    <input className="block max-w-full disabled:opacity-50 disabled:cursor-not-allowed" type="file" multiple disabled={unavailable} accept=".txt,.csv,.docx,.pdf,.xlsx" onChange={e=>{if(!e.currentTarget.disabled)void upload(Array.from(e.target.files??[]));e.target.value=''}}/></label>
+    <p aria-live="polite" className="text-xs text-subtle">{statuses[state.phase]}{state.name?' · '+state.name:''}</p>
+    {state.phase==='processing'&&<button className={button} onClick={()=>{lifecycle.step(state.id,'canceled',state.name);setRetryFile(null)}}>{t('Cancelar processamento','Cancel processing')}</button>}
+    {retryFile&&!unavailable&&<button className={button} onClick={()=>{if(retryFile)void upload([retryFile])}}>{t('Tentar novamente','Retry')}</button>}
+    {docs.map(d=><div key={d.id} className="flex items-center justify-between gap-2"><button disabled={unavailable} className="min-w-0 truncate disabled:opacity-50" onClick={()=>{setSelected(d.id);setSheet(0);setQuery('')}}>{d.name} · {d.format.toUpperCase()} · {d.size} B</button><button className={button} disabled={busy||state.phase==='removing'||state.phase==='saving'} aria-label={t('Remover','Remove')+' '+d.name} onClick={()=>void remove(d)}>{t('Remover','Remove')}</button></div>)}
+    {doc&&!working&&<section className="space-y-3" key={doc.id}><p className="break-all">{doc.name} · SHA-256 {doc.id}</p>
     {!doc.sheets.length?<><label>{t('Buscar trechos no documento','Find passages in the document')} <input className={input} value={query} onChange={e=>setQuery(e.target.value)}/></label><pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words">{doc.text.split(/\n|(?<=[.!?])\s+/).filter(s=>s.trim()&&s.toLowerCase().includes(query.toLowerCase().trim())).slice(0,10).join('\n').slice(0,4000)||t('Nenhum trecho encontrado','No matching passage')}</pre></>:<>
     <select aria-label={t('Planilha','Worksheet')} className={input} value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{doc.sheets.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
     {doc.sheets[sheet]&&<Grid key={doc.id+sheet} sheet={doc.sheets[sheet]} data={data} submit={prepare} source={doc.id}/>}</>}</section>}
