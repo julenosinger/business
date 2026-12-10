@@ -1,13 +1,13 @@
 import { snapshotReport } from './business-snapshot'
 import { tools } from './business-tools'
 import { fromNumber } from './accounting/money'
-import { sumAmounts } from './costing'
+import { purchaseProjection, outstandingProjection } from './reporting-fx'
 import { treasuryReportKpis } from './accounting/treasury-reports'
-import { financialCashFlow } from './accounting/cash-flow'
+import { financialCashFlow, projectedCashFlow } from './accounting/cash-flow'
 import { businessDate } from './business-date'
 import {
   accountsForEnvironment,
-  accountOutstanding,
+  kpis,
   stockValueForEnvironment,
   productsForEnvironment,
   shipmentsForEnvironment,
@@ -46,9 +46,9 @@ export function analysisContext(
     if (!allowedScopes(selection.mode).includes(cap)) throw Error('invalid_capability')
     switch (cap) {
       case 'cashFlow': {
-        flow ??= financialCashFlow(data, period, now)
-        const row = flow.journal.get(currency)
-        rows[cap] = { journalInflowMinor: String(row?.inflow ?? 0n), journalOutflowMinor: String(row?.outflow ?? 0n) }
+        const cash = projectedCashFlow(data, period)
+        if (cash.inflow.completeMinor !== null && cash.outflow.completeMinor !== null)
+          rows[cap] = {journalInflowMinor:String(cash.inflow.completeMinor),journalOutflowMinor:String(cash.outflow.completeMinor)}
         break
       }
       case 'treasury':
@@ -59,29 +59,16 @@ export function analysisContext(
           gatewayFeesUsdcMinor: String(flow.gateway.fees),
         }
         break
-      case 'obligations':
-        rows[cap] = {
-          openPayables: open().filter((a) => a.kind === 'payable').length,
-          openReceivables: open().filter((a) => a.kind === 'receivable').length,
-          payableInReportingCurrencyMinor: atomic(
-            sumAmounts(
-              open()
-                .filter((a) => a.kind === 'payable' && a.currency === currency)
-                .map(accountOutstanding),
-              currency,
-            ),
-          ),
-          receivableInReportingCurrencyMinor: atomic(
-            sumAmounts(
-              open()
-                .filter((a) => a.kind === 'receivable' && a.currency === currency)
-                .map(accountOutstanding),
-              currency,
-            ),
-          ),
-          otherCurrencyObligations: open().filter((a) => a.currency !== currency).length,
-        }
+      case 'obligations': {
+        const payable = open().filter(a=>a.kind==='payable')
+        const receivable = open().filter(a=>a.kind==='receivable')
+        const pay = outstandingProjection(data,payable,date), rec = outstandingProjection(data,receivable,date)
+        if (pay.completeMinor !== null && rec.completeMinor !== null)
+          rows[cap] = {openPayables:payable.length,openReceivables:receivable.length,
+            payableInReportingCurrencyMinor:String(pay.completeMinor),receivableInReportingCurrencyMinor:String(rec.completeMinor),
+            otherCurrencyObligations:open().filter(a=>a.currency!==currency).length}
         break
+      }
       case 'ledger':
         rows[cap] = {
           journalEntries: data.ledger.journal.filter(
@@ -93,28 +80,16 @@ export function analysisContext(
           ).length,
         }
         break
-      case 'sales':
-        rows[cap] = {
-          monthlySales: sales().length,
-          salesRevenueMinor: atomic(
-            sumAmounts(
-              sales().map((s) => s.total),
-              currency,
-            ),
-          ),
-        }
+      case 'sales': {
+        const revenue = kpis({...data,sales:sales(),entries:[]},period).projections.revenue
+        if (revenue.completeMinor !== null) rows[cap] = {monthlySales:sales().length,salesRevenueMinor:String(revenue.completeMinor)}
         break
-      case 'purchasing':
-        rows[cap] = {
-          monthlyPurchases: purchases().length,
-          purchaseValueMinor: atomic(
-            sumAmounts(
-              purchases().map((p) => p.total),
-              currency,
-            ),
-          ),
-        }
+      }
+      case 'purchasing': {
+        const orders = purchases(), value = purchaseProjection(data,orders)
+        if (value.completeMinor !== null) rows[cap] = {monthlyPurchases:orders.length,purchaseValueMinor:String(value.completeMinor)}
         break
+      }
       case 'inventory':
         rows[cap] = {
           products: productsForEnvironment(data, network).length,
@@ -139,12 +114,14 @@ export function analysisContext(
         break
       case 'intelligence': {
         const kpis = treasuryReportKpis(data, network, period)
+        const revenue = kpis.projections.revenue.completeMinor, cost = kpis.projections.cogs.completeMinor
+        if (kpis.netMinor === null || revenue === null || cost === null) break
         rows[cap] = {
           monthlySales: sales().length,
           monthlyPurchases: purchases().length,
-          reportRevenueMinor: atomic(kpis.revenue),
-          reportGrossProfitMinor: atomic(kpis.grossProfit),
-          reportNetResultMinor: atomic(kpis.profit),
+          reportRevenueMinor: String(revenue),
+          reportGrossProfitMinor: String(revenue - cost),
+          reportNetResultMinor: String(kpis.netMinor),
           incompleteCogs: Number(kpis.cogsIncomplete),
           unconvertedCurrencies: kpis.unconverted.length,
         }

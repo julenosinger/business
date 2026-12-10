@@ -299,6 +299,7 @@ test('read-only sales and results preserve sub-cent USDC and the approved report
   d.settings.currency = 'USDC'
   d.sales.push({
     id: 'synthetic',
+    currency: 'USDC',
     date: '2026-12-02',
     customerName: 'excluded name',
     items: [],

@@ -15,6 +15,7 @@ import type { Account, AppData, Contact, Employee, Entry, Product, PurchaseRef, 
 import { CAT_SALES } from '../src/lib/types'
 
 const acc = (over: Partial<Account> = {}): Account => ({
+    currency: 'USDC',
   id: 'a',
   kind: 'payable',
   description: 'd',
@@ -199,6 +200,7 @@ describe('isolamento operacional do ERP (fase 3.3)', () => {
 
 describe('isolamento financeiro de lançamentos (entries) por ambiente', () => {
   const entry = (id: string, env: Entry['environment'], over: Partial<Entry> = {}): Entry => ({
+    currency: 'USDC',
     id,
     date: monthPeriod(0).from,
     type: 'in',
@@ -231,6 +233,7 @@ describe('isolamento financeiro de lançamentos (entries) por ambiente', () => {
   test('kpisForEnvironment: receita/CMV/lucro/fluxo isolados por ambiente (Cenário A)', () => {
     const p = monthPeriod(0)
     const sale = (id: string, env: Sale['environment'], total: number, cogs: number): Sale => ({
+    currency: 'USDC',
       id,
       date: p.from,
       customerName: 'c',
@@ -263,6 +266,7 @@ describe('isolamento financeiro de lançamentos (entries) por ambiente', () => {
   test('Cenário B: Mainnet e Testnet com operações próprias apresentam somente seus dados', () => {
     const p = monthPeriod(0)
     const sale = (id: string, env: Sale['environment'], total: number, cogs: number): Sale => ({
+    currency: 'USDC',
       id,
       date: p.from,
       customerName: 'c',

@@ -25,6 +25,10 @@ export function saleBreakdown(items: readonly PricedItem[], currency: CurrencyCo
   return merchandiseBreakdown(items.map(merchandiseLine), currency)
 }
 
+export function saleCostBreakdown(items: readonly SaleItem[], currency: CurrencyCode) {
+  return merchandiseBreakdown(items.map(item => ({ quantity: item.qty, unitValue: item.cost })), currency, true)
+}
+
 /** Usa a mesma distribuição de centavos do comprovante, sem arredondar por tipo de item. */
 export function serviceRevenueMinor(items: readonly SaleItem[], total: number, currency: CurrencyCode): bigint | null {
   if (!items.some(item => item.serviceId !== undefined)) return 0n

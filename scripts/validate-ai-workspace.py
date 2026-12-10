@@ -91,7 +91,7 @@ with sync_playwright() as pw:
                 page.evaluate("""() => {
                     const data=JSON.parse(localStorage.getItem('gbos:v1')), day=new Date().toISOString().slice(0,10);
                     data.settings.currency='USDC';data.settings.accountingTimeZone='UTC';
-                    data.sales=[{id:'demo-sale',date:day,customerName:'Demo',items:[],total:1.12,cogs:.70,method:'usdc',environment:'mainnet'}];
+                    data.sales=[{id:'demo-sale',currency:'USDC',date:day,customerName:'Demo',items:[],total:1.12,cogs:.70,method:'usdc',environment:'mainnet'}];
                     localStorage.setItem('gbos:v1',JSON.stringify(data));
                 }""")
                 page.reload(wait_until="domcontentloaded")

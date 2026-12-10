@@ -1,3 +1,7 @@
+import { FxNotice } from '@/components/accounting/FxNotice'
+import { kpis } from '@/lib/selectors'
+import { reportingContext, displayProjection, saleProjection } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { SerialScaleCapture } from '@/components/SerialScaleCapture'
 import { loadScaleBaudRate, saveScaleBaudRate } from '@/lib/serial-scale'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
@@ -162,8 +166,10 @@ export function Sales() {
   const todaySales = live.filter((s) => s.date === day)
   const month = monthPeriod(0)
   const monthSales = live.filter((s) => inPeriod(s.date, month))
-  const monthTotal = monthSales.reduce((s, x) => s + x.total, 0)
-  const monthProfit = monthSales.reduce((s, x) => s + (x.total - x.cogs), 0)
+  const fx = reportingContext(data)
+  const monthly = kpis({...data,sales:monthSales,entries:[]},month)
+  const monthTotal = monthly.revenue
+  const monthProfit = monthly.grossProfit
   const ticket = monthSales.length > 0 ? monthTotal / monthSales.length : 0
   const saleCount = (n: number) => `${n} ${n === 1 ? t('venda', 'sale') : t('vendas', 'sales')}`
 
@@ -351,8 +357,9 @@ export function Sales() {
         </form>
       </Modal>}
 
+      <FxNotice lines={[...monthly.projections.revenue.lines,...monthly.projections.cogs.lines]} currency={data.settings.currency} />
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-        <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(todaySales.reduce((s, x) => s + x.total, 0))} sub={saleCount(todaySales.length)} />
+        <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(displayProjection(saleProjection(data,todaySales)))} sub={saleCount(todaySales.length)} />
         <KpiTile tone="violet" icon={<CalendarDays size={20} />} label={t('Vendas do mês', 'Sales this month')} value={money(monthTotal)} sub={saleCount(monthSales.length)} />
         <KpiTile tone="sky" icon={<Tag size={20} />} label={t('Ticket médio', 'Average ticket')} value={money(ticket)} sub={t('Média por venda no mês', 'Average per sale this month')} />
         <KpiTile tone="warn" icon={<BarChart3 size={20} />} label={t('Lucro bruto do mês', 'Gross profit this month')} value={money(monthProfit)} valueTone={monthProfit < 0 ? 'bad' : undefined} sub={monthTotal > 0 ? `${((monthProfit / monthTotal) * 100).toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}` : t('Sem vendas no mês', 'No sales this month')} />
@@ -598,8 +605,8 @@ export function Sales() {
                       <td className={td}>
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
-                      <td className={`${td} num text-right font-semibold`}>{money(s.total)}</td>
-                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : money(s.total - s.cogs)}</td>
+                      <td className={`${td} num text-right font-semibold`}>{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</td>
+                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
                       <td className={`${td} text-right`}>
                         <div className="flex items-center justify-end gap-1">
                           {noteButton(s)}
@@ -620,13 +627,13 @@ export function Sales() {
                       <p className="truncate text-sm font-semibold">{s.customerName}</p>
                       <p className="text-xs text-subtle">{fmtDate(s.date)}</p>
                     </div>
-                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{money(s.total)}</div>
+                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</div>
                   </div>
                   <p className="text-xs text-muted">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
-                      {s.canceledAt ? null : <span className="num text-xs text-ok">{money(s.total - s.cogs)}</span>}
+                      {s.canceledAt ? null : <span className="num text-xs text-ok">{originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
                     </span>
                     <span className="flex items-center gap-1">
                       {noteButton(s)}

@@ -861,7 +861,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         type: acc.kind === 'payable' ? 'out' : 'in',
         category: acc.category,
         description: acc.description,
-        amount,
+        amount, currency: acc.currency,
         environment: acc.environment ?? 'unassigned',
         sourceKind: 'account',
         sourceId: acc.id,
@@ -1137,7 +1137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, reason: 'unsupported_category' }
         }
         set((d) => {
-          const entry = { ...e, id: uid(), environment: getNetwork() }
+          const entry = { ...e, currency: d.settings.currency, id: uid(), environment: getNetwork() }
           return { ...d, entries: [entry, ...d.entries], ledger: guardLedger(d, (ctx) => syncAdded(d.ledger, entry, ctx)) }
         })
         return { ok: true }
@@ -1765,11 +1765,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             next.accounts = [acc, ...d.accounts]
           } else {
             next.entries = [
-              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, environment: env, sourceKind: 'sale', sourceId: saleId },
+              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, currency: d.settings.currency, environment: env, sourceKind: 'sale', sourceId: saleId },
               ...d.entries,
             ]
           }
-          const sale: Sale = { id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          const sale: Sale = { currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
             next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
@@ -1916,6 +1916,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 supplierName: name,
                 items: purchaseItems,
                 total,
+                currency: d.settings.currency,
                 stockPosted: !awaiting,
                 awaitsReceipt: awaiting,
                 createdAt: now,

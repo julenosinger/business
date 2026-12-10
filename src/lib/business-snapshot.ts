@@ -6,9 +6,9 @@ import { appDataForEnvironment } from './environment-scope'
 import { treasuryOpsForNetwork, requestsForNetwork } from './treasury-selectors'
 import { treasuryMovements } from './treasury-movement'
 import { aiWorkspaceScope } from './ai-storage'
-import { accountOutstandingMinor } from './account-balances'
+import { outstandingProjection, type FxLine } from './reporting-fx'
 import { fromNumber } from './accounting/money'
-import { financialCashFlow } from './accounting/cash-flow'
+import { financialCashFlow, projectedCashFlow } from './accounting/cash-flow'
 import { treasuryReportKpis } from './accounting/treasury-reports'
 import { buildReconciliation } from './accounting/reconcile-center'
 import { businessDate } from './business-date'
@@ -28,6 +28,9 @@ import {
 } from './selectors'
 
 const references = (rows: readonly { id: string }[]) => rows.slice(0, 8).map((x) => x.id)
+function evidence(lines: FxLine[]) {
+  return [...new Set([...lines.flatMap(line=>line.rate ? [line.rate.id] : []),...lines.flatMap(line=>[line.id,...line.source.refs])])].slice(0,8)
+}
 export function precedingPeriod(from: string, to: string) {
   const start = Date.parse(from),
     days = Date.parse(to) - start + 86400000
@@ -83,17 +86,10 @@ export function snapshotReport(
   }
   const list = accountsForEnvironment(data.accounts, 'mainnet').filter((a) => !a.canceledAt && a.status === 'open')
   function outstanding(key: 'receivable' | 'payable' | 'customerOpen' | 'supplier' | 'salaries', rows: typeof list) {
-    const same = rows.filter((a) => a.currency === q.currency)
-    const values = same.map(accountOutstandingMinor)
-    const value = values.reduce<bigint>((n, m) => n + (m ?? 0n), 0n)
-    setFinding(
-      r,
-      key,
-      value,
-      references(same),
-      rows.some((a) => !a.currency) || values.some((v) => v === null || v < 0n) ? 'incomplete' : 'available',
-    )
-    return value
+    const p = outstandingProjection(data,rows,today)
+    setFinding(r,key,p.partialMinor,evidence(p.lines),p.completeMinor === null ? 'incomplete' : 'available')
+    return p
+
   }
   if (q.tool === 'finance' || q.tool === 'risk') {
     const pay = outstanding(
@@ -104,7 +100,7 @@ export function snapshotReport(
       'receivable',
       list.filter((a) => a.kind === 'receivable'),
     )
-    setFinding(r, 'working', receive - pay, references(list), list.some((a) => !a.currency) ? 'incomplete' : 'available')
+    setFinding(r, 'working', receive.partialMinor - pay.partialMinor, references(list), receive.completeMinor === null || pay.completeMinor === null ? 'incomplete' : 'available')
     const others = list.filter((a) => a.currency !== q.currency)
     setFinding(r, 'otherCurrency', others.length, references(others))
     const late = list.filter((a) => a.dueDate < today && accountOutstanding(a) > 0)
@@ -112,33 +108,12 @@ export function snapshotReport(
   }
   if (has('inflow') || q.tool === 'treasury') {
     const flow = financialCashFlow(data, period, now)
-    const refs = references(
-      data.ledger.journal.filter(
-        (j) =>
-          j.orgId === q.org &&
-          j.environment === 'mainnet' &&
-          j.currency === q.currency &&
-          inPeriod(j.accountingDate, period),
-      ),
-    )
-    const row = flow.journal.get(q.currency)
-    setFinding(r, 'inflow', row?.inflow ?? 0n, refs)
-    setFinding(r, 'outflow', row?.outflow ?? 0n, refs)
-    if (has('priorInflow'))
-      setFinding(
-        r,
-        'priorInflow',
-        financialCashFlow(data, prev, now).journal.get(q.currency)?.inflow ?? 0n,
-        references(
-          data.ledger.journal.filter(
-            (j) =>
-              j.orgId === q.org &&
-              j.environment === 'mainnet' &&
-              j.currency === q.currency &&
-              inPeriod(j.accountingDate, prev),
-          ),
-        ),
-      )
+    const cash = projectedCashFlow(data,period)
+    for (const key of ['inflow','outflow'] as const) setFinding(r,key,cash[key].completeMinor,evidence(cash[key].lines))
+    if (has('priorInflow')) {
+      const prior = projectedCashFlow(data,prev).inflow
+      setFinding(r,'priorInflow',prior.completeMinor,evidence(prior.lines))
+    }
     if (q.tool === 'treasury') {
       const refs = references(
         treasuryMovements(data.treasuryOps, data.requests, undefined, data.ledger).filter((o) => dataInPeriod(o.date)),
@@ -164,15 +139,16 @@ export function snapshotReport(
           ...data.entries.filter((e) => inPeriod(e.date, period)),
           ...data.ledger.journal.filter((j) => inPeriod(j.accountingDate, period)),
         ])
-    const grossOk = !summary.cogsIncomplete && sales.every((s) => typeof s.cogs === 'number' && Number.isFinite(s.cogs))
-    const netOk = grossOk && (!('unconverted' in summary) || !(summary.unconverted as unknown[]).length)
+    const revenue = summary.projections.revenue.completeMinor
+    const cost = summary.projections.cogs.completeMinor
+    const gross = !summary.cogsIncomplete && revenue !== null && cost !== null ? revenue - cost : null
+    const net = 'netMinor' in summary && typeof summary.netMinor === 'bigint' ? summary.netMinor : null
     setFinding(r, 'sales', sales.length, refs)
-    setFinding(r, 'revenue', atomic(summary.revenue), refs)
-    setFinding(r, 'cost', grossOk ? atomic(summary.cogs) : null, refs)
-    setFinding(r, 'gross', grossOk ? atomic(summary.grossProfit) : null, refs)
-    setFinding(r, 'net', netOk ? atomic(summary.profit) : null, refs)
-    const revenue = atomic(summary.revenue)
-    const percent = grossOk && revenue !== 0n ? (atomic(summary.grossProfit) * 1000000n) / revenue : null
+    setFinding(r, 'revenue', revenue, evidence(summary.projections.revenue.lines))
+    setFinding(r, 'cost', !summary.cogsIncomplete ? cost : null, evidence(summary.projections.cogs.lines))
+    setFinding(r, 'gross', gross, refs)
+    setFinding(r, 'net', gross !== null ? net : null, refs)
+    const percent = gross !== null && revenue !== null && revenue !== 0n ? gross * 1000000n / revenue : null
     // Percent display uses four decimal places, independent of the monetary exponent.
     const abs = percent === null ? 0n : percent < 0n ? -percent : percent
     setFinding(
@@ -187,7 +163,7 @@ export function snapshotReport(
       setFinding(
         r,
         'priorRevenue',
-        atomic(treasuryReportKpis(data, 'mainnet', prev).revenue),
+        treasuryReportKpis(data, 'mainnet', prev).projections.revenue.completeMinor,
         references(salesForEnvironment(data, 'mainnet').filter((s) => !s.canceledAt && inPeriod(s.date, prev))),
       )
     if (saleOnly)

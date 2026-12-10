@@ -1,3 +1,4 @@
+import { saleProjection, outstandingProjection, displayProjection } from '@/lib/reporting-fx'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AlertTriangle, ClipboardList, Copy, Eye, Loader2, MapPin, Pencil, Phone, Plus, Receipt, Search, Trash2, TrendingUp, Truck, UserRound, Users, Wallet } from 'lucide-react'
@@ -384,9 +385,10 @@ export function Contacts({ kind }: { kind: Kind }) {
   const isCustomer = kind === 'customer'
   const all = contactsForEnvironment(data, network).filter((c) => c.kind === kind)
 
-  const volume = (c: Contact) => (isCustomer ? salesForEnvironment(data, network).filter((s) => s.customerId === c.id && !s.canceledAt).reduce((s, x) => s + x.total, 0) : 0)
-  const open = (c: Contact) =>
-    accountsForEnvironment(data.accounts, network).filter((a) => a.contactId === c.id && a.status === 'open' && a.kind === (isCustomer ? 'receivable' : 'payable')).reduce((s, a) => s + a.amount, 0)
+  const sales = salesForEnvironment(data,network).filter(s=>!s.canceledAt)
+  const obligations = accountsForEnvironment(data.accounts,network).filter(a=>a.status==='open' && !a.canceledAt && a.kind === (isCustomer?'receivable':'payable'))
+  const volume = (c:Contact) => displayProjection(saleProjection(data,sales.filter(s=>s.customerId===c.id)))
+  const open = (c:Contact) => displayProjection(outstandingProjection(data,obligations.filter(a=>a.contactId===c.id)))
 
   const s = q.trim().toLowerCase()
   const list = all.filter((c) => !s || c.name.toLowerCase().includes(s) || c.doc.toLowerCase().includes(s) || c.email.toLowerCase().includes(s))

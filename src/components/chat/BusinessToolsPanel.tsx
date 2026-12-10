@@ -1,3 +1,5 @@
+import { FxNotice } from '@/components/accounting/FxNotice'
+import { treasuryReportKpis } from '@/lib/accounting/treasury-reports'
 import { useEffect, useRef, useState } from 'react'
 import { BarChart3, ExternalLink, Play } from 'lucide-react'
 import { Button } from '@/components/ui'
@@ -394,6 +396,11 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, caps, di
           <p role="status" className="text-xs text-warn">
             {t('Os dados mudaram. Execute novamente.', 'Source data changed. Run the report again.')}
           </p>
+        )}
+        {result && readFrom === data && result.source === 'browser_snapshot' && ['sales','intelligence','executive'].includes(result.input.tool) && (
+          <FxNotice lines={treasuryReportKpis(result.input.tool === 'sales' ? {...data,entries:[]} : data,'mainnet',
+            {from:result.input.from,to:result.input.to,label:''}).pending.filter(l => result.input.tool !== 'sales' || data.sales.some(s=>s.id===l.id))}
+            currency={result.input.currency} />
         )}
         {result && readFrom === data && <ResultView r={result} now={clock} />}
       </div>

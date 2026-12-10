@@ -76,6 +76,7 @@ function fixture() {
   d.sales = [
     {
       id: 'sale',
+      currency: 'USDC',
       date,
       customerName: 'private-customer',
       items: [{ productId: 'p', name: 'item', qty: 14, cost: 0.05, price: 0.08 }],

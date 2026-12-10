@@ -1,3 +1,5 @@
+import { originalMoney } from '@/lib/format'
+import { FxNotice } from '@/components/accounting/FxNotice'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis, treasuryReportSeries} from '@/lib/accounting/treasury-reports'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
@@ -108,6 +110,7 @@ export function Dashboard() {
         </TCard>
       ) : null}
 
+      <FxNotice lines={[...cur.pending,...totals.pending]} currency={data.settings.currency} />
       {cur.unconverted.map(({code, amount}) => <p key={code} className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {amount} {code}</p>)}
       {hasData && cur.cogsIncomplete ? (
         <div className="tcard flex flex-wrap items-center gap-3 !border-warn/40 !bg-warn/10 p-4 text-sm" role="status">
@@ -342,7 +345,7 @@ export function Dashboard() {
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className={`num text-sm font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>{money(a.amount)}</div>
+                      <div className={`num text-sm font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>{originalMoney(a.amount, a.currency)}</div>
                       <div className="mt-0.5 flex items-center justify-end gap-2">
                         {a.kind === 'payable' ? (
                           <button onClick={() => requestPay(a.id)} className="text-xs font-semibold text-sky hover:underline">
