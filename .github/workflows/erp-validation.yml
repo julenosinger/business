@@ -1,7 +1,7 @@
 name: ERP validation
 on:
   pull_request:
-    branches: [main, work/erp-2.0.1a.5.1-backend-activation, work/ai-intelligence-2.0, work/ai-intelligence-2.1-verified-business-tools, work/ai-intelligence-2.3a-integration, work/ai-intelligence-2.3b-financial-integrity]
+    branches: [main, work/erp-2.0.1a.5.1-backend-activation, work/ai-intelligence-2.0, work/ai-intelligence-2.1-verified-business-tools, work/ai-intelligence-2.3a-integration, work/ai-intelligence-2.3b-financial-integrity, work/ai-intelligence-2.3c-enterprise-copilot]
   push:
     branches: [main, 'release/erp-2.0.1a.3.3']
 permissions:
@@ -22,7 +22,7 @@ jobs:
       - run: bun run lint && git diff --exit-code
       - run: bun run build
       - name: Exercise the native Copilot on disposable D1
-        if: github.base_ref == 'work/ai-intelligence-2.1-verified-business-tools'
+        if: github.base_ref == 'work/ai-intelligence-2.1-verified-business-tools' || github.base_ref == 'work/ai-intelligence-2.3c-enterprise-copilot'
         run: |
           npm install --prefix "$RUNNER_TEMP/gbos-edge" --no-audit --no-fund miniflare@4.20260730.0 node@24.22.3
           MINIFLARE_MODULE="$RUNNER_TEMP/gbos-edge/node_modules/miniflare/dist/src/index.js" "$RUNNER_TEMP/gbos-edge/node_modules/node/bin/node" scripts/validate-june-runtime.ts

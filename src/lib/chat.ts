@@ -197,7 +197,7 @@ function createStore(org?: string, executionOrg = org) {
   }
 
   /** Anexa a mensagem do usuário e dispara a resposta da IA (assíncrona, com proteção contra envio duplicado). */
-  function send(text: string, context?: unknown, retryId?: string, report?: ToolReport): void {
+  function send(text: string, context?: unknown, retryId?: string, report?: ToolReport, reviewPoint?: import('./enterprise/june-proposal').ReviewPoint): void {
     if (org && (!validAnalysis(context) || context.org !== executionOrg)) return
     const agent = record(context) && validId(context.agent) ? context.agent : 'general'
     const trimmed = text.trim()
@@ -260,7 +260,7 @@ function createStore(org?: string, executionOrg = org) {
       updateMessage(conversationId, assistantId, patch)
     }
 
-    transport(trimmed, context, abort.signal, {id:assistantId,conversation:conversationId,report,onDelta(text){
+    transport(trimmed, context, abort.signal, {id:assistantId,conversation:conversationId,report,reviewPoint,onDelta(text){
       if (inFlight?.messageId===assistantId && !abort.signal.aborted) updateMessage(conversationId,assistantId,{text})
     }})
       .then((res) => {
@@ -381,7 +381,7 @@ export interface ChatApi {
   select: (id: string) => void
   newConversation: () => void
   removeConversation: (id: string) => void
-  send: (text: string, context?: unknown, retryId?: string, report?: ToolReport) => void
+  send: (text: string, context?: unknown, retryId?: string, report?: ToolReport, reviewPoint?: import('./enterprise/june-proposal').ReviewPoint) => void
   cancelResponse: () => void
 }
 

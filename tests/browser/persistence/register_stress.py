@@ -276,6 +276,33 @@ async def verify(args):
         fallback_state=await state(tabs[0])
         assert len(fallback_state['sales'])==len(fallback_state['receivables'])==3
         assert fallback_state['stock']==0 and fallback_state['out']==3
+        await tabs[0].evaluate("()=>register.updateSettings({owner:'Synthetic operator'})")
+        vendor=await tabs[1].evaluate("()=>register.addContact({kind:'supplier',name:'Vendor receipt race',email:'',doc:'',wallet:'',phone:''})")
+        assert vendor['ok']
+        assert await tabs[1].evaluate('v=>register.recordPurchase(v)',{'supplierId':vendor['id'],'paidNow':False,'dueDate':'2026-12-31','awaitReceipt':True,'items':[{'productId':item,'qty':2,'cost':.1}]})
+        candidate={'kind':'products','source':'fixture','sheet':'new','locale':'en','selected':[{'line':2,'target':None,'raw':{'sku':'RACE-SHEET','name':'Imported product'}}]}
+        await tabs[0].evaluate('async a=>{window.importPlan=await reviewImport(a)}',candidate)
+        async def apply_import():
+            return await tabs[0].evaluate('()=>confirmEnterprise(window.importPlan)')
+        async def apply_delivery():
+            return await tabs[1].evaluate('''async()=>{const {data}=await readState();const s=data.shipments[0];return register.receiveShipmentGoods(s.id,{lines:[{itemId:s.items[0].id,receivedQty:2,damagedQty:0}]})}''')
+        imported,received=await asyncio.gather(apply_import(),apply_delivery(),return_exceptions=True)
+        if isinstance(received,Exception):
+            assert 'stale' in str(received)
+            received=await apply_delivery()
+        assert received['ok'],received
+        if isinstance(imported,Exception):
+            assert 'stale' in str(imported)
+            await tabs[0].evaluate('async a=>{window.importPlan=await reviewImport(a)}',candidate)
+            imported=await apply_import()
+        assert len(imported['records'])==1 and (await apply_import())['id']==imported['id']
+        await tabs[2].reload()
+        await tabs[2].wait_for_function('!!window.register')
+        data=await tabs[2].evaluate('async()=>(await readState()).data')
+        assert len(data['enterpriseReceipts'])==1 and len(data['receipts'])==1
+        assert sum(p['sku']=='RACE-SHEET' for p in data['products'])==1
+        assert next(p for p in data['products'] if p['id']==item)['stock']==2
+        print('Concurrent purchase receipt and reviewed master-data import, retry and reopen: PASS',flush=True)
         await fallback.close()
         print('IndexedDB without Web Locks, concurrent writes and retry: PASS',flush=True)
         await browser.close()

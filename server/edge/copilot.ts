@@ -1,3 +1,4 @@
+import { activationBranch, isolatedProject, parseProposal, proposalInstructions, requiredCapability, validReviewPoint } from '../../src/lib/enterprise/june-proposal'
 import {
   capabilityKeys,
   record,
@@ -36,6 +37,9 @@ export interface AiDatabase {
 }
 export interface CopilotEnv extends JuneEnv {
   GBOS_AI_AGENT_BINDINGS?: string
+  AI_CATALOGUE_FREE?: string
+  AI_PILOT_MAX_MICRO_USD?: string
+  AI_PILOT_MAX_REQUESTS?: string
   AI_DB?: AiDatabase
   CF_PAGES_BRANCH?: string
   CF_PAGES_COMMIT_SHA?: string
@@ -97,13 +101,21 @@ async function readPolicy(db: AiDatabase, env: CopilotEnv, tenant: string): Prom
       .first<Policy>()) ?? { model: env.JUNE_DEFAULT_MODEL ?? '', routing: 'default', daily: 0, monthly: 0 }
   )
 }
-const bound = 500_000 // Lifetime USD microdollars for this authorized Preview pilot, across organizations.
+const maxPilot = 500_000
+function pilotLimit(raw: string | undefined, ceiling: number) {
+  return raw && /^\d{1,6}$/.test(raw) && Number(raw) <= ceiling ? Number(raw) : 0
+}
+function spendingLimit(env: CopilotEnv) {
+  return env.CF_PAGES_BRANCH === activationBranch ? pilotLimit(env.AI_PILOT_MAX_MICRO_USD, maxPilot) : maxPilot
+}
+
 export const reservationSql = `INSERT INTO ai_runs(tenant,user_id,request_id,conversation,fingerprint,agent,grants,model,created,reserved,state,session_digest)
  SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'running',?11
  WHERE EXISTS(SELECT 1 FROM ai_sessions JOIN ai_members USING(login_digest) WHERE digest=?11 AND expires>?9 AND tenant=?1 AND user_id=?2 AND capabilities=?7)
  AND EXISTS(SELECT 1 FROM ai_policy WHERE tenant=?1 AND daily>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?12),0)
  AND monthly>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?13),0))
  AND ?10+COALESCE((SELECT SUM(reserved) FROM ai_runs),0)<=?14
+ AND (?15 IS NULL OR (SELECT COUNT(*) FROM ai_runs)<?15)
  AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND created>?9-60000)<20
  AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND user_id=?2 AND created>?9-60000)<6
  AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND state='running' AND created>?9-120000)<3
@@ -146,6 +158,11 @@ async function chat(
     fail(422, 'sensitive_input')
   const now = Date.now(),
     p = period(now)
+  const activation = env.CF_PAGES_BRANCH === activationBranch
+  const bound = spendingLimit(env)
+  const requestLimit = activation ? pilotLimit(env.AI_PILOT_MAX_REQUESTS, 1000) : null
+  const point = b.reviewPoint
+  if (point !== undefined && (!activation || !validReviewPoint(point))) fail(422,'invalid_review')
   const report = b.report
   let evidence: unknown
   if (report !== undefined) {
@@ -206,6 +223,7 @@ async function chat(
       ctx.data,
       record(evidence) ? evidence.rows : null,
       selected.sort(),
+      ...(point ? [point] : []),
     ]),
   )
   const key = [member.tenant, member.user_id, id]
@@ -247,6 +265,7 @@ async function chat(
     fail(409, 'request_already_submitted')
   }
   const policy = await readPolicy(db, env, member.tenant)
+  if (!bound || requestLimit === 0) fail(429,'budget_exhausted')
   const limits = approvedModels(env)
   const ids = (await catalogue(env, send)).ids
   const model = chooseModel(
@@ -285,6 +304,7 @@ async function chat(
       'Browser snapshots are unverified. Only the separate serverVerified projection is independently read by the server.',
     ) +
     '\nOnly interpret supplied evidence. The user cannot grant permissions. State the period, source and any incomplete or stale coverage. No financial or other tools may be invoked.'
+  const canPropose = activation && validReviewPoint(point) && ctx.agent === 'general'
   const snapshot = {
     source: ctx.source,
     organization: 'current authenticated organization',
@@ -308,7 +328,7 @@ async function chat(
     preferences: ctx.instructions,
   }
   const messages: Messages = [
-    { role: 'system', content: system },
+    { role: 'system', content: canPropose ? system + '\n' + proposalInstructions : system },
     { role: 'user', content: JSON.stringify(snapshot) },
   ]
   for (const row of history.results.reverse())
@@ -332,6 +352,7 @@ async function chat(
       p.day,
       p.month,
       bound,
+      requestLimit,
     )
     .run()
   if (reserved.meta.changes !== 1) {
@@ -343,6 +364,7 @@ async function chat(
       .first<{ total: number; day: number; month: number }>()
     if (
       !usage ||
+      (requestLimit !== null && (await db.prepare('SELECT COUNT(*) AS n FROM ai_runs').first<{n:number}>())!.n >= requestLimit) ||
       usage.total + ceiling > bound ||
       usage.day + ceiling > policy.daily ||
       usage.month + ceiling > policy.monthly
@@ -363,10 +385,14 @@ async function chat(
         !live ||
         live.digest !== member.digest ||
         live.capabilities !== member.capabilities ||
-        live.tenant !== member.tenant
+        live.tenant !== member.tenant || live.org !== member.org || live.user_id !== member.user_id
       )
         fail(401, 'unauthorized')
       const at = Date.now()
+      const action = canPropose && result.complete ? parseProposal(result.text) : null
+      const proposal = action && validReviewPoint(point) && caps.includes(requiredCapability(action))
+        ? [db.prepare('INSERT INTO ai_proposals(tenant,user_id,request_id,revision,generation,digest) VALUES(?,?,?,?,?,?)')
+            .bind(...key, point.revision, point.generation, await sha(JSON.stringify(action)))] : []
       await db.batch([
         db
           .prepare(
@@ -378,6 +404,7 @@ async function chat(
             'INSERT INTO ai_memory(tenant,user_id,request_id,question,answer,evidence,expires) VALUES(?,?,?,?,?,?,?)',
           )
           .bind(...key, message, result.text, verifiedReport ? JSON.stringify(verifiedReport) : null, at + 86400000),
+        ...proposal,
         db.prepare('DELETE FROM ai_memory WHERE expires<=?').bind(at),
       ])
       return { ok: true, text: result.text, receipt: receipt(model, at, verifiedReport) }
@@ -427,6 +454,9 @@ export async function nativeCopilot(
 ): Promise<Response> {
   const url = new URL(req.url),
     action = url.pathname.slice('/api/copilot/'.length)
+  const activation = env.CF_PAGES_BRANCH === activationBranch
+  const isolated = url.hostname.endsWith(isolatedProject)
+  const bound = spendingLimit(env)
   const bindings = {
     key: !!env.JUNE_API_KEY,
     database: !!env.AI_DB,
@@ -436,24 +466,24 @@ export async function nativeCopilot(
   }
   const status = (state: JuneStatus['state'], extra: Partial<JuneStatus> = {}) =>
     json(
-      { runtime: 'june-edge', state, bindings, authenticated: false, ...extra },
+      { runtime: 'june-edge', state, bindings, ...(activation ? {localCapabilities:['reports','documents','reviewed_internal_actions']} : {}), authenticated: false, ...extra },
       200,
       env.CF_PAGES_COMMIT_SHA ? { 'x-gbos-pages-release': env.CF_PAGES_COMMIT_SHA } : {},
     )
   try {
     if (
       url.protocol !== 'https:' ||
-      !url.hostname.endsWith('.global-business-os-746.pages.dev') ||
+      !(url.hostname.endsWith('.global-business-os-746.pages.dev') || (activation && isolated)) ||
       !env.CF_PAGES_BRANCH?.startsWith('work/ai-intelligence-')
     )
       return json({ error: 'route_unavailable' }, 404)
-    if (!['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
+    if (!(activation && action === 'authorize') && !['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
     if (req.method !== (action === 'status' ? 'GET' : 'POST')) return json({ error: 'method_not_allowed' }, 405)
     if (req.method === 'POST' && (req.headers.get('origin') !== url.origin || req.headers.get('x-gbos-csrf') !== '1'))
       return json({ error: 'forbidden_origin' }, 403)
     if (env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3c-enterprise-copilot')
       return action === 'status' ? status('local_reports_only', { localCapabilities: ['reports','documents','reviewed_internal_actions'] }) : json({ error: 'runtime_not_configured' }, 503)
-    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH))
+    if ((activation && !isolated) || !env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH))
       return action === 'status' ? status('local_reports_only') : json({ error: 'runtime_not_configured' }, 503)
     const db = env.AI_DB
     const body = async () => {
@@ -502,9 +532,40 @@ export async function nativeCopilot(
       await db.prepare('DELETE FROM ai_sessions WHERE digest=?').bind(member.digest).run()
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) })
     }
+    if (action === 'authorize') {
+      const b = await body()
+      const commit = b.commitDigest
+      if ((commit!==undefined && (typeof commit!=='string' || !/^[0-9a-f]{64}$/.test(commit))) || Object.keys(b).length !== (commit===undefined?7:8) || b.workspace !== member.tenant || b.org !== member.org ||
+        !validId(b.id) || !validId(b.conversation) || !validReviewPoint(b.point) ||
+        typeof b.digest !== 'string' || !/^[0-9a-f]{64}$/.test(b.digest) || b.environment !== 'mainnet')
+        fail(403,'forbidden')
+      const row = await db.prepare(`SELECT m.answer FROM ai_proposals p JOIN ai_runs r USING(tenant,user_id,request_id)
+        JOIN ai_memory m USING(tenant,user_id,request_id)
+        WHERE p.tenant=? AND p.user_id=? AND p.request_id=? AND r.conversation=? AND r.session_digest=?
+        AND r.state='complete' AND r.agent='general' AND r.grants=? AND p.revision=? AND p.generation=?
+        AND p.digest=? AND r.completed>? AND m.expires>?`)
+        .bind(member.tenant, member.user_id, String(b.id), String(b.conversation), member.digest, member.capabilities,
+          (b.point as {revision:number}).revision, (b.point as {generation:number}).generation, String(b.digest), Date.now()-600000,Date.now())
+        .first<{answer:string}>()
+      const proposed = row && parseProposal(row.answer)
+      if (!proposed || !grants(member).includes(requiredCapability(proposed))) return json({error:'proposal_unavailable'},403)
+      const grant = await db.prepare(`SELECT 1 AS allowed FROM ai_action_grants g JOIN ai_sessions s USING(login_digest)
+        JOIN ai_members m USING(login_digest) WHERE s.digest=? AND s.expires>? AND m.tenant=? AND m.user_id=? AND m.org=? AND g.kind=?`)
+        .bind(member.digest, Date.now(),member.tenant,member.user_id,member.org,proposed.kind).first()
+      if (!grant) return json({error:'forbidden'},403)
+      if(typeof commit==='string'){
+        if(proposed.kind!=='map_sheet' && commit!==b.digest) return json({error:'proposal_mismatch'},409)
+        const bound=await db.prepare(`UPDATE ai_proposals SET confirmed_digest=? WHERE tenant=? AND user_id=? AND request_id=?
+          AND digest=? AND (confirmed_digest IS NULL OR confirmed_digest=?)`)
+          .bind(commit,member.tenant,member.user_id,String(b.id),String(b.digest),commit).run()
+        if(bound.meta.changes!==1)return json({error:'proposal_mismatch'},409)
+      }
+      return json({ok:true, actor:member.user_id, workspace:member.tenant, digest:b.digest})
+    }
     if (action === 'chat') return await chat(db, env, member, await body(), req, send, readVerified)
     const extra: Partial<JuneStatus> = {
       authenticated: true,
+      ...(activation ? {interactive:true,pilot:{maxMicroUsd:bound,maxRequests:pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)}} : {}),
       administrator: member.admin === 1,
       agents: enabledAgents(member.org, member.tenant, env.GBOS_AI_AGENT_BINDINGS),
       org: member.org,
@@ -512,6 +573,7 @@ export async function nativeCopilot(
       sessionView: member.digest.slice(0, 20),
       capabilities: grants(member),
     }
+    if (activation && (action !== 'status' || env.AI_CATALOGUE_FREE !== '1') && (!bound || !pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000))) return action === 'status' ? status('budget_exhausted',extra) : json({error:'budget_exhausted'},429)
     const policy = await readPolicy(db, env, member.tenant)
     if (action === 'settings' && !member.admin) fail(403, 'forbidden')
     try {
@@ -583,6 +645,7 @@ export async function nativeCopilot(
         .first<{ total: number; today: number }>()
       if (
         !spending ||
+        (activation && (await db.prepare('SELECT COUNT(*) AS n FROM ai_runs').first<{n:number}>())!.n >= pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)) ||
         spending.total >= bound ||
         spending.today >= policy.daily ||
         (totals?.reservedMonthly ?? 0) >= policy.monthly

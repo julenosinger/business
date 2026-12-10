@@ -7,7 +7,7 @@
  * A autenticação é por sessão: o dono faz login com `GBOS_LOGIN_SECRET` (servidor) via `login()`, e o
  * servidor define um cookie HttpOnly de sessão. O transporte usa `credentials: 'include'`.
  */
-import { juneChat, probeJune } from './june-client'
+import { juneChat, probeJune, junePreview } from './june-client'
 import type { JuneStatus } from './june-contract'
 import { capabilityKeys, type Capability } from './ai-contract'
 import { createChatTransport, CSRF_HEADER } from './chat-client'
@@ -16,7 +16,7 @@ import { configureChatTransport, chatTransportConfigured } from './chat'
 // Acesso defensivo: em build Vite `import.meta.env` existe; em testes Bun pode ser ausente.
 const env = import.meta.env as unknown as { VITE_AI_BACKEND_URL?: string; MODE?: string } | undefined
 const origin = env?.MODE && typeof location !== 'undefined' ? location.origin : undefined
-const isolatedPages = origin && location.hostname.endsWith('.global-business-os-746.pages.dev')
+const isolatedPages = origin && junePreview()
 const url = isolatedPages ? origin : env?.VITE_AI_BACKEND_URL?.trim() || origin
 
 let native = false

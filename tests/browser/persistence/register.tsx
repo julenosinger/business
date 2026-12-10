@@ -3,7 +3,8 @@ import { analysisContext } from '@/lib/agent-context'
 import { currentScope } from '@/lib/ai-profile'
 import { kpis, stockValue } from '@/lib/selectors'
 import { createRoot } from 'react-dom/client'
-import { CommittedStoreProvider, useCommittedStore } from '@/lib/committed-store'
+import {review, type EnterpriseAction} from '@/lib/enterprise/actions'
+import { confirmEnterprise, CommittedStoreProvider, useCommittedStore } from '@/lib/committed-store'
 import { readState } from '@/lib/erp-persistence'
 function Register() {
   const store = useCommittedStore()
@@ -11,6 +12,8 @@ function Register() {
   const chat = chatWorkspace(currentScope(d), d.ledger.orgId)
   Object.assign(window, {
     register: store,
+    reviewImport:async(action:EnterpriseAction)=>{const head=await readState();return review(head,currentScope(head.data),action)},
+    confirmEnterprise,
     readState,
     chat,
     syntheticContext: (includeBusinessData = false) =>

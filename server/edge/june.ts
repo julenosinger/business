@@ -133,7 +133,7 @@ export async function completion(
     const text = j.choices?.[0]?.message?.content
     if (typeof text !== 'string' || !text.trim() || encodedSize(text) > 24_000)
       throw new EdgeError(502, 'invalid_completion')
-    return { text, usage: usage(j.usage) }
+    return { text, complete: j.choices[0]?.finish_reason === 'stop', usage: usage(j.usage) }
   }
   if (!res.body || !res.headers.get('content-type')?.includes('text/event-stream'))
     throw new EdgeError(502, 'stream_unavailable')
@@ -144,6 +144,7 @@ export async function completion(
     bytes = 0,
     end = false,
     finished = false,
+    complete = false,
     counts = usage(null)
   try {
     while (!end) {
@@ -167,7 +168,10 @@ export async function completion(
         if (event.usage) counts = usage(event.usage)
         const choice = event.choices?.[0],
           delta = choice?.delta?.content
-        if (choice?.finish_reason === 'stop' || choice?.finish_reason === 'length') finished = true
+        if (choice?.finish_reason === 'stop' || choice?.finish_reason === 'length') {
+          finished = true
+          complete = choice.finish_reason === 'stop'
+        }
         if (typeof delta === 'string' && delta) {
           text += delta
           if (encodedSize(text) > 24_000) throw new EdgeError(502, 'stream_too_large')
@@ -176,7 +180,7 @@ export async function completion(
       }
     }
     if (!end || !finished || !text.trim()) throw new EdgeError(502, 'response_interrupted')
-    return { text, usage: counts }
+    return { text, complete, usage: counts }
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()

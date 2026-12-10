@@ -20,6 +20,8 @@ export interface JuneModel {
   eligible: boolean
 }
 export interface JuneStatus {
+  pilot?: {maxMicroUsd:number; maxRequests:number}
+  interactive?: boolean
   localCapabilities?: string[]
   runtime: 'june-edge'
   state: JuneState
@@ -46,6 +48,7 @@ export interface TurnOptions {
   id: string
   conversation: string
   report?: ToolReport
+  reviewPoint?: import('./enterprise/june-proposal').ReviewPoint
   onDelta?: (text: string) => void
 }
 export type JuneFrame = { delta: string } | { error: string } | { receipt: ExecutionReceipt }
