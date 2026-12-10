@@ -12,6 +12,15 @@ const field = (pt: string, en: string, source: string, unit: Unit = 'count', bas
   basis,
 })
 export const fields = {
+  serviceSales: field('Vendas com serviços','Sales including services','sales'),
+  workOrders: field('Ordens de serviço abertas no período','Work orders created in period','workOrders'),
+  appointments: field('Agendamentos no período','Appointments in period','appointments'),
+  weighted: field('Produtos vendidos por peso','Products sold by weight','products','count','position'),
+  wholesale: field('Produtos com preço de atacado','Products with wholesale prices','products','count','position'),
+  costTables: field('Tabelas de custo por fornecedor','Supplier cost tables','supplierCostTables','count','position'),
+  creditRecords: field('Créditos registrados de fornecedor','Recorded supplier credits','accounts','count','position'),
+  pendingRefunds: field('Reembolsos solicitados em aberto','Pending refund requests','accounts','count','position'),
+  incidents: field('Ocorrências operacionais em aberto','Open operational incidents','shipments','count','position'),
   inflow: field('Entradas escrituradas', 'Posted inflows', 'journal', 'money'),
   outflow: field('Saídas escrituradas', 'Posted outflows', 'journal', 'money'),
   receivable: field('A receber', 'Receivables', 'accounts', 'money', 'position'),
@@ -101,18 +110,18 @@ export const tools = {
     'reserved',
     'settled',
   ]),
-  sales: tool('sales', '/sales', ['sales', 'revenue', 'cost', 'gross', 'margin', 'customerOpen']),
-  inventory: tool('inventory', '/stock', ['stock', 'inventory', 'low', 'moves']),
+  sales: tool('sales', '/sales', ['sales', 'revenue', 'cost', 'gross', 'margin', 'customerOpen','serviceSales','workOrders','appointments']),
+  inventory: tool('inventory', '/stock', ['stock', 'inventory', 'low', 'moves','weighted','wholesale']),
   logistics: tool('logistics', '/logistics', [
     'delivered',
     'inbound',
     'expected',
     'deliveredQty',
     'accepted',
-    'discrepancies',
+    'discrepancies','incidents',
   ]),
   payroll: tool('payroll', '/employees', ['salaries', 'paidSalary', 'identity', 'payrollReview']),
-  procurement: tool('procurement', '/purchases', ['purchases', 'supplier', 'advances', 'discrepancies']),
+  procurement: tool('procurement', '/purchases', ['purchases', 'supplier', 'advances', 'discrepancies','creditRecords','pendingRefunds','costTables']),
   risk: tool('risk', '/accounting', ['review', 'duplicates', 'evidenceGaps', 'overdue']),
   intelligence: tool('intelligence', '/reports', [
     'revenue',
@@ -126,7 +135,7 @@ export const tools = {
     'priorInflow',
   ]),
   tax: tool('tax', '/accounting', ['rules', 'missingFiscal', 'taxable']),
-  executive: tool('executive', '/dashboard', ['revenue', 'gross', 'net', 'inflow', 'outflow', 'review', 'sales']),
+  executive: tool('executive', '/dashboard', ['revenue', 'gross', 'net', 'inflow', 'outflow', 'review', 'sales','workOrders','appointments','incidents']),
 } satisfies Record<Specialty, ReturnType<typeof tool>>
 export type Source = 'browser_snapshot' | 'server_verified'
 export type Quality = 'available' | 'incomplete' | 'unavailable'

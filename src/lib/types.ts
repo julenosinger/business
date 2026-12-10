@@ -930,6 +930,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  enterpriseReceipts?: import('./enterprise/actions').EnterpriseReceipt[]
   services: CatalogService[]
   appointments: Appointment[]
   workOrders: WorkOrder[]

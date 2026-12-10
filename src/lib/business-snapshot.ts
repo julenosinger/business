@@ -267,5 +267,30 @@ export function snapshotReport(
     setFinding(r, 'identity', wrong.length, references(wrong))
     setFinding(r, 'payrollReview', unresolved.length, references(unresolved))
   }
+  if(has('serviceSales')){
+    const rows=data.sales.filter(s=>!s.canceledAt&&dataInPeriod(s.date)&&s.items.some(i=>i.serviceId))
+    setFinding(r,'serviceSales',rows.length,references(rows))
+  }
+  if(has('workOrders')){
+    const orders=data.workOrders.filter(o=>o.environment==='mainnet'&&dataInPeriod(o.date))
+    const agenda=data.appointments.filter(o=>o.environment==='mainnet'&&dataInPeriod(o.startsAt))
+    setFinding(r,'workOrders',orders.length,references(orders))
+    setFinding(r,'appointments',agenda.length,references(agenda))
+  }
+  if(has('weighted')){
+    const weight=data.products.filter(p=>p.saleByWeight),wholesale=data.products.filter(p=>p.wholesalePrice!==undefined)
+    setFinding(r,'weighted',weight.length,references(weight));setFinding(r,'wholesale',wholesale.length,references(wholesale))
+  }
+  if(has('costTables')){
+    const costs=data.supplierCostTables.filter(c=>c.environment==='mainnet')
+    const credits=data.accounts.filter(a=>a.supplierCredit)
+    const refunds=credits.flatMap(a=>a.supplierCredit?.refunds??[]).filter(f=>f.status==='pending')
+    setFinding(r,'costTables',costs.length,costs.map(c=>c.productId))
+    setFinding(r,'creditRecords',credits.length,references(credits));setFinding(r,'pendingRefunds',refunds.length,references(refunds))
+  }
+  if(has('incidents')){
+    const incidents=data.shipments.flatMap(s=>Object.values(s.incidentFollowUp??{}).filter(f=>f&&f.status!=='resolved').map(()=>s))
+    setFinding(r,'incidents',incidents.length,references(incidents))
+  }
   return r
 }
