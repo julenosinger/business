@@ -1,3 +1,4 @@
+import { displayProjection, outstandingProjection } from '@/lib/reporting-fx'
 import {treasuryReportKpis} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
 import { BarChart3, Boxes, Landmark, Send, Sparkles, Truck } from 'lucide-react'
@@ -51,7 +52,7 @@ export function AssistantPanel() {
       })
     } else if (id === 'suppliers') {
       const due = dueSoonForEnvironment(data, network, 'payable', 7).filter((a) => a.category === CAT_PURCHASE)
-      const total = due.reduce((s, a) => s + a.amount, 0)
+      const total = displayProjection(outstandingProjection(data,due))
       const cash = cashBalanceForEnvironment(data, network)
       setAnswer({
         q: label,

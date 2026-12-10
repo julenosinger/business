@@ -9,6 +9,7 @@ import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attribut
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
 import { bookArcGas, type GasSource } from './accounting/arc-fee'
 import { ownDestination } from './treasury-selectors'
+import { validProfileId } from './ai-storage'
 import { finishSpendLedger } from './accounting/verified-spend'
 import { treasuryEvent as verifiedTreasuryEvent } from './accounting/adapters'
 import { postEvent as postVerifiedEvent } from './accounting/engine'
@@ -455,14 +456,20 @@ function setEntityRecord(d: AppData, kind: EntityKind, id: string, environment: 
   }
 }
 
+// An archive without a profile ID starts a distinct AI history, even for an identically named company.
+function withAiProfile(data:AppData):AppData {
+  if(data.ledger.orgId!=='local'||validProfileId(data.settings.aiWorkspaceId))return data
+  // An unavailable secure RNG must never prevent loading existing ERP data.
+  try {return {...data,settings:{...data.settings,aiWorkspaceId:crypto.randomUUID()}}}catch{return data}
+}
 function load(): AppData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return emptyData()
+    if (!raw) return withAiProfile(emptyData())
     const parsed = JSON.parse(raw) as Partial<AppData>
     const base = emptyData()
     const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...(parsed.settings ?? {}) } }
-    return migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data))))))
+    return withAiProfile(migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))))
   } catch {
     return emptyData()
   }
@@ -642,6 +649,7 @@ export interface Store {
   recoverGatewayCredit: (id: string, hash: string, url: string, read: DepositReceipt) => Promise<GatewayDirectSettleResult>
   receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string, read?: DepositReceipt) => GatewayDirectSettleResult
   reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
+  salaryApprovalIsCurrent: (op: Omit<TreasuryOp,'date'|'id'>, reservation?: string) => Promise<boolean>
   submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
   addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
@@ -853,7 +861,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         type: acc.kind === 'payable' ? 'out' : 'in',
         category: acc.category,
         description: acc.description,
-        amount,
+        amount, currency: acc.currency,
         environment: acc.environment ?? 'unassigned',
         sourceKind: 'account',
         sourceId: acc.id,
@@ -1129,7 +1137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, reason: 'unsupported_category' }
         }
         set((d) => {
-          const entry = { ...e, id: uid(), environment: getNetwork() }
+          const entry = { ...e, currency: d.settings.currency, id: uid(), environment: getNetwork() }
           return { ...d, entries: [entry, ...d.entries], ledger: guardLedger(d, (ctx) => syncAdded(d.ledger, entry, ctx)) }
         })
         return { ok: true }
@@ -1757,11 +1765,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             next.accounts = [acc, ...d.accounts]
           } else {
             next.entries = [
-              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, environment: env, sourceKind: 'sale', sourceId: saleId },
+              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, currency: d.settings.currency, environment: env, sourceKind: 'sale', sourceId: saleId },
               ...d.entries,
             ]
           }
-          const sale: Sale = { id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          const sale: Sale = { currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
             next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
@@ -1908,6 +1916,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 supplierName: name,
                 items: purchaseItems,
                 total,
+                currency: d.settings.currency,
                 stockPosted: !awaiting,
                 awaitsReceipt: awaiting,
                 createdAt: now,
@@ -2074,6 +2083,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const reserved: TreasuryOp = { ...op, id, date:at, status:'pending', reviewReason:'awaiting_submission', payrollAuthorization:auth }
         return {next:{...current, treasuryOps:[reserved,...current.treasuryOps]},value:id}
       }),
+      salaryApprovalIsCurrent: async (op, reservation) => !!(await persistRecovery(data.ledger.orgId, current => {
+        const held = reservation ? current.treasuryOps.find(item => item.id === reservation) : undefined
+        const auth = held?.payrollAuthorization
+        if (reservation && (!held || !auth || held.status !== 'pending' || held.reviewReason !== 'awaiting_submission' ||
+            held.txHash || held.accountId !== op.accountId || !sameAddress(held.wallet, op.wallet) ||
+            held.chain !== op.chain || held.destChain !== op.destChain || held.amount !== op.amount))
+          return {next:current, value:false}
+        const snapshot = held ? {...current, treasuryOps:current.treasuryOps.filter(item => item !== held)} : current
+        const approved = op.kind === 'spend' && op.accountId && salaryAuthorization(snapshot, op.accountId, op, new Date().toISOString())
+        const matches = !!approved && (!auth || (auth.orgId === approved.orgId && auth.employeeId === approved.employeeId &&
+          auth.month === approved.month && auth.amountMinor === approved.amountMinor && sameAddress(auth.beneficiary, approved.beneficiary)))
+        return {next:current, value:matches}
+      })),
       submitSalary: async (id,result) => !!(await persistRecovery(data.ledger.orgId, current => {
         const op=current.treasuryOps.find(o=>o.id===id)
         if (!op?.payrollAuthorization || op.payrollAuthorization.orgId!==current.ledger.orgId || op.status==='failed' || op.txHash || !result.txHash || !/^0x[0-9a-f]{64}$/i.test(result.txHash) ||
@@ -2616,8 +2638,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       updateSettings: (patch) => set((d) => ({ ...d, settings: { ...d.settings, ...patch } })),
-      importData: (next) => undoable(() => migrateIncidentResolutions(next), t('Backup restaurado.', 'Backup restored.'), false),
-      resetAll: () => undoable(() => emptyData(), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
+      importData: (next) => undoable(() => withAiProfile(migrateIncidentResolutions(next)), t('Backup restaurado.', 'Backup restored.'), false),
+      resetAll: () => undoable(() => withAiProfile(emptyData()), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
       clearSandboxData: () => {
         if (getNetwork() !== 'testnet') {
           toast.error(t('A limpeza de dados de teste só está disponível na Testnet (Sandbox).', 'Test data clearing is only available on Testnet (Sandbox).'))

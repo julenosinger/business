@@ -1,14 +1,13 @@
 import { ArrowUpRight } from 'lucide-react'
 import { Badge } from '@/components/ui'
 import { t } from '@/lib/i18n'
-import { specialtyLabel } from '@/lib/agents'
-import { specialtyIcon, specialtyTone } from './catalog'
-import type { AgentSpecialty } from '@/lib/agents'
+import { specialtyName, specialtyIcon, specialtyTone } from './catalog'
+import type { Specialty } from '@/lib/ai-contract'
 
 interface Props {
   name: string
   description: string
-  specialty: AgentSpecialty
+  specialty: Specialty
   badge: string
   badgeTone: 'neutral' | 'ok' | 'warn'
   onView: () => void
@@ -35,7 +34,7 @@ export function AgentCard({ name, description, specialty, badge, badgeTone, onVi
         <p className="mt-1 line-clamp-2 text-xs text-muted">{description}</p>
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
-        <span className="text-xs font-semibold text-subtle">{specialtyLabel(specialty)}</span>
+        <span className="text-xs font-semibold text-subtle">{specialtyName(specialty)}</span>
         <button
           type="button"
           onClick={onView}

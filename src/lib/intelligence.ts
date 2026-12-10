@@ -1,3 +1,5 @@
+import { displayProjection, purchaseProjection } from './reporting-fx'
+import { kpis } from './selectors'
 /**
  * Inteligência operacional (fase UI 2.4) — indicadores empresariais derivados de dados reais.
  *
@@ -92,7 +94,7 @@ export interface BusinessContext {
 
 function salesSummary(data: AppData, network: NetworkId, period: Period): SalesSummary {
   const sales = salesForEnvironment(data, network).filter((s) => !s.canceledAt && s.date >= period.from && s.date <= period.to)
-  const total = round2(sales.reduce((s, x) => s + x.total, 0))
+  const total = kpis({...data,sales,entries:[]},period).revenue
   return {
     kind: 'sales',
     period: { from: period.from, to: period.to, label: period.label },
@@ -104,7 +106,7 @@ function salesSummary(data: AppData, network: NetworkId, period: Period): SalesS
 
 function purchasesSummary(data: AppData, network: NetworkId, period: Period): PurchasesSummary {
   const purchases = purchasesForEnvironment(data, network).filter((p) => p.date >= period.from && p.date <= period.to)
-  const total = round2(purchases.reduce((s, p) => s + p.total, 0))
+  const total = displayProjection(purchaseProjection(data,purchases))
   return {
     kind: 'purchases',
     period: { from: period.from, to: period.to, label: period.label },

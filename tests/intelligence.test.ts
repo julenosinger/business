@@ -16,9 +16,9 @@ describe('inteligência operacional (indicadores reais, por moeda)', () => {
     const d = emptyData()
     d.settings.currency = 'BRL'
     d.sales = [
-      { id: 's1', date: today(), customerId: undefined, customerName: 'A', items: [], total: 100, cogs: 60, method: 'pix', environment: 'mainnet' },
-      { id: 's2', date: today(), customerId: undefined, customerName: 'B', items: [], total: 50, cogs: 30, method: 'pix', environment: 'mainnet', canceledAt: '2026-01-01T00:00:00.000Z' },
-      { id: 's3', date: '2000-01-01', customerId: undefined, customerName: 'C', items: [], total: 999, cogs: 0, method: 'pix', environment: 'mainnet' },
+      { id: 's1', currency: 'BRL', date: today(), customerId: undefined, customerName: 'A', items: [], total: 100, cogs: 60, method: 'pix', environment: 'mainnet' },
+      { id: 's2', currency: 'BRL', date: today(), customerId: undefined, customerName: 'B', items: [], total: 50, cogs: 30, method: 'pix', environment: 'mainnet', canceledAt: '2026-01-01T00:00:00.000Z' },
+      { id: 's3', currency: 'BRL', date: '2000-01-01', customerId: undefined, customerName: 'C', items: [], total: 999, cogs: 0, method: 'pix', environment: 'mainnet' },
     ]
     const s = businessTools.salesSummary(d, 'mainnet')
     expect(s.count).toBe(1)

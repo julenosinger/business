@@ -1,3 +1,5 @@
+import { originalMoney } from '@/lib/format'
+import { FxNotice } from '@/components/accounting/FxNotice'
 import { payrollNeedsProof,gatewaySalary } from '@/lib/payroll-payment'
 import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Banknote, Check, ClipboardList, Clock, Coins, FileText, HandCoins, Pencil, Plus, Receipt, Repeat, Search, Tag, Trash2, UserRound, X } from 'lucide-react'
@@ -285,7 +287,7 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
           <div className="rounded-xl border border-line bg-fill/5 p-3 text-sm">
             <div className="font-semibold">{account.description}</div>
             <div className="num mt-1 text-xs text-subtle">
-              {t('Saldo em aberto', 'Outstanding')}: {money(outstanding)} {accountIsPartial(account) ? `· ${t('já pago', 'already paid')} ${money(accountPaidAmount(account))}` : ''}
+              {t('Saldo em aberto', 'Outstanding')}: {originalMoney(outstanding, account.currency)} {accountIsPartial(account) ? `· ${t('já pago', 'already paid')} ${originalMoney(accountPaidAmount(account), account.currency)}` : ''}
             </div>
           </div>
           <Field label={t('Valor', 'Amount')} hint={over ? t('Valor acima do saldo em aberto.', 'Amount exceeds the outstanding balance.') : undefined}>
@@ -389,7 +391,7 @@ export function Finance() {
       return (
         <span className="flex flex-wrap items-center gap-2">
           <Badge tone="warn">{t('Parcial', 'Partial')}</Badge>
-          <span className="num text-xs text-subtle">{money(accountPaidAmount(a))} / {money(a.amount)}</span>
+          <span className="num text-xs text-subtle">{originalMoney(accountPaidAmount(a), a.currency)} / {originalMoney(a.amount, a.currency)}</span>
         </span>
       )
     }
@@ -470,6 +472,7 @@ export function Finance() {
         }
       />
 
+      <FxNotice lines={totals.pending} currency={data.settings.currency} />
       <AccountEnvironmentReview />
 
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
@@ -560,8 +563,8 @@ export function Finance() {
                       </td>
                       <td className={td}>{statusBadge(a)}</td>
                       <td className={`${td} num text-right font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
-                        {money(accountDisplayAmount(a))}
-                        {accountIsPartial(a) ? <div className="text-[11px] font-normal text-subtle">{t('de', 'of')} {money(a.amount)}</div> : null}
+                        {originalMoney(accountDisplayAmount(a), a.currency)}
+                        {accountIsPartial(a) ? <div className="text-[11px] font-normal text-subtle">{t('de', 'of')} {originalMoney(a.amount, a.currency)}</div> : null}
                       </td>
                       <td className={`${td} text-right`}>{rowActions(a)}</td>
                     </tr>
@@ -581,8 +584,8 @@ export function Finance() {
                       </p>
                     </div>
                     <div className={`num shrink-0 whitespace-nowrap text-sm font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
-                      {money(accountDisplayAmount(a))}
-                      {accountIsPartial(a) ? <div className="text-[11px] font-normal text-subtle">{t('de', 'of')} {money(a.amount)}</div> : null}
+                      {originalMoney(accountDisplayAmount(a), a.currency)}
+                      {accountIsPartial(a) ? <div className="text-[11px] font-normal text-subtle">{t('de', 'of')} {originalMoney(a.amount, a.currency)}</div> : null}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,3 +1,4 @@
+import { displayProjection, saleProjection, purchaseProjection, reportingContext } from '@/lib/reporting-fx'
 import { idLabel } from '@/components/RegistrationFields'
 import { contactRegistration, countryName } from '@/lib/registration'
 import { useState } from 'react'
@@ -81,22 +82,23 @@ export function ContactProfile({ contactId, kind, onBack, onEdit }: { contactId:
   const sales = salesForEnvironment(data, network).filter((s) => s.customerId === contact.id)
   const purchases = purchasesForEnvironment(data, network).filter((p) => p.supplierId === contact.id)
   const liveSales = sales.filter((s) => !s.canceledAt)
-  const totalSold = liveSales.reduce((s, x) => s + x.total, 0)
-  const totalPurchased = purchases.reduce((s, p) => s + p.total, 0)
+  const totalSold = displayProjection(saleProjection(data,liveSales))
+  const totalPurchased = displayProjection(purchaseProjection(data,purchases))
 
   // Valores em aberto agrupados por moeda real (nunca somando moedas diferentes).
   const openReceivableGroups = groupMoneyByCurrency(receivables.filter((a) => a.status === 'open').map((a) => ({ amount: accountOutstanding(a), currency: a.currency })))
   const openPayableGroups = groupMoneyByCurrency(payables.filter((a) => a.status === 'open').map((a) => ({ amount: accountOutstanding(a), currency: a.currency })))
 
   // Histórico cronológico por datas com significado correto (venda/compra/liquidação).
+  const fx = reportingContext(data)
   const timeline = [
-    ...sales.map((s) => ({ id: `sale-${s.id}`, date: s.date, type: t('Venda', 'Sale'), desc: s.customerName || t('Venda', 'Sale'), amount: s.total, currency: undefined, isAppCurrency: true, canceled: !!s.canceledAt })),
-    ...purchases.map((p) => ({ id: `pur-${p.id}`, date: p.date, type: t('Compra', 'Purchase'), desc: p.supplierName, amount: p.total, currency: undefined, isAppCurrency: true, canceled: false })),
-    ...accounts.flatMap((a) => (a.settlements ?? []).map((st) => ({ id: `st-${st.id}`, date: st.date, type: t('Liquidação', 'Settlement'), desc: a.description, amount: st.amount, currency: a.currency, isAppCurrency: false, canceled: false }))),
+    ...sales.map((s) => ({ id: `sale-${s.id}`, date: s.date, type: t('Venda', 'Sale'), desc: s.customerName || t('Venda', 'Sale'), amount: s.total, currency: fx.saleSource(s).currency ?? undefined, canceled: !!s.canceledAt })),
+    ...purchases.map((p) => ({ id: `pur-${p.id}`, date: p.date, type: t('Compra', 'Purchase'), desc: p.supplierName, amount: p.total, currency: fx.purchaseSource(p).currency ?? undefined, canceled: false })),
+    ...accounts.flatMap((a) => (a.settlements ?? []).map((st) => ({ id: `st-${st.id}`, date: st.date, type: t('Liquidação', 'Settlement'), desc: a.description, amount: st.amount, currency: a.currency, canceled: false }))),
   ].sort((a, b) => b.date.localeCompare(a.date))
 
   // Atividade recente (até 5 registros reais por ID).
-  const recent = (isCustomer ? liveSales.map((s) => ({ id: `s-${s.id}`, date: s.date, type: t('Venda', 'Sale'), desc: s.customerName, amount: s.total, currency: undefined, tone: 'ok' as const })) : purchases.map((p) => ({ id: `p-${p.id}`, date: p.date, type: t('Compra', 'Purchase'), desc: p.supplierName, amount: p.total, currency: undefined, tone: 'violet' as const })))
+  const recent = (isCustomer ? liveSales.map((s) => ({ id: `s-${s.id}`, date: s.date, type: t('Venda', 'Sale'), desc: s.customerName, amount: s.total, currency: fx.saleSource(s).currency ?? undefined, tone: 'ok' as const })) : purchases.map((p) => ({ id: `p-${p.id}`, date: p.date, type: t('Compra', 'Purchase'), desc: p.supplierName, amount: p.total, currency: fx.purchaseSource(p).currency ?? undefined, tone: 'violet' as const })))
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 5)
 
@@ -256,7 +258,7 @@ export function ContactProfile({ contactId, kind, onBack, onEdit }: { contactId:
                         <p className="truncate text-sm font-medium">{r.type}</p>
                         <p className="truncate text-xs text-subtle">{r.desc} · {fmtDate(r.date)}</p>
                       </div>
-                      <span className="num shrink-0 text-sm font-semibold">{money(r.amount)}</span>
+                      <span className="num shrink-0 text-sm font-semibold">{formatValue(r.amount, r.currency)}</span>
                     </li>
                   ))}
                 </ul>
@@ -298,7 +300,7 @@ export function ContactProfile({ contactId, kind, onBack, onEdit }: { contactId:
                     <p className="truncate text-sm font-medium">{ev.type}</p>
                     <p className="truncate text-xs text-subtle">{ev.desc} · {fmtDate(ev.date)}</p>
                   </div>
-                  <span className={`num shrink-0 text-sm font-semibold ${ev.canceled ? 'text-subtle' : ''}`}>{ev.isAppCurrency ? money(ev.amount) : formatValue(ev.amount, ev.currency)}</span>
+                  <span className={`num shrink-0 text-sm font-semibold ${ev.canceled ? 'text-subtle' : ''}`}>{formatValue(ev.amount, ev.currency)}</span>
                 </li>
               ))}
             </ul>

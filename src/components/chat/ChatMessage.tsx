@@ -1,10 +1,16 @@
+import { useState } from 'react'
+import { Copy } from 'lucide-react'
+import { validReport, validInput } from '@/lib/business-tools'
+import { ResultView } from './BusinessToolsPanel'
+import { Markdown } from './Markdown'
 import { clsx } from 'clsx'
 import { Bot, Loader2, RefreshCw, User } from 'lucide-react'
 import { t } from '@/lib/i18n'
 import type { ChatMessage as Msg } from '@/lib/chat'
 
 /** Mensagem do chat. `system` é um aviso do app (ex.: indisponibilidade), não uma resposta de IA. */
-export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () => void }) {
+export function ChatMessage({ message, onRetry, now }: { message: Msg; onRetry?: () => void; now?: number }) {
+  const [copied, setCopied] = useState(false)
   const isUser = message.role === 'user'
   const isSystem = message.role === 'system'
   const responding = message.status === 'responding'
@@ -13,7 +19,12 @@ export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () =
   return (
     <div className={clsx('flex w-full min-w-0 gap-3', isUser ? 'justify-end' : 'justify-start')}>
       {!isUser ? (
-        <span className={clsx('flex size-8 shrink-0 items-center justify-center rounded-lg', isSystem || isFailure ? 'bg-warn/15 text-warn' : 'bg-violet/15 text-violet')}>
+        <span
+          className={clsx(
+            'flex size-8 shrink-0 items-center justify-center rounded-lg',
+            isSystem || isFailure ? 'bg-warn/15 text-warn' : 'bg-violet/15 text-violet',
+          )}
+        >
           <Bot size={16} />
         </span>
       ) : null}
@@ -28,16 +39,37 @@ export function ChatMessage({ message, onRetry }: { message: Msg; onRetry?: () =
                 : 'rounded-bl-md border border-line bg-fill/5 text-ink',
           )}
         >
-          {responding ? (
+          {responding && message.text ? message.text : responding ? (
             <span className="flex items-center gap-2 text-subtle">
               <Loader2 size={14} className="animate-spin" />
               {t('Pensando…', 'Thinking…')}
             </span>
+          ) : message.role === 'assistant' && message.status === 'done' ? (
+            <Markdown text={message.text} />
           ) : (
             message.text
           )}
         </div>
-        {message.status === 'error' && onRetry ? (
+        {message.status==='done' && message.receipt?.provider==='june' && <div className="min-w-0 break-words text-xs text-muted">
+          June · {message.receipt.model} · {message.receipt.id}
+          {message.receipt.verifiedReport && validInput(message.receipt.verifiedReport.input) && validReport(message.receipt.verifiedReport,message.receipt.verifiedReport.input,'server_verified') && <details><summary>{t('Evidências consultadas no servidor','Evidence read from server')}</summary><ResultView r={message.receipt.verifiedReport} now={now??Date.parse(message.at)}/></details>}
+          {message.report && validInput(message.report.input) && validReport(message.report,message.report.input,'browser_snapshot') && <details className="mt-2"><summary>{t('Fontes e evidências do navegador','Browser sources and evidence')}</summary><ResultView r={message.report} now={now??Date.parse(message.at)}/></details>}
+        </div>}
+        {message.role === 'assistant' && message.status === 'done' && (
+          <button
+            className="flex items-center gap-1 text-xs text-muted"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(message.text)
+                .then(() => setCopied(true))
+                .catch(() => setCopied(false))
+            }
+          >
+            <Copy size={12} />
+            {copied ? t('Copiado', 'Copied') : t('Copiar', 'Copy')}
+          </button>
+        )}
+        {onRetry ? (
           <button
             type="button"
             onClick={onRetry}

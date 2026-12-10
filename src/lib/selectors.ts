@@ -1,4 +1,6 @@
-import { sumAmounts, inventoryValue } from './costing'
+import { outstandingProjection, reportingContext, include, projection, displayProjection, displayMinor, type FxLine, type Projection } from './reporting-fx'
+import { saleBreakdown, saleCostBreakdown } from './sale-pricing'
+import { inventoryValue } from './costing'
 import { accountOutstanding, accountPaidAmount } from './account-balances'
 export { accountOutstanding, accountPaidAmount }
 import { CAT_SALES, type Account, type AppData, type Environment } from './types'
@@ -31,6 +33,7 @@ export interface Kpis {
   inflow: number
   outflow: number
   /** Há receita de mercadorias (venda externa ao PDV) cujo CMV não foi apurado: o lucro não é definitivo. */
+  projections: Record<'revenue' | 'cogs' | 'opex' | 'inflow' | 'outflow', Projection>
   cogsIncomplete: boolean
 }
 
@@ -47,29 +50,47 @@ export interface Kpis {
 export function kpis(data: AppData, p: Period): Kpis {
   const sales = data.sales.filter((s) => !s.canceledAt && inPeriod(s.date, p))
   const inRange = data.entries.filter((e) => inPeriod(e.date, p))
-  const otherIncome = inRange.filter((e) => e.type === 'in' && e.category !== CAT_SALES && (natureOfCategory(e.category) ?? 'revenue') === 'revenue')
-  const currency = data.settings.currency
-  const sum = (amounts: number[]) => sumAmounts(amounts, currency)
-  const revenue = sum([...sales.map((s) => s.total), ...otherIncome.map((e) => e.amount)])
-  const cogs = sum(sales.map((s) => s.cogs))
-  const opex = sum(inRange.filter((e) => e.type === 'out' && e.category !== CAT_SALES && (natureOfCategory(e.category) ?? 'expense') === 'expense').map((e) => e.amount))
+  const ctx = reportingContext(data)
+  const make = () => projection(ctx.target)
+  const projections = { revenue: make(), cogs: make(), opex: make(), inflow: make(), outflow: make() }
+  for (const s of sales) {
+    const source = ctx.saleSource(s)
+    include(projections.revenue,ctx.convert(s.id,s.date,source,s.total))
+    include(projections.cogs,ctx.convert(s.id,s.date,source,s.cogs))
+  }
+  for (const e of inRange) {
+    const line = ctx.convert(e.id,e.date,ctx.entrySource(e),e.amount)
+    include(e.type === 'in' ? projections.inflow : projections.outflow,line)
+    if (e.category === CAT_SALES) continue
+    const nature = natureOfCategory(e.category)
+    if (e.type === 'in' && (nature ?? 'revenue') === 'revenue') include(projections.revenue,line)
+    if (e.type === 'out' && (nature ?? 'expense') === 'expense') include(projections.opex,line)
+  }
+  const revenue = displayProjection(projections.revenue), cogs = displayProjection(projections.cogs)
+  const opex = displayProjection(projections.opex)
+  const r = projections.revenue.completeMinor, c = projections.cogs.completeMinor, e = projections.opex.completeMinor
+  const gross = r !== null && c !== null ? r - c : null
   const cogsIncomplete = inRange.some((e) => e.type === 'in' && categoryRequiresCogs(e.category) && e.sourceKind !== 'sale')
   return {
-    revenue, cogs, opex, cogsIncomplete,
-    grossProfit: sum([revenue, -cogs]), profit: sum([revenue, -cogs, -opex]),
-    inflow: sum(inRange.filter((e) => e.type === 'in').map((e) => e.amount)),
-    outflow: sum(inRange.filter((e) => e.type === 'out').map((e) => e.amount)),
+    revenue, cogs, opex, cogsIncomplete, projections,
+    grossProfit: displayMinor(gross,ctx.target), profit: displayMinor(gross !== null && e !== null ? gross - e : null,ctx.target),
+    inflow: displayProjection(projections.inflow),
+    outflow: displayProjection(projections.outflow),
   }
 }
 
-export const cashBalance = (data: AppData): number =>
-  sumAmounts(data.entries.map((e) => e.type === 'in' ? e.amount : -e.amount), data.settings.currency)
+export function cashBalance(data: AppData): number {
+  const ctx = reportingContext(data), p = projection(ctx.target)
+  for (const e of data.entries) include(p,ctx.convert(e.id,e.date,ctx.entrySource(e),e.type === 'in' ? e.amount : -e.amount))
+  return displayProjection(p)
+}
 
 export const stockValue = (data: AppData): number => inventoryValue(data.products, data.settings.currency)
 
 export const lowStock = (data: AppData) => data.products.filter((p) => p.stock <= p.minStock)
 
 export function delta(current: number, previous: number): number | null {
+  if (!Number.isFinite(current) || !Number.isFinite(previous)) return null
   if (previous === 0) return current === 0 ? 0 : null
   return ((current - previous) / Math.abs(previous)) * 100
 }
@@ -95,6 +116,7 @@ export function monthlySeries(data: AppData, months = 6): MonthPoint[] {
 }
 
 export interface Totals {
+  pending: FxLine[]
   receivable: number
   payable: number
   overduePayable: number
@@ -122,10 +144,17 @@ export function accountsForEnvironment(accounts: Account[], network: NetworkId):
 
 export function accountTotals(data: AppData): Totals {
   const open = data.accounts.filter((a) => a.status === 'open' && !a.canceledAt)
-  const sum = (list: Account[]) => sumAmounts(list.map(accountOutstanding), data.settings.currency)
+  const amounts = outstandingProjection(data,open,today())
+  const byId = new Map(amounts.lines.map(line=>[line.id,line]))
+  const sum = (list: Account[]) => {
+    const bucket = projection(amounts.currency)
+    for (const a of list) include(bucket,byId.get(a.id)!)
+    return displayProjection(bucket)
+  }
   const rec = open.filter((a) => a.kind === 'receivable')
   const pay = open.filter((a) => a.kind === 'payable')
   return {
+    pending: amounts.lines.filter(l=>l.issue),
     receivable: sum(rec),
     payable: sum(pay),
     overduePayable: sum(pay.filter((a) => daysUntil(a.dueDate) < 0)),
@@ -216,18 +245,34 @@ export interface Ranked {
 }
 
 export function topProducts(data: AppData, p: Period, limit = 8): Ranked[] {
-  const map = new Map<string, Ranked>()
-  for (const s of data.sales.filter((x) => !x.canceledAt && inPeriod(x.date, p))) {
-    for (const it of s.items) {
-      if (it.productId === undefined) continue
-      const cur = map.get(it.productId) ?? { name: it.name, qty: 0, revenue: 0, profit: 0 }
-      cur.qty += it.qty
-      cur.revenue += it.qty * it.price
-      cur.profit += it.qty * (it.price - it.cost)
-      map.set(it.productId, cur)
+  const ctx = reportingContext(data)
+  const groups = new Map<string, { name: string; qty: number; revenue: Projection; cost: Projection }>()
+  for (const sale of data.sales.filter(s => !s.canceledAt && inPeriod(s.date,p))) {
+    const source = ctx.saleSource(sale)
+    const prices = source.currency && saleBreakdown(sale.items,source.currency)
+    const costs = source.currency && saleCostBreakdown(sale.items,source.currency)
+    // Converted cumulative subtotals allocate rounding in receipt order, including service lines.
+    let price = 0n, cost = 0n, previousPrice = 0n, previousCost = 0n
+    for (const [index,item] of sale.items.entries()) {
+      price += prices?.subtotals[index] ?? 0n
+      cost += costs?.subtotals[index] ?? 0n
+      const revenue = ctx.convert(sale.id,sale.date,source,prices ? price : NaN)
+      const expense = ctx.convert(sale.id,sale.date,source,costs ? cost : NaN)
+      if (item.productId !== undefined) {
+        const group = groups.get(item.productId) ?? {name:item.name,qty:0,revenue:projection(ctx.target),cost:projection(ctx.target)}
+        group.qty += item.qty
+        include(group.revenue,{...revenue,minor:prices?.subtotals[index] ?? null,converted:revenue.converted === null ? null : revenue.converted - previousPrice})
+        include(group.cost,{...expense,minor:costs?.subtotals[index] ?? null,converted:expense.converted === null ? null : expense.converted - previousCost})
+        groups.set(item.productId,group)
+      }
+      previousPrice = revenue.converted ?? 0n
+      previousCost = expense.converted ?? 0n
     }
   }
-  return [...map.values()].sort((a, b) => b.revenue - a.revenue).slice(0, limit)
+  return [...groups.values()].map(g => ({
+    name:g.name,qty:g.qty,revenue:displayProjection(g.revenue),
+    profit:displayMinor(g.revenue.completeMinor !== null && g.cost.completeMinor !== null ? g.revenue.completeMinor - g.cost.completeMinor : null,ctx.target),
+  })).sort((a,b)=>b.revenue-a.revenue).slice(0,limit)
 }
 
 export interface CategoryTotal {
@@ -236,10 +281,13 @@ export interface CategoryTotal {
 }
 
 export function expensesByCategory(data: AppData, p: Period): CategoryTotal[] {
-  const map = new Map<string, number>()
+  const map = new Map<string, Projection>()
+  const ctx = reportingContext(data)
   // Apenas despesas de natureza "despesa": compras de estoque (cogs), ativos e amortização de principal não entram aqui.
   for (const e of data.entries.filter((x) => x.type === 'out' && x.category !== CAT_SALES && (natureOfCategory(x.category) ?? 'expense') === 'expense' && inPeriod(x.date, p))) {
-    map.set(e.category, (map.get(e.category) ?? 0) + e.amount)
+    const p = map.get(e.category) ?? projection(ctx.target)
+    include(p,ctx.convert(e.id,e.date,ctx.entrySource(e),e.amount))
+    map.set(e.category,p)
   }
-  return [...map.entries()].map(([category, total]) => ({ category, total: sumAmounts([total], data.settings.currency) })).sort((a, b) => b.total - a.total)
+  return [...map.entries()].map(([category, total]) => ({ category, total: displayProjection(total) })).sort((a, b) => b.total - a.total)
 }

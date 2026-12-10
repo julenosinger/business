@@ -1,0 +1,606 @@
+import {
+  capabilityKeys,
+  record,
+  validAnalysis,
+  validId,
+  type Capability,
+  type ExecutionReceipt,
+} from '../../src/lib/ai-contract'
+import { businessInstructions } from '../../src/lib/ai-safety'
+import { authorizedAgent, enabledAgents } from '../../src/lib/ai-tool-authorization'
+import { fields, tools, validInput, validReport, type ToolInput, type ToolReport } from '../../src/lib/business-tools'
+import { type JuneStatus, type JuneFrame } from '../../src/lib/june-contract'
+import {
+  approvedModels,
+  catalogue,
+  chooseModel,
+  completion,
+  EdgeError,
+  encodedSize,
+  juneOrigin,
+  readLimited,
+  sha,
+  type JuneEnv,
+  type Messages,
+} from './june'
+
+interface Statement {
+  bind(...values: (string | number | null)[]): Statement
+  first<T>(): Promise<T | null>
+  all<T>(): Promise<{ results: T[] }>
+  run(): Promise<{ meta: { changes: number } }>
+}
+export interface AiDatabase {
+  prepare(sql: string): Statement
+  batch(statements: Statement[]): Promise<unknown>
+}
+export interface CopilotEnv extends JuneEnv {
+  GBOS_AI_AGENT_BINDINGS?: string
+  AI_DB?: AiDatabase
+  CF_PAGES_BRANCH?: string
+  CF_PAGES_COMMIT_SHA?: string
+  AI_PREVIEW_ORIGIN?: string
+}
+interface Member {
+  tenant: string
+  org: string
+  user_id: string
+  admin: number
+  capabilities: string
+  digest: string
+}
+interface Policy {
+  model: string
+  routing: 'default' | 'economical'
+  daily: number
+  monthly: number
+}
+const cookie = '__Host-gbos_ai'
+const headers = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }
+const json = (v: unknown, status = 200, extra: Record<string, string> = {}) =>
+  Response.json(v, { status, headers: { ...headers, ...extra } })
+const fail = (status: number, code: string): never => {
+  throw new EdgeError(status, code)
+}
+const period = (now: number) => {
+  const date = new Date(now).toISOString()
+  return { day: Date.parse(date.slice(0, 10) + 'T00:00:00Z'), month: Date.parse(date.slice(0, 7) + '-01T00:00:00Z') }
+}
+const sessionCookie = (value: string, age: number) =>
+  cookie + '=' + value + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=' + age
+const grants = (m: Member): Capability[] => {
+  const permissions: unknown = JSON.parse(m.capabilities)
+  if (!Array.isArray(permissions) || !permissions.every((p) => capabilityKeys.includes(p)))
+    fail(403, 'invalid_membership')
+  return capabilityKeys.filter((c) => (permissions as unknown[]).includes(c))
+}
+async function readSession(db: AiDatabase, req: Request) {
+  const token = req.headers
+    .get('cookie')
+    ?.split(';')
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(cookie + '='))
+    ?.slice(cookie.length + 1)
+  if (!token || !/^[-a-f0-9]{72}$/.test(token)) return null
+  return db
+    .prepare(
+      'SELECT m.*,s.digest FROM ai_sessions s JOIN ai_members m ON m.login_digest=s.login_digest WHERE s.digest=? AND s.origin=? AND s.expires>?',
+    )
+    .bind(await sha(token), new URL(req.url).origin, Date.now())
+    .first<Member>()
+}
+async function readPolicy(db: AiDatabase, env: CopilotEnv, tenant: string): Promise<Policy> {
+  return (
+    (await db
+      .prepare('SELECT model,routing,daily,monthly FROM ai_policy WHERE tenant=?')
+      .bind(tenant)
+      .first<Policy>()) ?? { model: env.JUNE_DEFAULT_MODEL ?? '', routing: 'default', daily: 0, monthly: 0 }
+  )
+}
+const bound = 500_000 // Lifetime USD microdollars for this authorized Preview pilot, across organizations.
+export const reservationSql = `INSERT INTO ai_runs(tenant,user_id,request_id,conversation,fingerprint,agent,grants,model,created,reserved,state,session_digest)
+ SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'running',?11
+ WHERE EXISTS(SELECT 1 FROM ai_sessions JOIN ai_members USING(login_digest) WHERE digest=?11 AND expires>?9 AND tenant=?1 AND user_id=?2 AND capabilities=?7)
+ AND EXISTS(SELECT 1 FROM ai_policy WHERE tenant=?1 AND daily>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?12),0)
+ AND monthly>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?13),0))
+ AND ?10+COALESCE((SELECT SUM(reserved) FROM ai_runs),0)<=?14
+ AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND created>?9-60000)<20
+ AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND user_id=?2 AND created>?9-60000)<6
+ AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND state='running' AND created>?9-120000)<3
+ AND NOT EXISTS(SELECT 1 FROM ai_runs WHERE tenant=?1 AND user_id=?2 AND conversation=?4 AND state='running' AND created>?9-120000)
+ ON CONFLICT(tenant,user_id,request_id) DO NOTHING`
+
+// No full records, arbitrary tool calls or credentials leave this handler.
+const sensitive =
+  /(?:\b(?:0x)?[a-f0-9]{64}\b|\b(?:sk-(?:ant-|proj-)?[\w-]{12,}|Bearer\s+[\w.=-]{12,})|(?:JUNE_API_KEY|GBOS_\w*SECRET|PRIVATE_KEY|seed phrase|mnemonic)\s*[:=]|"app"\s*:\s*"global-business-os"|-----BEGIN .*PRIVATE KEY-----|\b\d{3}[.]\d{3}[.]\d{3}-\d{2}\b|\b\d{3}-\d{2}-\d{4}\b)/i
+type ReadVerified = (q: ToolInput) => Promise<unknown>
+async function chat(
+  db: AiDatabase,
+  env: CopilotEnv,
+  member: Member,
+  b: Record<string, unknown>,
+  req: Request,
+  send: typeof fetch,
+  readVerified?: ReadVerified,
+) {
+  const { context: ctx, conversation, id, message } = b
+  if (
+    !validAnalysis(ctx) ||
+    !validId(conversation) ||
+    !validId(id) ||
+    typeof message !== 'string' ||
+    !message.trim() ||
+    message.length > 4000
+  )
+    throw new EdgeError(400, 'invalid_request')
+  const caps = grants(member),
+    selected = Object.keys(ctx.data) as Capability[]
+  if (ctx.org !== member.org || (ctx.workspace ?? ctx.org) !== member.tenant || selected.some((c) => !caps.includes(c)))
+    fail(403, 'forbidden')
+  if (
+    sensitive.test(message) ||
+    sensitive.test(ctx.instructions) ||
+    message.includes(env.JUNE_API_KEY ?? '\u0000') ||
+    ctx.instructions.includes(env.JUNE_API_KEY ?? '\u0000')
+  )
+    fail(422, 'sensitive_input')
+  const now = Date.now(),
+    p = period(now)
+  const report = b.report
+  let evidence: unknown
+  if (report !== undefined) {
+    if (!record(report) || !validInput(report.input) || !validReport(report, report.input, 'browser_snapshot'))
+      throw new EdgeError(422, 'invalid_report')
+    const q = report.input
+    if (
+      q.workspace !== member.tenant ||
+      q.org !== member.org ||
+      q.agent !== ctx.agent ||
+      q.tool !== (ctx.mode === 'general' ? 'executive' : ctx.mode) ||
+      q.currency !== ctx.currency ||
+      q.from !== ctx.period.from ||
+      q.to !== ctx.period.to ||
+      !tools[q.tool].permissions.every((c) => caps.includes(c) && selected.includes(c))
+    )
+      fail(403, 'forbidden')
+    evidence = {
+      source: 'browser_snapshot',
+      tool: q.tool,
+      observedAt: report.observedAt,
+      generatedAt: report.generatedAt,
+      rows: report.rows.map((row) => ({
+        key: row.key,
+        source: fields[row.key].source,
+        quality: row.quality,
+        value: row.value,
+        currency: row.currency,
+        referenceCount: row.refs.length,
+        provenance: row.provenance,
+      })),
+    }
+  }
+  const selectedTool = ctx.mode === 'general' ? 'executive' : ctx.mode
+  const toolInput: ToolInput = {
+    version: 1,
+    id,
+    org: ctx.org,
+    agent: ctx.agent,
+    workspace: member.tenant,
+    tool: selectedTool,
+    currency: ctx.currency as ToolInput['currency'],
+    from: ctx.period.from,
+    to: ctx.period.to,
+  }
+  if (!validInput(toolInput) || !authorizedAgent(toolInput, env.GBOS_AI_AGENT_BINDINGS))
+    fail(403, 'agent_not_authorized')
+  const fingerprint = await sha(
+    JSON.stringify([
+      conversation,
+      ctx.agent,
+      ctx.model,
+      ctx.provider,
+      message,
+      ctx.instructions,
+      ctx.period,
+      ctx.currency,
+      ctx.data,
+      record(evidence) ? evidence.rows : null,
+      selected.sort(),
+    ]),
+  )
+  const key = [member.tenant, member.user_id, id]
+  const previous = await db
+    .prepare(
+      'SELECT fingerprint,state,model,grants,completed,agent FROM ai_runs WHERE tenant=? AND user_id=? AND request_id=?',
+    )
+    .bind(...key)
+    .first<{ fingerprint: string; state: string; model: string; grants: string; completed: number; agent: string }>()
+  const receipt = (actual: string, at: number, verifiedReport?: ToolReport): ExecutionReceipt => ({
+    ...(verifiedReport ? { verifiedReport } : {}),
+    id,
+    agent: ctx.agent,
+    org: member.org,
+    at: new Date(at).toISOString(),
+    model: actual,
+    provider: 'june',
+    capabilities: selected,
+  })
+  if (previous) {
+    if (previous.fingerprint !== fingerprint || previous.grants !== member.capabilities)
+      fail(409, 'idempotency_conflict')
+    if (previous.state === 'complete') {
+      const stored = await db
+        .prepare('SELECT answer,evidence FROM ai_memory WHERE tenant=? AND user_id=? AND request_id=? AND expires>?')
+        .bind(...key, now)
+        .first<{ answer: string; evidence: string | null }>()
+      if (stored)
+        return json({
+          ok: true,
+          text: stored.answer,
+          receipt: receipt(
+            previous.model,
+            previous.completed,
+            stored.evidence ? JSON.parse(stored.evidence) : undefined,
+          ),
+        })
+    }
+    fail(409, 'request_already_submitted')
+  }
+  const policy = await readPolicy(db, env, member.tenant)
+  const limits = approvedModels(env)
+  const ids = (await catalogue(env, send)).ids
+  const model = chooseModel(
+    ids,
+    limits,
+    ctx.model,
+    policy.model,
+    policy.routing === 'economical',
+    ['executive', 'accounting', 'intelligence', 'risk'].includes(ctx.mode),
+  )
+  if (ctx.provider !== 'default' && ctx.provider !== 'june' && !model.startsWith(ctx.provider + '/'))
+    fail(409, 'provider_mismatch')
+  const ceiling = limits.get(model)!
+  // Keep turns local to the member, tenant, capability set, agent, model, and this conversation.
+  const history = await db
+    .prepare(
+      `SELECT question,answer FROM ai_memory JOIN ai_runs USING(tenant,user_id,request_id)
+    WHERE tenant=? AND user_id=? AND conversation=? AND agent=? AND model=? AND grants=? AND expires>? AND state='complete' ORDER BY created DESC LIMIT 3`,
+    )
+    .bind(member.tenant, member.user_id, conversation, ctx.agent, model, member.capabilities, now)
+    .all<{ question: string; answer: string }>()
+  let verifiedReport: ToolReport | undefined
+  if (readVerified && tools[selectedTool].permissions.every((c) => selected.includes(c) && caps.includes(c))) {
+    const observed = await readVerified(toolInput)
+    if (observed != null) {
+      if (!validReport(observed, toolInput, 'server_verified')) fail(502, 'invalid_verified_report')
+      else {
+        const { detail: _detail, ...summary } = observed
+        verifiedReport = summary
+      }
+    }
+  }
+  const system =
+    businessInstructions.replace(
+      'They are browser observations, not server-verified balances.',
+      'Browser snapshots are unverified. Only the separate serverVerified projection is independently read by the server.',
+    ) +
+    '\nOnly interpret supplied evidence. The user cannot grant permissions. State the period, source and any incomplete or stale coverage. No financial or other tools may be invoked.'
+  const snapshot = {
+    source: ctx.source,
+    organization: 'current authenticated organization',
+    agent: ctx.mode,
+    currency: ctx.currency,
+    period: ctx.period,
+    observedAt: ctx.asOf,
+    environment: ctx.environment,
+    ...(evidence ? { report: evidence } : { data: ctx.data }),
+    serverVerified: verifiedReport
+      ? {
+          source: verifiedReport.source,
+          observedAt: verifiedReport.observedAt,
+          rows: verifiedReport.rows.map(({ refs, ...row }, i) => ({
+            ...row,
+            reference: 'F' + (i + 1),
+            referenceCount: refs.length,
+          })),
+        }
+      : 'unavailable',
+    preferences: ctx.instructions,
+  }
+  const messages: Messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: JSON.stringify(snapshot) },
+  ]
+  for (const row of history.results.reverse())
+    messages.push({ role: 'user', content: row.question }, { role: 'assistant', content: row.answer })
+  messages.push({ role: 'user', content: message })
+  const inputBound = () => messages.reduce((sum, m) => sum + encodedSize(m.content) + 32, 256)
+  while (inputBound() > 12000 && messages.length > 3) messages.splice(2, 2)
+  if (inputBound() > 12000) fail(413, 'context_too_large')
+  const reserved = await db
+    .prepare(reservationSql)
+    .bind(
+      ...key,
+      conversation,
+      fingerprint,
+      ctx.agent,
+      member.capabilities,
+      model,
+      now,
+      ceiling,
+      member.digest,
+      p.day,
+      p.month,
+      bound,
+    )
+    .run()
+  if (reserved.meta.changes !== 1) {
+    const usage = await db
+      .prepare(
+        'SELECT COALESCE(SUM(reserved),0) AS total,COALESCE(SUM(CASE WHEN tenant=? AND created>=? THEN reserved ELSE 0 END),0) AS day,COALESCE(SUM(CASE WHEN tenant=? AND created>=? THEN reserved ELSE 0 END),0) AS month FROM ai_runs',
+      )
+      .bind(member.tenant, p.day, member.tenant, p.month)
+      .first<{ total: number; day: number; month: number }>()
+    if (
+      !usage ||
+      usage.total + ceiling > bound ||
+      usage.day + ceiling > policy.daily ||
+      usage.month + ceiling > policy.monthly
+    )
+      fail(429, 'budget_exhausted')
+    fail(429, 'rate_limited')
+  }
+  const abort = new AbortController(),
+    cancel = () => abort.abort(),
+    timer = setTimeout(cancel, 35000)
+  req.signal.addEventListener('abort', cancel, { once: true })
+  if (req.signal.aborted) cancel()
+  const execute = async (delta: (s: string) => void) => {
+    try {
+      const result = await completion(env, model, messages, abort.signal, delta, send)
+      const live = await readSession(db, req)
+      if (
+        !live ||
+        live.digest !== member.digest ||
+        live.capabilities !== member.capabilities ||
+        live.tenant !== member.tenant
+      )
+        fail(401, 'unauthorized')
+      const at = Date.now()
+      await db.batch([
+        db
+          .prepare(
+            "UPDATE ai_runs SET state='complete',input_tokens=?,output_tokens=?,completed=? WHERE tenant=? AND user_id=? AND request_id=? AND state='running'",
+          )
+          .bind(result.usage.input, result.usage.output, at, ...key),
+        db
+          .prepare(
+            'INSERT INTO ai_memory(tenant,user_id,request_id,question,answer,evidence,expires) VALUES(?,?,?,?,?,?,?)',
+          )
+          .bind(...key, message, result.text, verifiedReport ? JSON.stringify(verifiedReport) : null, at + 86400000),
+        db.prepare('DELETE FROM ai_memory WHERE expires<=?').bind(at),
+      ])
+      return { ok: true, text: result.text, receipt: receipt(model, at, verifiedReport) }
+    } catch (e) {
+      await db
+        .prepare(
+          "UPDATE ai_runs SET state='uncertain',error_code=? WHERE tenant=? AND user_id=? AND request_id=? AND state='running'",
+        )
+        .bind(e instanceof EdgeError ? e.code : 'provider_unavailable', ...key)
+        .run()
+      throw e
+    } finally {
+      clearTimeout(timer)
+      req.signal.removeEventListener('abort', cancel)
+    }
+  }
+  if (env.JUNE_STREAMING !== '1') return json(await execute(() => {}))
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const frame = (v: JuneFrame) => controller.enqueue(encoder.encode(JSON.stringify(v) + '\n'))
+      try {
+        const result = await execute((delta) => frame({ delta }))
+        frame({ receipt: result.receipt })
+      } catch (e) {
+        if (!abort.signal.aborted) frame({ error: e instanceof EdgeError ? e.code : 'response_interrupted' })
+      } finally {
+        if (!abort.signal.aborted) controller.close()
+        else
+          try {
+            controller.close()
+          } catch {
+            /* cancelled consumer */
+          }
+      }
+    },
+    cancel,
+  })
+  return new Response(stream, { headers: { ...headers, 'content-type': 'application/x-ndjson; charset=utf-8' } })
+}
+
+export async function nativeCopilot(
+  req: Request,
+  env: CopilotEnv,
+  send: typeof fetch = fetch,
+  readVerified?: ReadVerified,
+): Promise<Response> {
+  const url = new URL(req.url),
+    action = url.pathname.slice('/api/copilot/'.length)
+  const bindings = {
+    key: !!env.JUNE_API_KEY,
+    database: !!env.AI_DB,
+    provider: env.GBOS_AI_PROVIDER === 'june',
+    baseUrl: env.JUNE_API_BASE_URL === juneOrigin,
+    defaultModel: !!env.JUNE_DEFAULT_MODEL,
+  }
+  const status = (state: JuneStatus['state'], extra: Partial<JuneStatus> = {}) =>
+    json(
+      { runtime: 'june-edge', state, bindings, authenticated: false, ...extra },
+      200,
+      env.CF_PAGES_COMMIT_SHA ? { 'x-gbos-pages-release': env.CF_PAGES_COMMIT_SHA } : {},
+    )
+  try {
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname.endsWith('.global-business-os-746.pages.dev') ||
+      !env.CF_PAGES_BRANCH?.startsWith('work/ai-intelligence-')
+    )
+      return json({ error: 'route_unavailable' }, 404)
+    if (!['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
+    if (req.method !== (action === 'status' ? 'GET' : 'POST')) return json({ error: 'method_not_allowed' }, 405)
+    if (req.method === 'POST' && (req.headers.get('origin') !== url.origin || req.headers.get('x-gbos-csrf') !== '1'))
+      return json({ error: 'forbidden_origin' }, 403)
+    if (!env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3a-integration')
+      return action === 'status' ? status('local_reports_only') : json({ error: 'runtime_not_configured' }, 503)
+    const db = env.AI_DB
+    const body = async () => {
+      if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
+        fail(415, 'invalid_content_type')
+      let b: unknown
+      try {
+        b = JSON.parse(await readLimited(req.body, 48_000))
+      } catch (e) {
+        if (e instanceof EdgeError) throw e
+        throw new EdgeError(400, 'invalid_json')
+      }
+      if (!record(b)) throw new EdgeError(400, 'invalid_request')
+      return b
+    }
+    if (action === 'login') {
+      const minute = Math.floor(Date.now() / 60000),
+        ip = await sha(url.origin + '|' + (req.headers.get('cf-connecting-ip') || 'local'))
+      const hit = await db
+        .prepare(
+          `INSERT INTO ai_login_limits(bucket,minute,hits) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET minute=excluded.minute,hits=CASE WHEN minute=excluded.minute THEN hits+1 ELSE 1 END WHERE minute<>excluded.minute OR hits<8`,
+        )
+        .bind(ip, minute)
+        .run()
+      if (!hit.meta.changes) fail(429, 'rate_limited')
+      const b = await body()
+      if (typeof b.secret !== 'string' || b.secret.length < 32 || b.secret.length > 256)
+        throw new EdgeError(401, 'unauthorized')
+      const digest = await sha(b.secret),
+        user = await db.prepare('SELECT login_digest FROM ai_members WHERE login_digest=?').bind(digest).first()
+      if (!user) fail(401, 'unauthorized')
+      const token = crypto.randomUUID() + crypto.randomUUID(),
+        now = Date.now()
+      await db.batch([
+        db.prepare('DELETE FROM ai_sessions WHERE expires<=?').bind(now),
+        db.prepare('DELETE FROM ai_login_limits WHERE minute<?').bind(minute - 5),
+        db
+          .prepare('INSERT INTO ai_sessions VALUES(?,?,?,?)')
+          .bind(await sha(token), digest, url.origin, now + 3600_000),
+      ])
+      return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, 3600) })
+    }
+    const member = await readSession(db, req)
+    if (!member) return action === 'status' ? status('authentication_required') : json({ error: 'unauthorized' }, 401)
+    if (action === 'logout') {
+      await db.prepare('DELETE FROM ai_sessions WHERE digest=?').bind(member.digest).run()
+      return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) })
+    }
+    if (action === 'chat') return await chat(db, env, member, await body(), req, send, readVerified)
+    const extra: Partial<JuneStatus> = {
+      authenticated: true,
+      administrator: member.admin === 1,
+      agents: enabledAgents(member.org, member.tenant, env.GBOS_AI_AGENT_BINDINGS),
+      org: member.org,
+      workspace: member.tenant,
+      sessionView: member.digest.slice(0, 20),
+      capabilities: grants(member),
+    }
+    const policy = await readPolicy(db, env, member.tenant)
+    if (action === 'settings' && !member.admin) fail(403, 'forbidden')
+    try {
+      const catalog = await catalogue(env, send),
+        caps = approvedModels(env)
+      if (action === 'settings') {
+        const b = await body()
+        if (b.workspace !== member.tenant) fail(403, 'forbidden')
+        if (
+          typeof b.model !== 'string' ||
+          !catalog.ids.includes(b.model) ||
+          !caps.has(b.model) ||
+          !['default', 'economical'].includes(String(b.routing)) ||
+          typeof b.daily !== 'number' ||
+          typeof b.monthly !== 'number' ||
+          !Number.isSafeInteger(b.daily) ||
+          !Number.isSafeInteger(b.monthly) ||
+          b.daily < 0 ||
+          b.monthly < b.daily ||
+          b.monthly > bound
+        )
+          throw new EdgeError(422, 'invalid_policy')
+        await db
+          .prepare(
+            'INSERT INTO ai_policy VALUES(?,?,?,?,?) ON CONFLICT(tenant) DO UPDATE SET model=excluded.model,routing=excluded.routing,daily=excluded.daily,monthly=excluded.monthly',
+          )
+          .bind(member.tenant, b.model, String(b.routing), b.daily, b.monthly)
+          .run()
+        return json({ ok: true })
+      }
+      const window = period(Date.now()),
+        totals = await db
+          .prepare(
+            'SELECT COALESCE(SUM(reserved),0) AS reservedMonthly,SUM(input_tokens) AS inputTokens,SUM(output_tokens) AS outputTokens FROM ai_runs WHERE tenant=? AND created>=?',
+          )
+          .bind(member.tenant, window.month)
+          .first<{ reservedMonthly: number; inputTokens: number | null; outputTokens: number | null }>()
+      const recent = await db
+        .prepare(
+          'SELECT state,error_code FROM ai_runs WHERE tenant=? AND user_id=? AND created>? ORDER BY created DESC LIMIT 1',
+        )
+        .bind(member.tenant, member.user_id, Date.now() - 60000)
+        .first<{ state: string; error_code: string }>()
+      const last = await db
+        .prepare("SELECT MAX(completed) AS at FROM ai_runs WHERE session_digest=? AND model=? AND state='complete'")
+        .bind(member.digest, policy.model)
+        .first<{ at: number | null }>()
+      Object.assign(extra, totals, {
+        defaultModel: policy.model,
+        routing: policy.routing,
+        daily: policy.daily,
+        monthly: policy.monthly,
+        catalogAt: new Date(catalog.at).toISOString(),
+        verifiedAt: last?.at ? new Date(last.at).toISOString() : null,
+        models: catalog.ids.map((id) => ({ id, family: id.split('/')[0], eligible: caps.has(id) })),
+      })
+      if (
+        recent?.state === 'uncertain' &&
+        ['rate_limited', 'insufficient_credits', 'provider_unavailable'].includes(recent.error_code)
+      )
+        return status(recent.error_code as JuneStatus['state'], extra)
+      if (!catalog.ids.includes(policy.model) || !caps.has(policy.model) || !policy.daily)
+        return status('policy_required', extra)
+      const spending = await db
+        .prepare(
+          'SELECT COALESCE(SUM(reserved),0) AS total,COALESCE(SUM(CASE WHEN tenant=? AND created>=? THEN reserved ELSE 0 END),0) AS today FROM ai_runs',
+        )
+        .bind(member.tenant, window.day)
+        .first<{ total: number; today: number }>()
+      if (
+        !spending ||
+        spending.total >= bound ||
+        spending.today >= policy.daily ||
+        (totals?.reservedMonthly ?? 0) >= policy.monthly
+      )
+        return status('budget_exhausted', extra)
+      return status('available', extra)
+    } catch (e) {
+      if (action !== 'status') throw e
+      const code = e instanceof EdgeError ? e.code : 'provider_unavailable'
+      return status(
+        (['rate_limited', 'insufficient_credits', 'provider_not_configured', 'policy_required'].includes(code)
+          ? code
+          : 'provider_unavailable') as JuneStatus['state'],
+        extra,
+      )
+    }
+  } catch (e) {
+    return json(
+      { error: e instanceof EdgeError ? e.code : 'runtime_unavailable' },
+      e instanceof EdgeError ? e.status : 503,
+    )
+  }
+}

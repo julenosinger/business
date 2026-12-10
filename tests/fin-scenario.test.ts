@@ -16,8 +16,8 @@ import { CAT_PURCHASE, CAT_SALES } from '../src/lib/types'
 import type { AppData, Entry, Sale } from '../src/lib/types'
 
 const P = monthPeriod(0)
-const entry = (over: Partial<Entry>): Entry => ({ id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 0, ...over })
-const sale = (over: Partial<Sale>): Sale => ({ id: 's', date: P.from, customerName: 'c', items: [], total: 0, cogs: 0, method: 'pix', ...over })
+const entry = (over: Partial<Entry>): Entry => ({ currency: 'USDC', id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 0, ...over })
+const sale = (over: Partial<Sale>): Sale => ({ currency: 'USDC', id: 's', date: P.from, customerName: 'c', items: [], total: 0, cogs: 0, method: 'pix', ...over })
 
 describe('reprodução integral do cenário real (FIN-02 hotfix)', () => {
   test('fluxo de caixa, CMV e estoque do cenário ETH FOOD/AVAX', () => {

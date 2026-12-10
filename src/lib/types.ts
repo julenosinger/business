@@ -150,6 +150,8 @@ export interface Contact {
 }
 
 export interface Entry {
+  /** Original denomination captured at creation; legacy records may lack it. */
+  currency?: CurrencyCode
   id: string
   date: string
   type: 'in' | 'out'
@@ -294,6 +296,8 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  /** Original denomination captured at creation; legacy records may lack it. */
+  currency?: CurrencyCode
   workOrderId?: string
   appointmentId?: string
   id: string
@@ -546,6 +550,8 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
+  /** Browser AI workspace identity, carried by explicit backup export/restore. */
+  aiWorkspaceId?: string
   businessRegistration?: import('./registration').CompanyIdentity
   accountingTimeZone?: string
   company: string
@@ -734,6 +740,7 @@ export interface PurchaseRefItem {
  * aguarda o recebimento físico. Garante que o estoque seja somado uma única vez, no registro ou no recebimento.
  */
 export interface PurchaseRef {
+  currency?: CurrencyCode
   id: string
   date: string
   supplierId?: string

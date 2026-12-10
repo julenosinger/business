@@ -1,3 +1,6 @@
+import { FxNotice } from '@/components/accounting/FxNotice'
+import { displayProjection, reportingContext, include, projection, outstandingProjection } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from '@/lib/purchase-packaging'
 import { weightQuantityError } from '@/lib/quantity'
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
@@ -219,11 +222,12 @@ export function Purchases() {
     }
   }
 
+  const fx = reportingContext(data)
   const history = [
-    ...entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE).map((e) => ({ id: e.id, date: e.date, desc: e.description, amount: e.amount, paid: true, contactId: undefined as string | undefined })),
+    ...entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE).map((e) => ({ id: e.id, date: e.date, desc: e.description, amount: e.amount, currency: fx.entrySource(e).currency, paid: true, contactId: undefined as string | undefined })),
     ...scopedAccounts
       .filter((a) => a.kind === 'payable' && a.category === CAT_PURCHASE && a.status === 'open')
-      .map((a) => ({ id: a.id, date: a.dueDate, desc: a.description, amount: a.amount, paid: false, contactId: a.contactId })),
+      .map((a) => ({ id: a.id, date: a.dueDate, desc: a.description, amount: a.amount, currency: a.currency, paid: false, contactId: a.contactId })),
   ].sort((a, b) => b.date.localeCompare(a.date))
   const filteredHistory = supplierFilter ? history.filter((h) => h.contactId === supplierFilter.id) : history
   const shown = filteredHistory.slice(0, limit)
@@ -231,9 +235,12 @@ export function Purchases() {
   const month = monthPeriod(0)
   const paidMonth = entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE && e.type === 'out' && inPeriod(e.date, month))
   const openPurchases = scopedAccounts.filter((a) => a.kind === 'payable' && a.category === CAT_PURCHASE && a.status === 'open')
-  const openTotal = openPurchases.reduce((s, a) => s + a.amount, 0)
+  const open = outstandingProjection(data,openPurchases)
+  const openTotal = displayProjection(open)
+  const paid = projection(fx.target)
+  for (const e of paidMonth) include(paid,fx.convert(e.id,e.date,fx.entrySource(e),e.amount))
   const soon = openPurchases.filter((a) => daysUntil(a.dueDate) <= 7)
-  const soonTotal = soon.reduce((s, a) => s + a.amount, 0)
+  const soonTotal = displayProjection(outstandingProjection(data,soon))
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
   const statusBadge = (paid: boolean) => (paid ? <Badge tone="ok">{t('Paga', 'Paid')}</Badge> : <Badge tone="warn">{t('A pagar', 'Payable')}</Badge>)
@@ -287,8 +294,9 @@ export function Purchases() {
         subtitle={t('Registre a entrada de mercadorias. O estoque e o custo são atualizados, e a obrigação vira conta a pagar até ser liquidada na tesouraria.', 'Record incoming goods. Stock and cost are updated, and the obligation becomes a payable until settled in Treasury.')}
       />
 
+      <FxNotice lines={[...paid.lines,...open.lines]} currency={data.settings.currency} />
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-        <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Pago no mês', 'Paid this month')} value={money(paidMonth.reduce((s, e) => s + e.amount, 0))} sub={count(paidMonth.length, t('pagamento', 'payment'), t('pagamentos', 'payments'))} />
+        <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Pago no mês', 'Paid this month')} value={money(displayProjection(paid))} sub={count(paidMonth.length, t('pagamento', 'payment'), t('pagamentos', 'payments'))} />
         <KpiTile tone="warn" icon={<CalendarClock size={20} />} label={t('A pagar a fornecedores', 'Owed to suppliers')} value={money(openTotal)} sub={count(openPurchases.length, t('compra em aberto', 'open purchase'), t('compras em aberto', 'open purchases'))} />
         <KpiTile
           tone="bad"
@@ -469,7 +477,7 @@ export function Purchases() {
                       </p>
                     </div>
                     <div className="shrink-0 space-y-1 text-right">
-                      <div className="num whitespace-nowrap text-sm font-semibold">{money(h.amount)}</div>
+                      <div className="num whitespace-nowrap text-sm font-semibold">{originalMoney(h.amount,h.currency ?? undefined)}</div>
                       <div className="flex items-center justify-end gap-1.5">
                         {statusBadge(h.paid)}
                         <button

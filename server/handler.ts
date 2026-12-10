@@ -4,6 +4,8 @@
  * Contém o roteamento, autenticação (sessão cookie para o chat; Bearer mestre para o ledger),
  * CORS e defesa CSRF. O bootstrap (`index.ts`) apenas configura e liga o `Bun.serve`.
  */
+import { runStoredTool } from './business-tools'
+import { validInput } from '../src/lib/business-tools'
 import { authenticate, loginUsers, type LoginUser } from './login'
 import { ForbiddenError, UnauthorizedError, type LedgerApi } from './api'
 import type { ChatApi, ChatRequest } from './chat'
@@ -40,6 +42,9 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const url = new URL(req.url)
     const method = req.method
 
+    const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
+    const expectedDeployment = req.headers.get('x-gbos-expected-deployment')
+    if (expectedDeployment && expectedDeployment !== deployment) return json({error:'deployment_mismatch'}, 403)
     const origin = req.headers.get('origin')
     if (!['GET', 'HEAD'].includes(method) && origin && origin !== url.origin && origin !== cfg.allowedOrigin)
       return json({ error: 'origin_mismatch' }, 403)
@@ -61,7 +66,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         const release = process.env.GBOS_RELEASE || process.env.RENDER_GIT_COMMIT || null
         try {
           cfg.db.db.query('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()
-          return json({ service: 'gbos-bun', release, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
+          return json({ service: 'gbos-bun', release, deployment, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
         } catch {
           return json({ service: 'gbos-bun', release, error: 'database_unavailable' }, 503)
         }
@@ -81,12 +86,40 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': clearSessionCookieHeader(cfg.cookieSecure) })
       }
 
+      if (url.pathname === '/api/ai/tools/run') {
+        if (method !== 'POST') return json({error:'method_not_allowed'},405,{allow:'POST'})
+        const sid=sessionId(req)
+        if (!cfg.sessions.validate(sid)) throw new UnauthorizedError()
+        if (req.headers.get(CSRF_HEADER)!=='1') return json({error:'csrf'},403,cors())
+        if (req.headers.get('content-type')?.split(';')[0]!=='application/json') return json({error:'json_required'},415,cors())
+        const reader=req.body?.getReader()
+        if(!reader) return json({error:'invalid_input'},400,cors())
+        const decoder=new TextDecoder(), deadline=AbortSignal.timeout(3000)
+        const cancel=()=>{void reader.cancel()}
+        deadline.addEventListener('abort',cancel,{once:true})
+        let size=0, body=''
+        try {
+          for(;;){
+            const part=await reader.read()
+            if(deadline.aborted)return json({error:'read_timeout'},408,cors())
+            if(part.done)break
+            size+=part.value.byteLength
+            if(size>2048){await reader.cancel();return json({error:'input_too_large'},413,cors())}
+            body+=decoder.decode(part.value,{stream:true})
+          }
+        }finally{deadline.removeEventListener('abort',cancel);reader.releaseLock()}
+        const input:unknown=JSON.parse(body+decoder.decode())
+        if(!validInput(input))return json({error:'invalid_input'},400,cors())
+        const session=cfg.sessions.validate(sid)
+        if(!session)throw new UnauthorizedError()
+        return json(runStoredTool(cfg.db,session,input,cfg.api.cfg.orgId,process.env.GBOS_AI_WORKSPACE_ID,process.env.GBOS_AI_TOOL_AGENTS),200,cors())
+      }
       if (method === 'POST' && url.pathname === '/api/chat') {
         if (!req.headers.get(CSRF_HEADER)) return json({ error: 'csrf' }, 403, cors())
         return json(await cfg.chat.chat(sessionId(req), (await req.json()) as ChatRequest), 200, cors())
       }
       if (method === 'GET' && url.pathname === '/api/chat/status') {
-        return json(cfg.chat.status(sessionId(req)), 200, cors())
+        return json(cfg.chat.status(sessionId(req), url.searchParams.get('workspace')==='2'), 200, cors())
       }
 
       const auth = req.headers.get('authorization') ?? undefined
@@ -191,6 +224,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
 
       return json({ error: 'not_found' }, 404)
     } catch (err) {
+      if (err instanceof Error && err.message==='receipt_conflict') return json({error:'receipt_conflict'},409,cors())
+      if (err instanceof Error && err.message==='scope_limit') return json({error:'scope_limit'},422,cors())
       if (err instanceof ForbiddenError) return json({ error: 'forbidden' }, 403, cors())
       if (err instanceof UnauthorizedError) return json({ error: 'unauthorized' }, 401, cors())
       if (err instanceof Error && err.message === 'org_mismatch') return json({ error: 'org_mismatch' }, 403, cors())

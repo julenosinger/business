@@ -1,7 +1,8 @@
+import { nativeCopilot, type CopilotEnv } from '../../server/edge/copilot'
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
   request: Request
-  env: { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; GBOS_A32_PREVIEW_ORIGIN?: string; GBOS_A33_PREVIEW_ORIGIN?: string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
+  env: CopilotEnv & { GBOS_BACKEND_ORIGIN?: string; GBOS_A31_PREVIEW_ORIGIN?: string; GBOS_A32_PREVIEW_ORIGIN?: string; GBOS_A33_PREVIEW_ORIGIN?: string; GBOS_A51_PREVIEW_ORIGIN?: string; GBOS_AI2_PREVIEW_ORIGIN?: string; GBOS_AI21_PREVIEW_ORIGIN?: string; GBOS_AI22_PREVIEW_ORIGIN?:string; CF_PAGES_BRANCH?: string; CF_PAGES_COMMIT_SHA?: string }
 }
 
 export async function forwardApi({ request, env }: ApiContext, send: typeof fetch = fetch): Promise<Response> {
@@ -9,15 +10,35 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     status, headers: { 'cache-control': 'no-store' },
   })
   const incoming = new URL(request.url)
+  if (incoming.pathname.startsWith('/api/copilot/')) return nativeCopilot(request,env,send, async q=>{
+    if(!env.GBOS_AI22_PREVIEW_ORIGIN||!request.headers.get('cookie')?.split(';').some(c=>c.trim().startsWith('gbos_session=')))return null
+    const headers=new Headers({'content-type':'application/json','origin':incoming.origin,'x-gbos-csrf':'1','cookie':request.headers.get('cookie')??''})
+    const upstream=await forwardApi({env,request:new Request(new URL('/api/ai/tools/run',incoming),{method:'POST',headers,body:JSON.stringify(q)})},send)
+    return upstream.ok ? await upstream.json() : null
+  })
   const origin = request.headers.get('origin')
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && origin && origin !== incoming.origin) return fail(403, 'origin_mismatch')
+  const activationBranch = 'work/erp-2.0.1a.5.1-backend-activation'
+  const activationPreview = env.CF_PAGES_BRANCH === activationBranch || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.0' || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.1-verified-business-tools' || env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.2-june-cloudflare'
   let upstream: URL
   try {
-    const isolated = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.1-persistent-backend'
-    const payrollPreview = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.2-payroll-treasury-integrity'
-    const grantPreview = env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.3-grant-readiness' ||
-      env.CF_PAGES_BRANCH === 'work/erp-2.0.1a.3.3-public-demo'
-    upstream = new URL((grantPreview ? env.GBOS_A33_PREVIEW_ORIGIN : payrollPreview ? env.GBOS_A32_PREVIEW_ORIGIN : isolated ? env.GBOS_A31_PREVIEW_ORIGIN : env.GBOS_BACKEND_ORIGIN) ?? '')
+    const previewBindings: Record<string, string | undefined> = {
+      'work/erp-2.0.1a.3.1-persistent-backend': env.GBOS_A31_PREVIEW_ORIGIN,
+      'work/erp-2.0.1a.3.2-payroll-treasury-integrity': env.GBOS_A32_PREVIEW_ORIGIN,
+      'work/erp-2.0.1a.3.3-grant-readiness': env.GBOS_A33_PREVIEW_ORIGIN,
+      'work/erp-2.0.1a.3.3-public-demo': env.GBOS_A33_PREVIEW_ORIGIN,
+      'work/ai-intelligence-2.0': env.GBOS_AI2_PREVIEW_ORIGIN,
+      'work/ai-intelligence-2.1-verified-business-tools': env.GBOS_AI21_PREVIEW_ORIGIN,
+      'work/ai-intelligence-2.2-june-cloudflare': env.GBOS_AI22_PREVIEW_ORIGIN,
+      [activationBranch]: env.GBOS_A51_PREVIEW_ORIGIN,
+    }
+    const branch = env.CF_PAGES_BRANCH ?? ''
+    const previewHost = incoming.hostname.endsWith('.global-business-os-746.pages.dev')
+    if (previewHost && branch !== 'main' && !Object.hasOwn(previewBindings, branch)) return fail(503, 'backend_not_configured')
+    const configured = Object.hasOwn(previewBindings, branch) ? previewBindings[branch] : env.GBOS_BACKEND_ORIGIN
+    upstream = new URL(configured ?? '')
+    if (activationPreview && env.GBOS_BACKEND_ORIGIN &&
+        upstream.origin === new URL(env.GBOS_BACKEND_ORIGIN).origin) return fail(503, 'backend_not_configured')
     if (upstream.protocol !== 'https:' || upstream.origin === incoming.origin || upstream.username || upstream.password ||
         upstream.search || upstream.hash || upstream.pathname !== '/') return fail(503, 'backend_not_configured')
   } catch { return fail(503, 'backend_not_configured') }
@@ -31,7 +52,18 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
   const session = request.headers.get('cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith('gbos_session='))
   if (session) headers.set('cookie', session)
   try {
-    const res = await send(upstream, { method: request.method, headers, body: request.body, redirect: 'manual', signal: AbortSignal.timeout(25000) })
+    const signal = AbortSignal.timeout(25000)
+    if (activationPreview) {
+      // Verify the realm without cookies, bearer credentials, query parameters or request body.
+      const probe = await send(new URL('/api/health', upstream), {redirect:'manual', cache:'no-store', signal})
+      if (!probe.ok || !probe.headers.get('content-type')?.includes('application/json'))
+        return fail(503, 'preview_backend_unverified')
+      const health = await probe.json() as { service?: string; deployment?: string; database?: string }
+      if (health.service !== 'gbos-bun' || health.deployment !== 'preview' || health.database !== 'file')
+        return fail(503, 'preview_backend_unverified')
+      headers.set('x-gbos-expected-deployment', 'preview')
+    }
+    const res = await send(upstream, { method: request.method, headers, body: request.body, redirect: 'manual', signal })
     if (res.status >= 300 && res.status < 400) return fail(502, "unexpected_backend_redirect")
     const empty = request.method === 'HEAD' || res.status === 204
     if (!empty && !res.headers.get('content-type')?.toLowerCase().includes('application/json')) return fail(502, 'invalid_backend_response')

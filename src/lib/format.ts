@@ -45,12 +45,17 @@ export function formatMinorCurrency(minor: bigint, code: CurrencyCode): string {
     .map(part => part.type === 'fraction' ? fraction : part.value).join('')
 }
 
+export function originalMoney(value: number, code?: CurrencyCode): string {
+  return code && Number.isFinite(value) ? formatCurrency(value,code) : String(value) + ' · ?'
+}
+
 export function money(value: number): string {
-  return formatCurrency(value, currency)
+  return Number.isFinite(value) ? formatCurrency(value, currency) : '—'
 }
 
 export function moneyCompact(value: number): string {
-  const v = Number.isFinite(value) ? value : 0
+  if (!Number.isFinite(value)) return '—'
+  const v = value
   if (currency === 'USDC') return `${new Intl.NumberFormat(locale(), { notation: 'compact', maximumFractionDigits: 1 }).format(v)} USDC`
   return new Intl.NumberFormat(locale(), { style: 'currency', currency, notation: 'compact', maximumFractionDigits: 1 }).format(v)
 }
@@ -81,6 +86,7 @@ export function num(value: number, maximumFractionDigits = 2): string {
 }
 
 export function marginPercent(value: number): string {
+  if (!Number.isFinite(value)) return "—"
   return new Intl.NumberFormat(locale(), {style:'percent', maximumFractionDigits:4}).format(value / 100)
 }
 

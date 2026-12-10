@@ -1,3 +1,4 @@
+import { displayProjection, outstandingProjection } from '@/lib/reporting-fx'
 import { payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { Briefcase, CalendarCheck, ClipboardList, Coins, Copy, Eye, Pencil, Plus, Receipt, Trash2, UserRound, Users, Wallet } from 'lucide-react'
@@ -189,7 +190,7 @@ export function Employees() {
   const payroll = active.reduce((s, e) => s + e.salary, 0)
   const payrollAccounts = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.description.endsWith(month))
   const openPayroll = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.status === 'open')
-  const openTotal = openPayroll.reduce((s, a) => s + a.amount, 0)
+  const openTotal = displayProjection(outstandingProjection(data,openPayroll))
   const paidThisMonth = payrollAccounts.filter((a) => a.status === 'paid' && !payrollNeedsProof(data,a)).length
   const complete = active.length > 0 && payrollAccounts.length >= active.length
 

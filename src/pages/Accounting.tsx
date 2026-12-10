@@ -1,5 +1,7 @@
+import { FxNotice } from '@/components/accounting/FxNotice'
 import { serviceRevenueMinor } from '@/lib/sale-pricing'
-import { toDisplayNumber } from '@/lib/accounting/money'
+import { displayProjection, saleProjection, reportingContext } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis,treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
@@ -146,10 +148,10 @@ export function Accounting() {
   const k = treasuryReportKpis(data, network, period)
   const cats = treasuryReportExpenses(data, network, period).filter((c) => c.category !== CAT_PURCHASE && c.category !== CAT_SALES)
   const periodSales = salesForEnvironment(data, network).filter(sale => !sale.canceledAt && inPeriod(sale.date, period))
-  const salesRev = periodSales.reduce((sum, sale) => sum + sale.total, 0)
-  const currency = data.settings.currency
-  const servicesRev = toDisplayNumber(periodSales.reduce((sum, sale) =>
-    sum + (serviceRevenueMinor(sale.items, sale.total, currency) ?? 0n), 0n), currency)
+  const fx = reportingContext(data)
+  const salesRev = displayProjection(saleProjection(data,periodSales))
+  const servicesRev = displayProjection(saleProjection(data,periodSales.filter(s => s.items.some(i=>i.serviceId)),
+    (sale,currency)=>serviceRevenueMinor(sale.items,sale.total,currency)))
   const entries = entriesForEnvironment(data, network).filter((e) => inPeriod(e.date, period) && (filter === 'all' || e.type === filter))
   const shown = entries.slice(0, limit)
   const margin = k.revenue > 0 ? (k.profit / k.revenue) * 100 : null
@@ -196,6 +198,7 @@ export function Accounting() {
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      <FxNotice lines={k.pending} currency={data.settings.currency} />
       <PageTop
         title={t('Contabilidade', 'Accounting')}
         subtitle={t('Livro-caixa com entradas e saídas, e o resultado do período (DRE simplificada).', 'Cash book with inflows and outflows, plus the period result (simplified income statement).')}
@@ -244,7 +247,7 @@ export function Accounting() {
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold">{e.description}</div>
                     <div className="text-[11px] text-subtle">
-                      {fmtDate(e.date)} · {cat(e.category)} · {e.type === 'in' ? '+' : '-'} {money(e.amount)} · {origin}
+                      {fmtDate(e.date)} · {cat(e.category)} · {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)} · {origin}
                     </div>
                   </div>
                   <div className="flex shrink-0 gap-1">
@@ -406,7 +409,7 @@ export function Accounting() {
                         </td>
                         <td className={`${td} max-w-[280px] truncate`}>{e.description}</td>
                         <td className={`${td} num text-right font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>
-                          {e.type === 'in' ? '+' : '-'} {money(e.amount)}
+                          {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)}
                         </td>
                         <td className={`${td} text-right`}>{rowActions(e)}</td>
                       </tr>
@@ -427,7 +430,7 @@ export function Accounting() {
                     </div>
                     <div className="shrink-0 text-right">
                       <div className={`num whitespace-nowrap text-sm font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>
-                        {e.type === 'in' ? '+' : '-'} {money(e.amount)}
+                        {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)}
                       </div>
                       <div className="mt-1">{rowActions(e)}</div>
                     </div>
