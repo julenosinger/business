@@ -3,11 +3,11 @@ import { accountOutstanding, accountOutstandingMinor } from './account-balances'
 // the end of that business day. The operator's current checkout rate is never used.
 import type { Account, AppData, CurrencyCode, Entry, PurchaseRef, Sale } from './types'
 import type { StoredFxRate } from './accounting/types'
-import { isValidIso } from './dates'
+import { documentedRate } from './documented-rate'
 import { businessDate } from './business-date'
 import { fromNumber, fxConvert, SUPPORTED_CURRENCIES, toDisplayNumber } from './accounting/money'
 
-type Reason = 'unknown_currency' | 'conflicting_currency' | 'missing_rate' | 'invalid_rate' | 'invalid_amount'
+type Reason = 'unverified_cost' | 'unknown_currency' | 'conflicting_currency' | 'missing_rate' | 'invalid_rate' | 'invalid_amount'
 export interface Denomination {
   currency: CurrencyCode | null
   refs: string[]
@@ -164,19 +164,9 @@ export function reportingContext(data: AppData) {
     if (!from) return { ...line, issue: source.conflict ? 'conflicting_currency' : 'unknown_currency' }
     if (minor === null) return { ...line, issue: 'invalid_amount' }
     if (from === target) return { ...line, converted: minor }
-    const pair = data.ledger.fxRates.filter((r) => r.from === from && r.to === target)
-    if (!isValidIso(date)) return { ...line, issue: 'invalid_rate' }
-    const candidates = pair.filter((r) => Number.isFinite(Date.parse(r.at)) && businessDate(r.at, zone) <= date)
-    candidates.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    const rate = candidates[0]
-    if (!rate)
-      return {
-        ...line,
-        issue: pair.some((r) => !Number.isFinite(Date.parse(r.at))) ? 'invalid_rate' : 'missing_rate',
-      }
-    const ambiguous = candidates.some((r) => Date.parse(r.at) === Date.parse(rate.at) && r.rate !== rate.rate)
-    if (ambiguous || typeof rate.rate !== 'string' || typeof rate.source !== 'string')
-      return { ...line, rate, issue: 'invalid_rate' }
+    const quote = documentedRate(data.ledger.fxRates, from, target, date, zone)
+    if (quote.issue) return { ...line, ...quote }
+    const rate = quote.rate
     const converted = fxConvert(minor, from, rate)
     return 'error' in converted
       ? { ...line, rate, issue: 'invalid_rate' }

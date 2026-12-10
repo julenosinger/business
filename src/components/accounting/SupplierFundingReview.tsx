@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { t } from '@/lib/i18n'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { readDepositReceipt, gatewayOperationProof } from '@/lib/gateway-operation-proof'
 import { supplierFundingPlan } from '@/lib/accounting/supplier-funding'
 import { supplierRecipients, evidenceUsedElsewhere } from '@/lib/supplier-payment'

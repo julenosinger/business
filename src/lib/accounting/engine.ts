@@ -438,11 +438,18 @@ export function reverseSupplierCreditEntry(ledger: LedgerState, entryId: string,
   return reverseLinkedEntry(ledger, entryId, reason, ctx, true)
 }
 
-function reverseLinkedEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx, supplierCredit: boolean): OpResult<{ entryId: string }> {
+/** Reverse the linked COGS supplement only in the same transition as cancellation of its sale. */
+export function reverseDocumentedCogs(ledger: LedgerState, saleId: string, entryId: string, reason: string, ctx: Ctx) {
+  return reverseLinkedEntry(ledger, entryId, reason, ctx, false, saleId)
+}
+
+function reverseLinkedEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx, supplierCredit: boolean, cancelingSale?: string): OpResult<{ entryId: string }> {
   if (ctx.actor.kind === 'agent') return { ok: false, ledger: withAudit(ledger, ctx, 'event.rejected', 'agent cannot reverse', { entryId }), errors: ['agent_cannot_post'] }
   const original = ledger.journal.find((j) => j.id === entryId)
   if (!original) return { ok: false, ledger, errors: ['not_found'] }
   const originalEvent = ledger.events.find(e => e.id === original.eventId)
+  if (originalEvent?.idempotencyKey === 'sale:' + originalEvent?.source.recordId + ':documented-cogs' &&
+    originalEvent.source.recordId !== cancelingSale) return {ok:false,ledger,errors:['invalid_obligation_balance']}
   if (!supplierCredit && originalEvent && (typeof originalEvent.payload.supplierCreditSource === 'string' ||
       (['purchase.recorded', 'payable.settled'].includes(originalEvent.type) && ledger.events.some(e =>
         e.type === 'adjustment' && e.status === 'posted' && e.environment === original.environment && e.currency === original.currency &&

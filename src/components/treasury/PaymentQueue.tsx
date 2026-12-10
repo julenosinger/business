@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { Coins, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, CardTitle } from '@/components/ui'
@@ -21,7 +22,7 @@ interface Props {
   onPrepare: (id: string) => void
   onBatch: (ids: string[]) => void
   onCancel: (id: string) => void
-  onCancelMany: (ids: string[]) => BatchCancelResult
+  onCancelMany: (ids: string[]) => Promise<BatchCancelResult>
 }
 
 export function PaymentQueue({ queue, unprepared, inFlight, picked, setPicked, isConnected, rate, onPay, onPrepare, onBatch, onCancel, onCancelMany }: Props) {
@@ -30,10 +31,10 @@ export function PaymentQueue({ queue, unprepared, inFlight, picked, setPicked, i
   const confirmCancel = (a: Account) => {
     if (window.confirm(t(`Cancelar a obrigação "${a.description}" (${money(a.amount)})? A ação é registrada e reversível com Desfazer.`, `Cancel the "${a.description}" obligation (${money(a.amount)})? The action is logged and reversible with Undo.`))) onCancel(a.id)
   }
-  const bulkCancel = () => {
+  const bulkCancel = async () => {
     if (picked.length === 0) return
     if (window.confirm(t(`Cancelar ${picked.length} obrigação(ões) selecionada(s)?`, `Cancel ${picked.length} selected obligation(s)?`))) {
-      const r = onCancelMany(picked)
+      const r = await onCancelMany(picked)
       if (r.canceled.length > 0) toast.success(t(`${r.canceled.length} cancelada(s).`, `${r.canceled.length} canceled.`))
       if (r.refused.length > 0) toast.warning(t(`${r.refused.length} recusada(s): vinculadas a outro módulo, já liquidadas ou em processamento.`, `${r.refused.length} refused: linked to another module, already settled, or in progress.`))
       setPicked(r.refused.map((x) => x.id))
@@ -52,7 +53,7 @@ export function PaymentQueue({ queue, unprepared, inFlight, picked, setPicked, i
                 </button>
               ) : null}
               {picked.length > 0 ? (
-                <button className="text-xs font-semibold text-bad hover:underline" onClick={bulkCancel}>
+                <button className="text-xs font-semibold text-bad hover:underline" onClick={uiAction(bulkCancel)}>
                   <Trash2 size={12} className="mr-1 inline" />
                   {t(`Excluir ${picked.length}`, `Delete ${picked.length}`)}
                 </button>

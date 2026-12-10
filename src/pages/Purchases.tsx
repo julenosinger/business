@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { displayProjection, reportingContext, include, projection, outstandingProjection } from '@/lib/reporting-fx'
 import { originalMoney } from '@/lib/format'
@@ -19,7 +20,7 @@ import { PillTabs } from '@/components/ds/PillTabs'
 import { PurchaseReconciliationPanel } from '@/components/accounting/PurchaseReconciliationPanel'
 import { PurchaseDiscrepancies } from '@/components/PurchaseDiscrepancies'
 import { SupplierCredits } from '@/components/SupplierCredits'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, entriesForEnvironment, inPeriod, monthPeriod, productsForEnvironment } from '@/lib/selectors'
@@ -66,8 +67,8 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
   const cost = parseNum(form.cost)
   const price = parseNum(form.price)
   const valid = form.name.trim() !== '' && cost >= 0 && price >= 0 && !Number.isNaN(cost) && !Number.isNaN(price)
-  const save = () => {
-    const id = addProduct({
+  const save = async () => {
+    const id = (await addProduct({
       sku: form.sku.trim(),
       name: form.name.trim(),
       brand: form.brand.trim() || undefined,
@@ -78,7 +79,7 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
       price,
       minStock: Math.max(0, parseNum(form.minStock) || 0),
       stock: 0,
-    })
+    }))
     if (!id) return
     onCreated(id)
     onClose()
@@ -115,7 +116,7 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
       </div>
       <div className="mt-6 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button disabled={!valid} onClick={save}>{t('Salvar', 'Save')}</Button>
+        <Button disabled={!valid} onClick={uiAction(save)}>{t('Salvar', 'Save')}</Button>
       </div>
     </Modal>
   )
@@ -195,19 +196,19 @@ export function Purchases() {
   const total = amounts?.total ?? null
   const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
-  const submit = () => {
+  const submit = async () => {
     // Proteção contra duplo clique/submissão concorrente na mesma intenção.
     if (submitting.current || !valid) return
     submitting.current = true
     try {
       // Só limpa o formulário e confirma após sucesso efetivo (sem falso sucesso).
-      const ok = recordPurchase({
+      const ok = (await recordPurchase({
         supplierId: supplierId || undefined,
         paidNow,
         dueDate,
         awaitReceipt,
         items: parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging })),
-      })
+      }))
       if (!ok) return
       toast.success(
         awaitReceipt
@@ -443,7 +444,7 @@ export function Purchases() {
                   <span className="display num text-xl font-semibold">{total === null ? '—' : money(total)}</span>
                 </div>
                 {total === null && <p className="text-xs text-bad">{t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.')}</p>}
-                <Button className="w-full" disabled={!valid} onClick={submit}>
+                <Button className="w-full" disabled={!valid} onClick={() => uiAction(submit)()}>
                   {t('Registrar compra', 'Record purchase')}
                 </Button>
               </div>

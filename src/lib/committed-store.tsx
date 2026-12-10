@@ -1,0 +1,248 @@
+import { activeJournal } from './accounting/obligations'
+import { exportBackup } from './backup'
+import { uiAction } from './ui-action'
+import { saleIntent } from './store'
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
+import { hydrateStore, storeCommands, type Store, type SaleInput, StoreContext } from './store'
+import {
+  openState,
+  readState,
+  commitState,
+  committedRecoveryCopy,
+  legacyKey,
+  RevisionConflict,
+  type CommittedState,
+} from './erp-persistence'
+import { getNetwork } from './network'
+import { setCurrency } from './format'
+import { setBusinessZone } from './business-date'
+import { t } from './i18n'
+import type { AppData } from './types'
+
+type Command = Exclude<keyof Store, 'data'>
+type DurableStore = { data: AppData } & {
+  [K in Command]: (...args: Parameters<Store[K]>) => Promise<Awaited<ReturnType<Store[K]>>>
+}
+const context = createContext<DurableStore | null>(null)
+const persistedChannel = 'gbos:erp:committed'
+const listeners = new Set<(state: CommittedState) => void>()
+function announce(state: CommittedState) {
+  // Delivery is advisory. A closed channel or unmounted view cannot undo a committed sale.
+  for (const listener of listeners) listener(state)
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const channel = new BroadcastChannel(persistedChannel)
+      try {
+        channel.postMessage(state.revision)
+      } finally {
+        channel.close()
+      }
+    } catch {
+      /* A returning tab also reloads on focus. */
+    }
+  }
+}
+function sameOrganization(a: AppData, b: AppData) {
+  return (
+    a.ledger.orgId === b.ledger.orgId &&
+    a.settings.aiWorkspaceId === b.settings.aiWorkspaceId &&
+    (a.ledger.orgId !== 'local' || Boolean(a.settings.aiWorkspaceId) || a.settings.company === b.settings.company)
+  )
+}
+export async function executeCommand<K extends Command>(
+  view: CommittedState,
+  name: K,
+  ...args: Parameters<Store[K]>
+): Promise<Awaited<ReturnType<Store[K]>>> {
+  const network = getNetwork()
+  const run = async () => {
+    const base = await readState()
+    if (base.generation !== view.generation || getNetwork() !== network || !sameOrganization(base.data, view.data))
+      throw Error('organization_changed')
+    if (
+      name === 'recordSale' &&
+      (base.data.settings.currency !== view.data.settings.currency ||
+        base.data.settings.accountingTimeZone !== view.data.settings.accountingTimeZone)
+    )
+      throw Error('sale_terms_changed')
+    setCurrency(base.data.settings.currency)
+    setBusinessZone(base.data.settings.accountingTimeZone)
+    const destructive =
+      name === 'importData' || name === 'resetAll' || name === 'clearSandboxData' || name === 'loadSandboxDemo'
+    if (destructive) {
+      if (base.revision !== view.revision) throw new RevisionConflict('stale_snapshot')
+    }
+    const draft = { current: base.data }
+    let undo: { before: AppData; message: string } | undefined
+    const commands = storeCommands(
+      base.data,
+      draft,
+      (next) => {
+        draft.current = next
+      },
+      (org, update) => {
+        if (draft.current.ledger.orgId !== org) return Promise.resolve(undefined)
+        const outcome = update(draft.current)
+        draft.current = outcome.next
+        return Promise.resolve(outcome.value)
+      },
+      (before, _after, message) => {
+        undo = { before, message }
+      },
+    )
+    if (name === 'recordSale') {
+      const input = args[0] as SaleInput
+      const previous =
+        input.intentId && base.data.sales.find((s) => s.environment === network && s.intentId === input.intentId)
+      if (previous && previous.intentPayload === saleIntent(input)) {
+        return {
+          ok: true,
+          saleId: previous.id,
+          ...(previous.accountId ? { accountId: previous.accountId } : {}),
+        } as Awaited<ReturnType<Store[K]>>
+      }
+    }
+    const result = (await Reflect.apply(commands[name], commands, args)) as Awaited<ReturnType<Store[K]>>
+    if (getNetwork() !== network) throw Error('environment_changed')
+    if (draft.current === base.data) return result
+    if (name === 'recordSale' && draft.current.ledger.flags.adapters.sales) {
+      const sale = draft.current.sales[0]
+      const event = draft.current.ledger.events.find(
+        (e) => e.idempotencyKey === 'sale:' + sale.id + ':recorded' && e.environment === sale.environment,
+      )
+      if (!event || !activeJournal(draft.current.ledger, event)) throw Error('sale_journal_uncommitted')
+    }
+    const next = await commitState(base, draft.current, destructive)
+    announce(next)
+    if (undo) {
+      const snapshot = undo.before
+      toast(undo.message, {
+        duration: 8000,
+        action: {
+          label: t('Desfazer', 'Undo'),
+          onClick: () => {
+            void commitState(next, snapshot, destructive)
+              .then(announce)
+              .catch(() => toast.error(t('Há alterações posteriores.', 'Subsequent changes exist.')))
+          },
+        },
+      })
+    }
+    return result
+  }
+  // The transaction's revision check also fences interrupted clients and stale undo actions.
+  // Web Locks avoid repeating business decisions or an external evidence read under contention.
+  return await (navigator.locks ? navigator.locks.request(persistedChannel, run) : run())
+}
+
+export function CommittedStoreProvider({ children }: { children: ReactNode }) {
+  const [head, setHead] = useState<CommittedState | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    const update = (next: CommittedState) => {
+      if (active) {
+        setHead((old) => (old && old.revision >= next.revision ? old : next))
+        setError('')
+      }
+    }
+    const failed = (reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : 'storage_unavailable')
+    }
+    const refresh = () => {
+      void readState().then(update).catch(failed)
+    }
+    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(persistedChannel) : null
+    if (channel) channel.onmessage = refresh
+    listeners.add(update)
+    const legacyChanged = (event: StorageEvent) => {
+      if (!event.key || event.key === legacyKey) refresh()
+    }
+    window.addEventListener('storage', legacyChanged)
+    window.addEventListener('focus', refresh)
+    void openState(hydrateStore).then(update).catch(failed)
+    void navigator.storage?.persist?.().catch(() => false)
+    return () => {
+      active = false
+      listeners.delete(update)
+      channel?.close()
+      window.removeEventListener('storage', legacyChanged)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
+  const store = useMemo(() => {
+    const cached = new Map<keyof Store, unknown>()
+    return (
+      head &&
+      new Proxy({ data: head.data } as DurableStore, {
+        get(target, key: keyof Store) {
+          if (typeof key !== 'string' || String(key) === 'then') return undefined
+          if (key === 'data') return target.data
+          if (cached.has(key)) return cached.get(key)
+          const command = async (...args: Parameters<Store[typeof key]>) => {
+            try {
+              return await executeCommand(head, key, ...args)
+            } catch (err) {
+              toast.error(
+                t(
+                  'Gravação indisponível ou estado alterado. Confira os registros antes de repetir.',
+                  'Save unavailable or state changed. Review records before retrying.',
+                ),
+              )
+              throw err
+            }
+          }
+          cached.set(key, command)
+          return command
+        },
+      })
+    )
+  }, [head])
+  if (error === 'legacy_writer_conflict')
+    return (
+      <main role="alert" className="space-y-3 p-6">
+        <p>
+          {t(
+            'Uma aba de uma versão anterior alterou a cópia legada. Feche as abas antigas e exporte as duas versões para revisão.',
+            'An older tab changed the legacy copy. Close older tabs and export both versions for review.',
+          )}
+        </p>
+        <button type="button" onClick={uiAction(async () => exportBackup((await committedRecoveryCopy()).data))}>
+          {t('Exportar dados confirmados', 'Export committed records')}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const raw = localStorage.getItem(legacyKey)
+            if (raw) exportBackup(hydrateStore(raw))
+          }}
+        >
+          {t('Exportar cópia legada', 'Export legacy copy')}
+        </button>
+      </main>
+    )
+  if (error || !head || !store)
+    return (
+      <main role="status">
+        {error
+          ? t(
+              'Dados locais indisponíveis. Reabra para tentar novamente.',
+              'Local records unavailable. Reopen to retry.',
+            )
+          : t('Abrindo dados locais…', 'Opening local records…')}
+      </main>
+    )
+  setCurrency(head.data.settings.currency)
+  setBusinessZone(head.data.settings.accountingTimeZone)
+  return <context.Provider value={store}>{children}</context.Provider>
+}
+
+export function useCommittedStore(): DurableStore {
+  const durable = useContext(context)
+  const domain = useContext(StoreContext)
+  if (durable) return durable
+  if (!domain) throw Error('missing_store_provider')
+  // Embedded synchronous Store adapters return immediately. Await also supports those results.
+  return domain as unknown as DurableStore
+}

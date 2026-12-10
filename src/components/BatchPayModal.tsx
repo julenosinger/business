@@ -1,3 +1,4 @@
+import { rememberSubmission, pendingSubmissions } from '@/lib/gateway-submission'
 import { preparePayrollSigner } from '@/lib/payroll-signer'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
 import { PayrollFundingWarning } from './PayrollFundingWarning'
@@ -13,7 +14,7 @@ import { Button, Field, Modal, inputCls } from '@/components/ui'
 import { ChainIcon } from '@/components/ChainIcon'
 import { appKit, chainByKey, explainError, gatewayChainsFor, isValidAddress, type GatewayBalances } from '@/lib/gateway'
 import { arcGatewayKeyOf, useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { money, shortAddr, toUsdc, usdcFmt, usdcRateOf } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Amount } from '@/onchain-money'
@@ -48,7 +49,7 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
   const { address, connector, chainId } = useAccount()
   const { switchChainAsync } = useSwitchChain()
   const store = useStore()
-  const { data, addTreasuryOp, submitSalary, updateContact, updateEmployee } = store
+  const { data, updateContact, updateEmployee } = store
   const network = useNetwork()
   const [rows, setRows] = useState<Row[]>([])
   const [originKey, setOriginKey] = useState<string>(arcGatewayKeyOf(network))
@@ -115,6 +116,10 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
       const provider = (await connector.getProvider()) as EIP1193Provider
       for (const row of rows) {
         if (row.status === 'done') continue
+        if (pendingSubmissions(data).some(r=>r.op.accountId===row.id)) {
+          patch(row.id,{status:'error',error:t('Recupere o comprovante na Tesouraria.', 'Recover the receipt in Treasury.')})
+          continue
+        }
         const amount = parseUsdc(row.amountText)
         if (!amount) continue
         const wallet = row.wallet.trim()
@@ -152,14 +157,10 @@ export function BatchPayModal({ ids, balances, onClose }: { ids: string[] | null
           ...(res.fees?.length ? {reportedFees:res.fees.map(({type,token,amount})=>({type,token,amount}))} : {}),
             note: row.title,
           }
-          if (signer) {
-            const reservation = signer.reservation()
-            if (!reservation || !await submitSalary(reservation,{txHash:res.txHash,explorerUrl:res.explorerUrl,transferId:res.transferId,reportedFees:operation.reportedFees}))
-              throw Error(t('Recupere a submissão pelo comprovante.', 'Recover this submission using its receipt.'))
-          } else addTreasuryOp(operation)
+          await rememberSubmission(store,operation,signer?.reservation())
           if (saveWallets && account) {
-            if (account.employeeId) updateEmployee(account.employeeId, { wallet })
-            else if (account.contactId) updateContact(account.contactId, { wallet })
+            if (account.employeeId) await updateEmployee(account.employeeId, { wallet })
+            else if (account.contactId) await updateContact(account.contactId, { wallet })
           }
           patch(row.id, { status: 'done', url: res.explorerUrl })
         } catch (err) {

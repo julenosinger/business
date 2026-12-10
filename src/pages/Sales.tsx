@@ -1,3 +1,5 @@
+import { saleIntent, type SaleInput } from '@/lib/store'
+import { uiAction } from '@/lib/ui-action'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { kpis } from '@/lib/selectors'
 import { reportingContext, displayProjection, saleProjection } from '@/lib/reporting-fx'
@@ -19,7 +21,7 @@ import { getReceiptPaper, saveReceiptPaper } from '@/lib/pos-equipment'
 import { loadWeightLabelFormat, parseWeightLabel, saveWeightLabelFormat } from '@/lib/weight-label'
 import { ScaleCapture } from '@/components/ScaleCapture'
 import { ChargeModal } from '@/components/ChargeModal'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
@@ -80,6 +82,10 @@ export function Sales() {
   const [salesFilter, setSalesFilter] = useState<{ id: string; name: string } | null>(null)
   const [chargeAccount, setChargeAccount] = useState<string | null>(null)
   const [intentId, setIntentId] = useState<string>(() => crypto.randomUUID())
+  const receiptKey = 'gbos:pos:awaiting-ack:' + JSON.stringify([data.ledger.orgId, data.settings.aiWorkspaceId, network])
+  const [saving, setSaving] = useState(false)
+  const waitingFor = sessionStorage.getItem(receiptKey)
+  const previousSale = waitingFor ? scopedSales.find(s => s.intentId === waitingFor) : undefined
 
   const customers = contactsForEnvironment(data, network).filter((c) => c.kind === 'customer')
 
@@ -255,9 +261,9 @@ export function Sales() {
     }
   }
 
-  const finish = () => {
+  const finish = async () => {
     if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
-    const result = recordSale({
+    const input: SaleInput = {
       appointmentId,
       workOrderId,
       customerId: customerId || undefined,
@@ -267,7 +273,23 @@ export function Sales() {
       items: lines.map(({ p, qty, price }) => p.service
         ? { serviceId: p.id, qty, price }
         : { productId: p.id, qty, price }),
-    })
+    }
+    // Persist only the in-flight identity. A new cashier tab starts with its own identity.
+    // Retrying after refresh reuses the original key while the receipt is outstanding.
+    const awaiting = sessionStorage.getItem(receiptKey)
+    if (awaiting) input.intentId = awaiting
+    if (previousSale && previousSale.intentPayload !== saleIntent(input)) {
+      toast.info(t('Confira a venda anterior no histórico.', 'Review the previous sale in history.'))
+      return
+    }
+    sessionStorage.setItem(receiptKey,input.intentId!)
+    setSaving(true)
+    let result
+    try {
+      const pendingSale = recordSale(input)
+      result = pendingSale instanceof Promise ? await pendingSale : pendingSale
+    } finally { setSaving(false) }
+    sessionStorage.removeItem(receiptKey)
     // Só limpa o carrinho e confirma após sucesso efetivo (sem falso sucesso).
     if (!result.ok) return
     setPriceMode('retail')
@@ -288,12 +310,12 @@ export function Sales() {
     }
   }
 
-  const cancel = (id: string) => {
-    if (window.confirm(t('Cancelar esta venda? O estoque volta e o valor é estornado no caixa.', 'Cancel this sale? Stock is restored and the amount is refunded in cash.'))) cancelSale(id)
+  const cancel = async (id: string) => {
+    if (window.confirm(t('Cancelar esta venda? O estoque volta e o valor é estornado no caixa.', 'Cancel this sale? Stock is restored and the amount is refunded in cash.'))) (await cancelSale(id))
   }
 
   const cancelButton = (id: string) => (
-    <Button small variant="ghost" onClick={() => cancel(id)}>
+    <Button small variant="ghost" onClick={uiAction(() => cancel(id))}>
       <Undo2 size={14} /> {t('Cancelar', 'Cancel')}
     </Button>
   )
@@ -553,7 +575,9 @@ export function Sales() {
           {appointmentUnavailable && <p className="mt-2 text-xs text-bad">{t('Inclua o serviço do atendimento ou volte à agenda.', 'Include the scheduled service or return to appointments.')}</p>}
           {workOrderId && overStock && <p className="mt-2 text-xs text-bad">{t('Estoque insuficiente para as peças da ordem.', 'Insufficient stock for the work order parts.')}</p>}
           {workOrderUnavailable && <p className="mt-2 text-xs text-bad">{t('Confira a situação da ordem, os itens, o cliente e a moeda.', 'Check the work order status, items, customer, and currency.')}</p>}
-          <Button className="mt-3 w-full" disabled={workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
+          {previousSale && !saving && <p role="status">{t('Venda registrada','Sale recorded')} · {previousSale.id}
+            <Button small variant="ghost" onClick={()=>{sessionStorage.removeItem(receiptKey);setIntentId(crypto.randomUUID())}}>{t('Confirmar leitura','Acknowledge receipt')}</Button></p>}
+          <Button className="mt-3 w-full" disabled={saving || workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={uiAction(finish)}>
             <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
@@ -606,7 +630,7 @@ export function Sales() {
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
                       <td className={`${td} num text-right font-semibold`}>{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</td>
-                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
+                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
                       <td className={`${td} text-right`}>
                         <div className="flex items-center justify-end gap-1">
                           {noteButton(s)}
@@ -633,7 +657,7 @@ export function Sales() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
-                      {s.canceledAt ? null : <span className="num text-xs text-ok">{originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
+                      {s.canceledAt ? null : <span className="num text-xs text-ok">{s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
                     </span>
                     <span className="flex items-center gap-1">
                       {noteButton(s)}

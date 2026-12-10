@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { saleProjection, outstandingProjection, displayProjection } from '@/lib/reporting-fx'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -8,7 +9,7 @@ import { ContactProfile } from '@/components/profiles/ContactProfile'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { isEmailValid } from '@/lib/documents'
@@ -358,9 +359,9 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
           left={<EnvironmentBadge />}
           onCancel={onClose}
           submitDisabled={pendingReasons.length > 0 || dup.exact.length > 0}
-          onSubmit={() => {
+          onSubmit={uiAction(async () => {
             const payload = { ...form, doc: reg.identifiers[0].value, phoneE164: phoneDetails(form.phone, reg.countryCode).e164, secondaryPhoneE164: phoneDetails(form.secondaryPhone, reg.countryCode).e164, name: form.name.trim(), wallet: form.wallet.trim(), email: form.email.trim() }
-            const res = editing ? updateContact(editing.id, payload) : addContact({ ...payload, kind })
+            const res = editing ? (await updateContact(editing.id, payload)) : (await addContact({ ...payload, kind }))
             if (res.ok) {
               draft.clear()
               onClose()
@@ -368,7 +369,7 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
             } else {
               toast.error(res.message)
             }
-          }}
+          })}
         />
       </div>
     </Modal>
@@ -417,7 +418,7 @@ export function Contacts({ kind }: { kind: Kind }) {
       <button aria-label={t('Editar', 'Edit')} onClick={() => setTarget(c)} className={`${iconBtn} text-muted`}>
         <Pencil size={15} />
       </button>
-      <button aria-label={t('Remover', 'Remove')} onClick={() => removeContact(c.id)} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
+      <button aria-label={t('Remover', 'Remove')} onClick={uiAction(async () => (await removeContact(c.id)))} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
         <Trash2 size={15} />
       </button>
     </div>

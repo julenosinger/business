@@ -20,7 +20,7 @@ import { accountOutstanding } from '../account-balances'
 import type { AppData, CurrencyCode } from '../types'
 import { accountByCode } from './chart'
 import { fromNumber, toDisplayNumber } from './money'
-import { inventoryValue } from '../costing'
+import { inventoryInReportingCurrency } from '../inventory-currency'
 import { FEE_SUBTYPE } from './rules'
 import { activeJournal, activeObligations, journalNet } from './obligations'
 import { isReversed } from './engine'
@@ -48,6 +48,7 @@ export type ReconReason =
   | 'receipt_date_mismatch'
   | 'unallocated_receipt'
   | 'advance_remaining'
+  | 'sale_cogs_review'
   | 'sale_missing'
   | 'purchase_missing'
   | 'obligation_missing'
@@ -101,7 +102,7 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
   const items: ReconItem[] = []
   const add = (it: Omit<ReconItem, 'resolved'>): void => {
     const review = latestReview(ledger, it.key)
-    const material = it.state === 'mismatch' || it.state === 'pending' || it.group === 'integrity' || it.group === 'fees' || it.group === 'treasury' || it.reason === 'no_evidence' || it.reason === 'unallocated_receipt' || it.reason === 'settlement_missing'
+    const material = it.state === 'mismatch' || it.state === 'pending' || it.group === 'integrity' || it.group === 'fees' || it.group === 'treasury' || it.reason === 'sale_cogs_review' || it.reason === 'no_evidence' || it.reason === 'unallocated_receipt' || it.reason === 'settlement_missing'
     const decision = review?.decision === 'dismissed' ? (material ? { reviewed: review } : { resolved: review }) : {}
     items.push({ ...it, ...decision })
   }
@@ -182,6 +183,9 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       const candidates = ledger.events.filter((e) => e.type === 'sale.recorded' && e.source.recordId === s.id && activeJournal(ledger, e))
       const ev = candidates[0] ?? original
       const base = { key: `sale:${s.id}`, group: 'sales' as const, label: s.customerName, date: s.date, amount: s.total, refs: { saleId: s.id } }
+      if (s.cogsStatus === 'pending_review' && !s.canceledAt) {
+        add({ ...base, key: base.key + ':cogs', state: 'review', reason: 'sale_cogs_review', amount: undefined })
+      }
       if (!ev) {
         add({ ...base, state: 'review', reason: 'sale_missing' })
         continue
@@ -191,6 +195,10 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       const entry = activeJournal(ledger, ev)
       const amount = fromNumber(s.total, currency)
       const cost = fromNumber(s.cogs, currency)
+      const supplement = s.cogsRecoveryId && ledger.events.find(e => e.journalEntryId === s.cogsRecoveryId && e.idempotencyKey === 'sale:'+s.id+':documented-cogs' && e.currency === currency && e.environment === s.environment)
+      const supplementalEntry = supplement && activeJournal(ledger,supplement)
+      const documented = supplementalEntry ? journalNet(ledger,supplementalEntry,'cogs') : 0n
+      const offset = supplementalEntry ? journalNet(ledger,supplementalEntry,'inventory') : 0n
       const serviceMinor = ev.payload.serviceMinor
       const services = serviceMinor === undefined ? 0n : typeof serviceMinor === 'string' && /^\d+$/.test(serviceMinor) ? BigInt(serviceMinor) : null
       const account = data.accounts.find((a) => a.id === s.accountId)
@@ -203,9 +211,9 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       else if (amount === null || cost === null || services === null || services > amount || ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
         (onAccount ? !account || account.kind !== 'receivable' || account.amount !== s.total || (account.currency && account.currency !== currency) || entry.links.accountId !== account.id : !cash) ||
         journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== services - amount || journalNet(ledger, entry, 'revenue_services') !== -services ||
-        journalNet(ledger, entry, 'cogs') !== cost || journalNet(ledger, entry, 'inventory') !== -cost) {
+        documented === null || offset === null || (s.cogsRecoveryId && !supplementalEntry) || journalNet(ledger, entry, 'cogs') !== cost - documented || journalNet(ledger, entry, 'inventory') !== -cost - offset) {
         add({ ...base, currency, refs, state: 'mismatch', reason: 'economic_mismatch' })
-      } else add({ ...base, currency, refs, state: 'matched', reason: ev.payload.correctsEntryId ? 'corrected' : 'ok' })
+      } else if (!s.cogsStatus) add({ ...base, currency, refs, state: 'matched', reason: ev.payload.correctsEntryId ? 'corrected' : 'ok' })
     }
   }
 
@@ -453,7 +461,7 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
   const products = data.products.filter((p) => p.environment === 'mainnet')
   if (products.length) {
     const cur = data.settings.currency
-    const value = fromNumber(inventoryValue(products, cur), cur)
+    const value = fromNumber(inventoryInReportingCurrency(data, products), cur)
     const accounted = stockEntries.reduce((n, j) => n + (journalNet(ledger, j, 'inventory') ?? 0n), 0n)
     const comparable = value !== null && (currencies.size === 0 || (currencies.size === 1 && currencies.has(cur)))
     if (!comparable || value !== accounted) {

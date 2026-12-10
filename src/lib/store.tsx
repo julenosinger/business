@@ -1,3 +1,5 @@
+import { documentSaleCosts, type CostReview } from './accounting/documented-cogs'
+import { reverseDocumentedCogs } from './accounting/engine'
 import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit, reverseAppliedSupplierCredit, updateSupplierRefund, type SupplierRefundAction } from './supplier-credit'
 import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
@@ -56,7 +58,7 @@ import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
 import { canMoveWorkOrder, orderItemKey } from './work-orders'
 import { appointmentTime } from './appointments'
-import { weightedAverageFromValue } from './costing'
+import { addAcquisition, costInCurrency } from './inventory-currency'
 import { tierValidationError } from './supplier-costs'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
 import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
@@ -462,18 +464,15 @@ function withAiProfile(data:AppData):AppData {
   // An unavailable secure RNG must never prevent loading existing ERP data.
   try {return {...data,settings:{...data.settings,aiWorkspaceId:crypto.randomUUID()}}}catch{return data}
 }
-function load(): AppData {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return withAiProfile(emptyData())
-    const parsed = JSON.parse(raw) as Partial<AppData>
-    const base = emptyData()
-    const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...(parsed.settings ?? {}) } }
-    return withAiProfile(migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))))
-  } catch {
-    return emptyData()
-  }
+export function hydrateStore(raw: string | null): AppData {
+  if (raw === null) return withAiProfile(emptyData())
+  const parsed = JSON.parse(raw) as Partial<AppData>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('invalid_erp_snapshot')
+  const base = emptyData()
+  const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...parsed.settings } }
+  return withAiProfile(migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))))
 }
+function load(): AppData { return hydrateStore(localStorage.getItem(STORAGE_KEY)) }
 
 export type LedgerResult<T> = { ok: true; value: T } | { ok: false; errors: PostErrorCode[] }
 
@@ -506,6 +505,11 @@ export interface SaleInput {
 }
 
 /** Resultado explícito do registro de venda. `accountId` presente quando a venda gera uma obrigação a receber. */
+export function saleIntent(input: SaleInput) {
+  return JSON.stringify([input.method,input.customerId,input.workOrderId,input.appointmentId,input.dueDate,
+    input.items.map(i => [i.productId,i.serviceId,i.qty,i.price])])
+}
+
 export type SaleResult = { ok: true; saleId: string; accountId?: string } | { ok: false }
 
 export interface PaymentIntentInput {
@@ -566,6 +570,7 @@ export type LogisticsResult<T> = { ok: true; value: T } | { ok: false; errors: l
 
 export interface Store {
   data: AppData
+  snapshot: () => AppData
   addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string) => string
   updateProduct: (id: string, patch: Partial<Product>) => boolean
   removeProduct: (id: string) => void
@@ -595,6 +600,7 @@ export interface Store {
   reconcilePurchases: (ids: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   /** Reconciliação unificada (compras + vendas + liquidações): aplica apenas itens seguros selecionados. */
   correctSaleRecognition: (entryId: string) => boolean
+  recoverSaleCosts: (review: CostReview) => string | undefined
   recoverOpeningStock: (id: string, cost: string, currency: CurrencyCode, document: string) => boolean
   checkBurnFee: (id:string, reads?:FeeReceipts) => Promise<boolean>
   bookVerifiedGas: (source:GasSource, read:DepositReceipt, document:string) => Promise<boolean>
@@ -651,7 +657,7 @@ export interface Store {
   reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
   salaryApprovalIsCurrent: (op: Omit<TreasuryOp,'date'|'id'>, reservation?: string) => Promise<boolean>
   submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
-  addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
+  addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>, submittedAt?: string) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
   verifyAndSettle: (opId: string, recheck?: boolean) => Promise<VerifyOutcome>
   /** Reconcilia APENAS a contabilidade de uma operação já confirmada on-chain (sem re-verificar nem reenviar). */
@@ -705,7 +711,7 @@ export interface Store {
   markAttemptAmbiguous: (attemptId: string, reason?: string) => boolean
 }
 
-const StoreContext = createContext<Store | null>(null)
+export const StoreContext = createContext<Store | null>(null)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(load)
@@ -751,45 +757,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const store = useMemo<Store>(() => {
-    /**
-     * Commit autoritativo (fase UI 2.1.3): `fn` é avaliado UMA vez contra o snapshot sincronizado
-     * (`dataRef.current`), o resultado é aplicado ao snapshot e agendado no React. O razão contábil
-     * acompanha na MESMA atualização (atômico na memória). `auto: false` é só para substituição total.
-     */
-    const apply = (fn: (d: AppData) => AppData, auto = true): void => {
-      const d = dataRef.current
-      const n = fn(d)
-      const final = !auto || n === d ? n : autoPost(d, n, { today: today(), actorId: n.settings.owner.trim() || 'local-user', now: new Date().toISOString() })
-      dataRef.current = final
-      setData(final)
-    }
-    const set = (fn: (d: AppData) => AppData) => apply(fn)
-    /** Substituição direta do estado (backup/demonstração/apagar tudo), mantendo o snapshot sincronizado. */
-    const replace = (next: AppData): void => {
-      dataRef.current = next
+    const replace = (next: AppData) => {
+      if (persisted.current && localStorage.getItem(STORAGE_KEY) !== saved.current) throw Error('stale_state')
+      const raw = JSON.stringify(next)
+      localStorage.setItem(STORAGE_KEY, raw)
+      saved.current = raw
+      persisted.current = dataRef.current = next
       setData(next)
     }
-
-    // Acquire the snapshot after the RPC call. Commit a verified effect and its evidence in the same storage write.
-    const persistRecovery = async <T,>(org: string, update: (d: AppData) => { next: AppData; value: T }) => {
+    const recover: RecoveryWriter = async (org, update) => {
       const commit = () => {
         const raw = localStorage.getItem(STORAGE_KEY)
-        if (!raw || persisted.current !== dataRef.current) return undefined
-        const current = raw === saved.current ? dataRef.current : load()
+        if (!raw) return undefined
+        const current = raw === saved.current ? dataRef.current : hydrateStore(raw)
         if (current.ledger.orgId !== org) return undefined
-        const {next,value} = update(current)
-        if (next === current) return value
-        const encoded = JSON.stringify(next)
-        localStorage.setItem(STORAGE_KEY, encoded)
-        saved.current = encoded
-        persisted.current = next
-        replace(next)
-        return value
+        saved.current = raw
+        const result = update(current)
+        if (result.next !== current) replace(result.next)
+        return result.value
       }
       try { return navigator.locks ? await navigator.locks.request(STORAGE_KEY, commit) : commit() }
       catch { return undefined }
     }
+    const commands = () => storeCommands(data, dataRef, replace, recover, (before, after, message) => {
+      toast(message, {duration:8000, action:{label:t('Desfazer','Undo'),onClick:() => {
+        if (dataRef.current === after) replace(before)
+        else toast.info(t('Houve alterações posteriores.', 'Subsequent changes exist.'))
+      }}})
+    })
+    return new Proxy({data} as Store, {
+      get(target, key: keyof Store) {
+        if (key === 'data') return target.data
+        return (...args: unknown[]) => {
+          const raw = localStorage.getItem(STORAGE_KEY)
+          if (raw && raw !== saved.current) {
+            saved.current = raw
+            persisted.current = dataRef.current = hydrateStore(raw)
+            setData(dataRef.current)
+          }
+          const domain = commands()
+          return Reflect.apply(domain[key], domain, args) as unknown
+        }
+      },
+    })
+  }, [data])
+  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
+}
 
+type RecoveryWriter = <T,>(org: string, update: (d: AppData) => { next: AppData; value: T }) => Promise<T | undefined>
+
+/** Synchronous domain transitions. The persistence boundary owns their snapshot and acknowledgement. */
+export function storeCommands(data: AppData, dataRef: {current: AppData}, replace: (next: AppData) => void,
+  persistRecovery: RecoveryWriter, offerUndo: (before: AppData, after: AppData, message: string) => void): Store {
+    const apply = (fn: (d: AppData) => AppData, auto = true) => {
+      const current = dataRef.current
+      const next = fn(current)
+      if (current !== next) replace(auto ? autoPost(current, next, {today: today(), actorId: next.settings.owner.trim() || 'local-user', now:new Date().toISOString()}) : next)
+    }
+    const set = (fn: (d: AppData) => AppData) => apply(fn)
     /** Operações do razão (plano de contas, revisões, câmbio, taxas): valida e aplica sobre o snapshot sincronizado. */
     const runLedger = <T,>(op: (l: LedgerState, ctx: Ctx) => OpResult<T>): LedgerResult<T> => {
       const mk = (d: AppData): Ctx => ({ now: new Date().toISOString(), actor: { id: d.settings.owner.trim() || 'local-user', kind: 'user' } })
@@ -801,25 +826,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     /** Aplica uma mudança destrutiva e oferece desfazer por alguns segundos. */
     const undoable = (fn: (d: AppData) => AppData, message: string, auto = true) => {
-      const snapshot = dataRef.current
+      const before = dataRef.current
       apply(fn, auto)
-      const after = dataRef.current
-      toast(message, {
-        duration: 8000,
-        action: {
-          label: t('Desfazer', 'Undo'),
-          onClick: () => {
-            // Impede restaurar um snapshot completo quando houve alterações posteriores (evita perda de dados).
-            if (dataRef.current !== after) {
-              toast.info(t('Não foi possível desfazer: houve alterações posteriores.', 'Could not undo: later changes occurred.'))
-              return
-            }
-            replace(snapshot)
-          },
-        },
-      })
+      if (before !== dataRef.current) offerUndo(before, dataRef.current, message)
     }
-
     const actor = (): string => data.settings.owner || 'user'
 
     /** Executa a operação de logística UMA vez contra o snapshot autoritativo e integra o resultado ao commit. */
@@ -1006,6 +1016,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     return {
       data,
+      snapshot: () => dataRef.current,
       addProduct: (p, classifyOpening = true, document) => {
         const env = getNetwork()
         if (p.saleByWeight && p.unit !== 'kg') {
@@ -1032,7 +1043,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => {
           const envNow = getNetwork()
           const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && p.cost > 0 ? { openingCurrency: d.settings.currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
-          return { ...d, products: [{ ...p, sku, id, environment: envNow }, ...d.products], moves: [...first, ...d.moves] }
+          return { ...d, products: [{ ...p, sku, id, environment: envNow, costCurrency: d.settings.currency }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
       },
@@ -1098,7 +1109,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost),costCurrency:d.settings.currency} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
             ),
             moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
               ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
@@ -1177,6 +1188,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...d, ledger: applyPurchaseReconciliation(d.ledger, again, mk(d)).ledger }
         }, false)
         return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
+      },
+      recoverSaleCosts: review => {
+        const current = dataRef.current
+        if (!current.settings.owner.trim()) return undefined
+        const recovered = documentSaleCosts(current, review, ledgerCtx(current))
+        if (recovered && recovered.data !== current) replace(recovered.data)
+        return recovered?.entryId
       },
       recoverOpeningStock: (id, cost, currency, document) => {
         const current = dataRef.current
@@ -1606,12 +1624,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         undoable((d) => {
           const sale = d.sales.find((s) => s.id === id)
           if (!sale || sale.canceledAt) return d
+          let ledger = d.ledger
+          if (sale.cogsRecoveryId) {
+            const reversed = reverseDocumentedCogs(ledger,sale.id,sale.cogsRecoveryId,t('Cancelamento da venda','Sale cancellation'),ledgerCtx(d))
+            if (!reversed.ok) throw Error('cogs_reversal_requires_review')
+            ledger = reversed.ledger
+          }
           const date = today()
           const acc = sale.accountId ? d.accounts.find((a) => a.id === sale.accountId) : undefined
           // Valor efetivamente recebido: venda a prazo/USDC → soma das liquidações; demais → caixa imediato (total).
           const received = acc ? accountPaidAmount(acc) : sale.total
           const next: AppData = {
             ...d,
+            ledger,
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
             products: d.products.map((p) => {
               const it = sale.items.find((i) => i.productId === p.id)
@@ -1694,6 +1719,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             toast.error(t('Há cliente de outro ambiente neste pedido. Revalide o carrinho.', 'This order has a customer from another environment. Revalidate the cart.'))
             return d
           }
+          const date = today()
           const items: SaleItem[] = []
           for (const line of grouped.values()) {
             const { productId, serviceId, qty, price } = line
@@ -1724,12 +1750,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost, ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
+            const basis = costInCurrency(d, p, d.settings.currency, date)
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: basis?.unit ?? 0, ...(!basis ? { costPending: true as const } : basis.fxId ? {costFxId: basis.fxId} : {}), ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
-          const date = today()
+          const costPending = items.some(item => item.costPending)
           const saleId = uid()
           const total = saleTotal(items, d.settings.currency)
-          const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
+          const cogs = costPending ? 0 : merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
           if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
@@ -1769,7 +1796,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ...d.entries,
             ]
           }
-          const sale: Sale = { currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          const sale: Sale = { ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId, intentPayload: saleIntent(input) } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
             next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
@@ -1900,7 +1927,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
-                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
+                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, ...addAcquisition(d, p, c.qty, c.value, d.settings.currency, date) } : p
                 }),
             moves: awaiting
               ? d.moves
@@ -2102,7 +2129,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             current.treasuryOps.some(o=>o.txHash?.toLowerCase() === result.txHash!.toLowerCase())) return {next:current,value:false}
         return {next:{...current,treasuryOps:current.treasuryOps.map(o=>o.id===id ? {...o,...result,monitorBurnFee:true,reviewReason:undefined} : o)},value:true}
       })),
-      addTreasuryOp: (op) => set((d) => ({ ...d, treasuryOps: [{ ...op, ...(op.kind==='spend' ? {monitorBurnFee:true} : {}), id: uid(), date: new Date().toISOString(), status: op.status ?? 'pending' }, ...d.treasuryOps] })),
+      addTreasuryOp: (op, submittedAt) => set(d => {
+        if (submittedAt !== undefined && !Number.isFinite(Date.parse(submittedAt))) throw Error('invalid_submission_date')
+        const previous=d.treasuryOps.find(o => o.kind===op.kind && o.chain===op.chain &&
+          (op.transferId && o.transferId===op.transferId || op.txHash && o.txHash?.toLowerCase()===op.txHash.toLowerCase() && o.transferId===op.transferId))
+        if (previous) {
+          if (previous.accountId!==op.accountId || previous.amount!==op.amount || previous.wallet?.toLowerCase()!==op.wallet?.toLowerCase() ||
+            previous.recipient?.toLowerCase()!==op.recipient?.toLowerCase() || previous.destChain!==op.destChain) throw Error('submission_requires_review')
+          return d
+        }
+        return {...d,treasuryOps:[{...op,...(op.kind==='spend' ? {monitorBurnFee:true} : {}),id:uid(),date:submittedAt ?? new Date().toISOString(),status:op.status ?? 'pending'},...d.treasuryOps]}
+      }),
       createPaymentIntent: (input) => {
         const env = getNetwork()
         const orgId = dataRef.current.ledger.orgId
@@ -2718,9 +2755,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: true }
       },
     }
-  }, [data])
-
-  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
 }
 
 export function useStore(): Store {

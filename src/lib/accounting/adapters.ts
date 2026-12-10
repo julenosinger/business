@@ -79,6 +79,7 @@ export function cashBookEvent(
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface SaleInput {
+  cogsStatus?: 'pending_review'
   id: string
   date: string
   total: number
@@ -110,7 +111,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
       accountingDate: sale.date,
       currency,
       amountMinor,
-      payload: { paidNow, settleIn: 'cash', cogsMinor, ...(serviceMinor ? { serviceMinor } : {}), ...(opts?.imported ? { imported: true } : {}) },
+      payload: { paidNow, settleIn: 'cash', ...(sale.cogsStatus === 'pending_review' ? { cogsPending: true } : { cogsMinor }), ...(serviceMinor ? { serviceMinor } : {}), ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }

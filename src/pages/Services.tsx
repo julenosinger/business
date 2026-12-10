@@ -7,7 +7,7 @@ import { Badge, Button, Empty, Field, inputCls } from '@/components/ui'
 import { formatCurrency, num } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { CatalogService } from '@/lib/types'
 
 export function Services() {

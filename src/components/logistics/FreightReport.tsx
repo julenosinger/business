@@ -7,7 +7,7 @@ import { downloadCsv, fmtDate } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isFreightPosted } from '@/lib/logistics'
 import type { Shipment } from '@/lib/types'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { formatAmount } from './labels'
 
 /** Relatório de custos de frete do período: por remessa, por transportadora e estimado contra real. Moedas nunca são misturadas. */

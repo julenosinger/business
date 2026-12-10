@@ -4,7 +4,7 @@ import type { JuneStatus } from '@/lib/june-contract'
 import { t } from '@/lib/i18n'
 import { Button, Field, inputCls } from '@/components/ui'
 import { TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { currentScope } from '@/lib/ai-profile'
 
 const dollars = (v: number) => (v / 1_000_000).toFixed(6)

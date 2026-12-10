@@ -1,10 +1,11 @@
+import { uiAction } from '@/lib/ui-action'
 import { receiptClosingDifference } from '@/lib/logistics'
 import { weightQuantityError } from '@/lib/quantity'
 import { useState } from 'react'
 import { PackageOpen } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Field, inputCls } from '@/components/ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { num, parseNum } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { Shipment } from '@/lib/types'
@@ -133,8 +134,8 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
 
   const hasPendingWeight = purchase?.awaitsReceipt === true && s.items.some((item, index) =>
     item.quantityUnit === 'kg' && Math.round((item.qty - (receivedByItem.get(item.id) ?? 0) - (accepted[index] ?? 0)) * 1000) > 0)
-  const confirm = () => {
-    const res = receiveShipmentGoods(s.id, {
+  const confirm = async () => {
+    const res = (await receiveShipmentGoods(s.id, {
       operationId, previousReceiptId,
       lines: s.items.map((i) => {
         const r = row(i.id, i.qty, i.quantityUnit)
@@ -144,7 +145,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
       stockChoice: choice || undefined,
       allowExcess,
       closeWithDifference: hasPendingWeight && closeWithDifference,
-    })
+    }))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -272,7 +273,7 @@ export function ReceivingPanel({ s }: { s: Shipment }) {
             <Button small variant="ghost" onClick={() => { setOpen(false); setError('') }}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button small disabled={!mode || (hasPendingWeight && closeWithDifference && notes.trim().length < 3)} onClick={confirm}>
+            <Button small disabled={!mode || (hasPendingWeight && closeWithDifference && notes.trim().length < 3)} onClick={uiAction(confirm)}>
               {hasPendingWeight && closeWithDifference
                 ? t('Encerrar com diferença', 'Close with discrepancy')
                 : t('Confirmar recebimento', 'Confirm receipt')}

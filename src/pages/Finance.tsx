@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { originalMoney } from '@/lib/format'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { payrollNeedsProof,gatewaySalary } from '@/lib/payroll-payment'
@@ -12,7 +13,7 @@ import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountDisplayAmount, accountIsPartial, accountOutstanding, accountPaidAmount, accountTotalsForEnvironment, contactsForEnvironment } from '@/lib/selectors'
@@ -231,7 +232,7 @@ function AccountModal({ target, preset, onClose }: { target: Account | 'new' | n
           left={<EnvironmentBadge />}
           onCancel={onClose}
           submitDisabled={!(value > 0) || !description.trim() || !isValidIso(dueDate)}
-          onSubmit={() => {
+          onSubmit={uiAction(async () => {
             const c = data.contacts.find((x) => x.id === contactId)
             const payload = {
               description: description.trim(),
@@ -248,13 +249,13 @@ function AccountModal({ target, preset, onClose }: { target: Account | 'new' | n
               recurring: recurring || undefined,
             }
             if (editing) {
-              if (!updateAccount(editing.id, payload)) return
-            } else if (addAccount({ kind, ...payload }) === '') {
+              if (!(await updateAccount(editing.id, payload))) return
+            } else if ((await addAccount({ kind, ...payload })) === '') {
               return
             }
             draft.clear()
             onClose()
-          }}
+          })}
         />
       </div>
     </Modal>
@@ -276,7 +277,7 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
     if (!account || !(value > 0) || over) return
     if (account.source === 'purchase') {
       if (!await recordPurchaseCash(account.id,value)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
-    } else settleAccountPartial(account.id, value)
+    } else (await settleAccountPartial(account.id, value))
     toast.success(account.kind === 'payable' ? t('Pagamento parcial registrado.', 'Partial payment recorded.') : t('Recebimento parcial registrado.', 'Partial receipt recorded.'))
     onClose()
   }
@@ -419,7 +420,7 @@ export function Finance() {
           onClick={() => void (async () => {
             if (a.source === 'purchase') {
               if (!await recordPurchaseCash(a.id)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
-            } else settleAccount(a.id)
+            } else (await settleAccount(a.id))
             toast.success(a.kind === 'payable' ? t('Pagamento registrado no caixa.', 'Payment recorded in cash.') : t('Recebimento registrado no caixa.', 'Receipt recorded in cash.'))
           })()}
         >
@@ -449,7 +450,7 @@ export function Finance() {
       ) : null}
       <button
         aria-label={t('Cancelar conta', 'Cancel bill')}
-        onClick={() => cancelAccount(a.id)}
+        onClick={uiAction(async () => (await cancelAccount(a.id)))}
         className="flex size-9 items-center justify-center rounded-lg text-subtle hover:bg-fill/10 hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
       >
         <Trash2 size={15} />

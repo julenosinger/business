@@ -90,13 +90,15 @@ export function analysisContext(
         if (value.completeMinor !== null) rows[cap] = {monthlyPurchases:orders.length,purchaseValueMinor:String(value.completeMinor)}
         break
       }
-      case 'inventory':
+      case 'inventory': {
+        const value = stockValueForEnvironment(data, network)
         rows[cap] = {
           products: productsForEnvironment(data, network).length,
           belowMinimum: lowStockForEnvironment(data, network).length,
-          inventoryValueMinor: atomic(stockValueForEnvironment(data, network)),
+          ...(Number.isFinite(value) ? {inventoryValueMinor: atomic(value)} : {}),
         }
         break
+      }
       case 'logistics': {
         const shipments = shipmentsForEnvironment(data, network).filter((s) => s.orgId === org)
         rows[cap] = { shipments: shipments.length, delivered: shipments.filter((s) => s.status === 'delivered').length }

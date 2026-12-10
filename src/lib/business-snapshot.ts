@@ -79,11 +79,6 @@ export function snapshotReport(
   const prev = precedingPeriod(q.from, q.to)
   const has = (key: (typeof r.rows)[number]['key']) => tools[q.tool].keys.includes(key)
   const dataInPeriod = (date: string) => inPeriod(businessDate(date, data.settings.accountingTimeZone), period)
-  const atomic = (v: number) => {
-    const m = fromNumber(v, q.currency)
-    if (m === null) throw Error('invalid_indicator')
-    return m
-  }
   const list = accountsForEnvironment(data.accounts, 'mainnet').filter((a) => !a.canceledAt && a.status === 'open')
   function outstanding(key: 'receivable' | 'payable' | 'customerOpen' | 'supplier' | 'salaries', rows: typeof list) {
     const p = outstandingProjection(data,rows,today)
@@ -175,7 +170,7 @@ export function snapshotReport(
   if (q.tool === 'inventory') {
     const products = productsForEnvironment(data, 'mainnet'),
       refs = references(products)
-    setFinding(r, 'inventory', atomic(stockValueForEnvironment(data, 'mainnet')), refs)
+    setFinding(r, 'inventory', fromNumber(stockValueForEnvironment(data, 'mainnet'), q.currency), refs)
     setFinding(
       r,
       'stock',

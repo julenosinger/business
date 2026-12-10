@@ -75,7 +75,7 @@ function planSales(data: AppData): ReconItem[] {
       items.push({ ...base, status: 'requires_review', reason: 'no_evidence', drafts: [] })
       continue
     }
-    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, items: s.items, method: s.method, canceled: false, immediateReceipt: !!cashEntryId }, data.accounts.find((a) => a.id === s.accountId)?.currency ?? currency, { forceEnabled: true, imported: true })
+    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, cogsStatus: s.cogsStatus, items: s.items, method: s.method, canceled: false, immediateReceipt: !!cashEntryId }, data.accounts.find((a) => a.id === s.accountId)?.currency ?? currency, { forceEnabled: true, imported: true })
     if (!res.ok) {
       items.push({ ...base, status: 'requires_review', reason: res.reason, drafts: [] })
       continue

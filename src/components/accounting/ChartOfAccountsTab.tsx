@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { ListTree, Pencil, Plus, Power, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
@@ -5,7 +6,7 @@ import { toast } from 'sonner'
 import { Badge, Button, Field, Modal, inputCls } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { CLASS_LABELS, SUBTYPE_LABELS, explainLedger } from './messages'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { chartTree } from '@/lib/accounting/chart'
 import { SUBTYPES, accountUsage, classOfSubtype } from '@/lib/accounting/chart-ops'
 import type { AccountClass, AccountSubtype, LedgerAccount } from '@/lib/accounting/types'
@@ -48,11 +49,11 @@ function AccountModal({ target, onClose }: { target: LedgerAccount | 'new' | nul
     setSubtype(first ?? 'group')
     setParent('')
   }
-  const submit = () => {
+  const submit = async () => {
     const name = { pt: pt.trim(), en: en.trim() || pt.trim() }
     const r = editing
-      ? updateLedgerAccount(editing.code, { name, parent: parent || null, ...(lockType ? {} : { class: cls, subtype }) })
-      : createLedgerAccount({ code, class: cls, subtype, name, ...(parent ? { parent } : {}) })
+      ? (await updateLedgerAccount(editing.code, { name, parent: parent || null, ...(lockType ? {} : { class: cls, subtype }) }))
+      : (await createLedgerAccount({ code, class: cls, subtype, name, ...(parent ? { parent } : {}) }))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -93,7 +94,7 @@ function AccountModal({ target, onClose }: { target: LedgerAccount | 'new' | nul
       {error ? <p role="alert" className="mt-3 text-sm text-bad">{error}</p> : null}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button onClick={submit} disabled={!pt.trim() || (!editing && !code.trim())}>{t('Salvar', 'Save')}</Button>
+        <Button onClick={uiAction(submit)} disabled={!pt.trim() || (!editing && !code.trim())}>{t('Salvar', 'Save')}</Button>
       </div>
     </Modal>
   )
@@ -107,12 +108,12 @@ export function ChartOfAccountsTab() {
   const [notice, setNotice] = useState('')
   const tree = chartTree(ledger.chart)
 
-  const toggle = (a: LedgerAccount) => {
-    const r = setLedgerAccountActive(a.code, !a.active)
+  const toggle = async (a: LedgerAccount) => {
+    const r = (await setLedgerAccountActive(a.code, !a.active))
     setNotice(r.ok ? '' : explainLedger(r.errors))
   }
-  const remove = (a: LedgerAccount) => {
-    const r = deleteLedgerAccount(a.code)
+  const remove = async (a: LedgerAccount) => {
+    const r = (await deleteLedgerAccount(a.code))
     if (r.ok) toast.success(t('Conta excluída.', 'Account deleted.'))
     setNotice(r.ok ? '' : explainLedger(r.errors))
   }
@@ -162,10 +163,10 @@ export function ChartOfAccountsTab() {
                       <button type="button" onClick={() => setTarget(a)} aria-label={t(`Editar conta ${a.code}`, `Edit account ${a.code}`)} className="rounded-lg p-2 text-muted hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
                         <Pencil size={15} />
                       </button>
-                      <button type="button" onClick={() => toggle(a)} aria-label={a.active ? t(`Desativar conta ${a.code}`, `Deactivate account ${a.code}`) : t(`Ativar conta ${a.code}`, `Activate account ${a.code}`)} className="rounded-lg p-2 text-muted hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+                      <button type="button" onClick={uiAction(() => toggle(a))} aria-label={a.active ? t(`Desativar conta ${a.code}`, `Deactivate account ${a.code}`) : t(`Ativar conta ${a.code}`, `Activate account ${a.code}`)} className="rounded-lg p-2 text-muted hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
                         <Power size={15} />
                       </button>
-                      <button type="button" onClick={() => remove(a)} aria-label={t(`Excluir conta ${a.code}`, `Delete account ${a.code}`)} className="rounded-lg p-2 text-muted hover:bg-bad/10 hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+                      <button type="button" onClick={uiAction(() => remove(a))} aria-label={t(`Excluir conta ${a.code}`, `Delete account ${a.code}`)} className="rounded-lg p-2 text-muted hover:bg-bad/10 hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
                         <Trash2 size={15} />
                       </button>
                     </div>

@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { openingCandidates } from '@/lib/accounting/opening-stock'
 import { usdcFmt } from '@/lib/format'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
@@ -14,7 +15,7 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { RecoveryPanel } from './RecoveryPanel'
 import { EntryDrawer } from './EntryDrawer'
 import { explainLedger, reasonText } from './messages'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { appDataForEnvironment } from '@/lib/environment-scope'
 import { buildReconciliation, summarize, type ReconGroup, type ReconItem, type ReconState } from '@/lib/accounting/reconcile-center'
@@ -59,7 +60,7 @@ function AutoPostingPanel() {
               role="switch"
               aria-checked={flags[a.key]}
               aria-label={a.title()}
-              onClick={() => setLedgerAdapter(a.key, !flags[a.key])}
+              onClick={uiAction(async () => (await setLedgerAdapter(a.key, !flags[a.key])))}
               className={clsx('relative mt-0.5 h-6 w-11 shrink-0 rounded-full border border-line transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none', flags[a.key] ? 'bg-ok/60' : 'bg-fill/15')}
             >
               <span className={clsx('absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left] duration-150 motion-reduce:transition-none', flags[a.key] ? 'left-[22px]' : 'left-0.5')} />
@@ -122,9 +123,9 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
     setError('')
   }
   const pending = item?.state === 'pending' && item.refs.eventKey !== undefined
-  const send = (decision: 'confirmed' | 'failed' | 'dismissed') => {
+  const send = async (decision: 'confirmed' | 'failed' | 'dismissed') => {
     if (!item) return
-    const r = reviewLedgerItem({ itemKey: item.key, decision, note, ...(hash || url ? { evidence: { ...(hash ? { txHash: hash.trim() } : {}), ...(url ? { explorerUrl: url.trim() } : {}) } } : {}) })
+    const r = (await reviewLedgerItem({ itemKey: item.key, decision, note, ...(hash || url ? { evidence: { ...(hash ? { txHash: hash.trim() } : {}), ...(url ? { explorerUrl: url.trim() } : {}) } } : {}) }))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -160,11 +161,11 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
             <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
             {pending ? (
               <>
-                <Button variant="danger" onClick={() => send('failed')}>{t('Marcar como falha', 'Mark as failed')}</Button>
-                <Button onClick={() => send('confirmed')}>{t('Confirmar liquidação', 'Confirm settlement')}</Button>
+                <Button variant="danger" onClick={uiAction(() => send('failed'))}>{t('Marcar como falha', 'Mark as failed')}</Button>
+                <Button onClick={uiAction(() => send('confirmed'))}>{t('Confirmar liquidação', 'Confirm settlement')}</Button>
               </>
             ) : (
-              <Button onClick={() => send('dismissed')}>{t('Dispensar com nota', 'Dismiss with note')}</Button>
+              <Button onClick={uiAction(() => send('dismissed'))}>{t('Dispensar com nota', 'Dismiss with note')}</Button>
             )}
           </div>
         </>
@@ -184,13 +185,13 @@ function FeeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [paidFrom, setPaidFrom] = useState<FeePaidFrom>('usdc_gateway')
   const [date, setDate] = useState(today)
   const [error, setError] = useState('')
-  const submit = () => {
+  const submit = async () => {
     const minor = parseMinor(amount.trim().replace(',', '.'), 'USDC')
     if (minor === null || minor <= 0n) {
       setError(t('Informe o valor em USDC (até 6 casas).', 'Enter the amount in USDC (up to 6 decimals).'))
       return
     }
-    const r = registerLedgerFee({ source: { module: 'treasury', recordId: source.trim() }, kind, status, amountMinor: minor.toString(), currency: 'USDC', ...(rate.trim() ? { rate: rate.trim().replace(',', '.') } : {}), ...(ref.trim() ? { relatedRef: ref.trim() } : {}), paidFrom, accountingDate: date })
+    const r = (await registerLedgerFee({ source: { module: 'treasury', recordId: source.trim() }, kind, status, amountMinor: minor.toString(), currency: 'USDC', ...(rate.trim() ? { rate: rate.trim().replace(',', '.') } : {}), ...(ref.trim() ? { relatedRef: ref.trim() } : {}), paidFrom, accountingDate: date }))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -244,7 +245,7 @@ function FeeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
       {error ? <p role="alert" className="mt-3 text-sm text-bad">{error}</p> : null}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button onClick={submit} disabled={!source.trim()}>{t('Registrar', 'Record')}</Button>
+        <Button onClick={uiAction(submit)} disabled={!source.trim()}>{t('Registrar', 'Record')}</Button>
       </div>
     </Modal>
   )
@@ -277,8 +278,8 @@ export function ReconciliationTab() {
     setState(state === s ? '' : s)
     setPage(0)
   }
-  const confirmEstimated = (dedupeKey: string) => {
-    const r = confirmLedgerFee(dedupeKey, { accountingDate: today() })
+  const confirmEstimated = async (dedupeKey: string) => {
+    const r = (await confirmLedgerFee(dedupeKey, { accountingDate: today() }))
     if (r.ok) toast.success(t('Taxa confirmada e lançada.', 'Fee confirmed and posted.'))
     else toast.error(explainLedger(r.errors))
   }
@@ -379,7 +380,7 @@ export function ReconciliationTab() {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="num">{formatCurrency(Number(formatDecimal(BigInt(f.amountMinor), f.currency)), f.currency)}</span>
-                  {f.status === 'estimated' ? <Button variant="ghost" onClick={() => confirmEstimated(f.dedupeKey)}>{t('Confirmar', 'Confirm')}</Button> : null}
+                  {f.status === 'estimated' ? <Button variant="ghost" onClick={uiAction(() => confirmEstimated(f.dedupeKey))}>{t('Confirmar', 'Confirm')}</Button> : null}
                 </div>
               </li>
             ))}

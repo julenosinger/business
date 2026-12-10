@@ -5,7 +5,7 @@ import { transfer as transferEvent } from '@/lib/gateway-deposit-proof'
 import { needsReceiptVerification } from '@/lib/accounting/direct-receipt'
 import { toast } from 'sonner'
 import { config } from '@/config'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { t } from '@/lib/i18n'
 import { gatewayDirectRejectionMessage } from '@/lib/gateway-direct'
 import type { GatewayChainId } from '@/lib/gateway'
@@ -94,12 +94,12 @@ export function PaymentWatcher() {
         if (direct) {
           if (!await confirmDirect(hit.transactionHash)) continue
         } else {
-          actions.current.receiveRequest(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
+          await actions.current.receiveRequest(r.id, hit.transactionHash, hit.args.from ?? '', buildTxExplorerUrl(r.chainId, hit.transactionHash))
         }
         toast.success(t(`Pagamento recebido: ${r.description}`, `Payment received: ${r.description}`))
         return
       }
-      if (!ctl.signal.aborted) actions.current.updateRequest(r.id, { scannedTo: scannedTo.toString() })
+      if (!ctl.signal.aborted) await actions.current.updateRequest(r.id, { scannedTo: scannedTo.toString() })
     }
 
     const tick = async () => {

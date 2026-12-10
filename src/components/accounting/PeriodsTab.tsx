@@ -1,10 +1,11 @@
+import { uiAction } from '@/lib/ui-action'
 import { useMemo, useState } from 'react'
 import { CalendarClock, Lock, LockOpen, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, Modal, TableWrap, inputCls, td, th } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { explainLedger } from './messages'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { periodKeyOf, periodStatusOf } from '@/lib/accounting/engine'
 import type { PeriodStatus } from '@/lib/accounting/types'
@@ -21,9 +22,9 @@ function ReopenModal({ period, onClose }: { period: string | null; onClose: () =
   const { reopenAccountingPeriod } = useStore()
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
-  const submit = () => {
+  const submit = async () => {
     if (!period) return
-    const r = reopenAccountingPeriod(period, reason.trim())
+    const r = (await reopenAccountingPeriod(period, reason.trim()))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -46,7 +47,7 @@ function ReopenModal({ period, onClose }: { period: string | null; onClose: () =
       {error ? <p role="alert" className="mt-2 text-sm text-bad">{error}</p> : null}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button disabled={reason.trim().length < 3} onClick={submit}>{t('Reabrir', 'Reopen')}</Button>
+        <Button disabled={reason.trim().length < 3} onClick={uiAction(submit)}>{t('Reabrir', 'Reopen')}</Button>
       </div>
     </Modal>
   )
@@ -78,13 +79,13 @@ export function PeriodsTab() {
 
   const postingsIn = (key: string): number => data.ledger.journal.filter((j) => j.environment === network && periodKeyOf(j.accountingDate) === key).length
 
-  const doClose = (key: string) => {
-    const r = closeAccountingPeriod(key)
+  const doClose = async (key: string) => {
+    const r = (await closeAccountingPeriod(key))
     if (!r.ok) toast.error(explainLedger(r.errors))
     else toast.success(t(`Período ${monthTitle(key)} fechado. Lançamentos e estornos neste mês estão bloqueados.`, `Period ${monthTitle(key)} closed. Postings and reversals in this month are now blocked.`))
   }
-  const doReview = (key: string) => {
-    const r = setAccountingPeriodReview(key)
+  const doReview = async (key: string) => {
+    const r = (await setAccountingPeriodReview(key))
     if (!r.ok) toast.error(explainLedger(r.errors))
     else toast.success(t(`Período ${monthTitle(key)} marcado para revisão de fechamento.`, `Period ${monthTitle(key)} marked for closing review.`))
   }
@@ -129,10 +130,10 @@ export function PeriodsTab() {
                       <td className={`${td} text-right`}>
                         <div className="flex flex-wrap justify-end gap-1.5">
                           {status === 'open' ? (
-                            <Button small variant="ghost" onClick={() => doReview(key)}><ShieldCheck size={14} /> {t('Revisão', 'Review')}</Button>
+                            <Button small variant="ghost" onClick={uiAction(() => doReview(key))}><ShieldCheck size={14} /> {t('Revisão', 'Review')}</Button>
                           ) : null}
                           {status !== 'closed' ? (
-                            <Button small variant="subtle" onClick={() => doClose(key)}><Lock size={14} /> {t('Fechar', 'Close')}</Button>
+                            <Button small variant="subtle" onClick={uiAction(() => doClose(key))}><Lock size={14} /> {t('Fechar', 'Close')}</Button>
                           ) : (
                             <Button small variant="ghost" onClick={() => setReopen(key)}><LockOpen size={14} /> {t('Reabrir', 'Reopen')}</Button>
                           )}
@@ -158,8 +159,8 @@ export function PeriodsTab() {
                     <div className="mt-1"><Badge tone={meta.tone}>{meta.label()}</Badge> <span className="num text-xs text-subtle">· {postingsIn(key)} {t('lançamentos', 'postings')}</span></div>
                   </div>
                   <div className="flex gap-1.5">
-                    {status === 'open' ? <Button small variant="ghost" onClick={() => doReview(key)}><ShieldCheck size={14} /> {t('Revisão', 'Review')}</Button> : null}
-                    {status !== 'closed' ? <Button small variant="subtle" onClick={() => doClose(key)}><Lock size={14} /> {t('Fechar', 'Close')}</Button> : <Button small variant="ghost" onClick={() => setReopen(key)}><LockOpen size={14} /> {t('Reabrir', 'Reopen')}</Button>}
+                    {status === 'open' ? <Button small variant="ghost" onClick={uiAction(() => doReview(key))}><ShieldCheck size={14} /> {t('Revisão', 'Review')}</Button> : null}
+                    {status !== 'closed' ? <Button small variant="subtle" onClick={uiAction(() => doClose(key))}><Lock size={14} /> {t('Fechar', 'Close')}</Button> : <Button small variant="ghost" onClick={() => setReopen(key)}><LockOpen size={14} /> {t('Reabrir', 'Reopen')}</Button>}
                   </div>
                 </li>
               )

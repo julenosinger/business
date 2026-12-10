@@ -1,6 +1,6 @@
 import { outstandingProjection, reportingContext, include, projection, displayProjection, displayMinor, type FxLine, type Projection } from './reporting-fx'
 import { saleBreakdown, saleCostBreakdown } from './sale-pricing'
-import { inventoryValue } from './costing'
+import { inventoryInReportingCurrency } from './inventory-currency'
 import { accountOutstanding, accountPaidAmount } from './account-balances'
 export { accountOutstanding, accountPaidAmount }
 import { CAT_SALES, type Account, type AppData, type Environment } from './types'
@@ -56,7 +56,9 @@ export function kpis(data: AppData, p: Period): Kpis {
   for (const s of sales) {
     const source = ctx.saleSource(s)
     include(projections.revenue,ctx.convert(s.id,s.date,source,s.total))
-    include(projections.cogs,ctx.convert(s.id,s.date,source,s.cogs))
+    const cost = ctx.convert(s.id, s.date, source, s.cogs)
+    include(projections.cogs, s.cogsStatus === 'pending_review'
+      ? { ...cost, amount: '', minor: null, converted: null, issue: 'unverified_cost' } : cost)
   }
   for (const e of inRange) {
     const line = ctx.convert(e.id,e.date,ctx.entrySource(e),e.amount)
@@ -70,7 +72,7 @@ export function kpis(data: AppData, p: Period): Kpis {
   const opex = displayProjection(projections.opex)
   const r = projections.revenue.completeMinor, c = projections.cogs.completeMinor, e = projections.opex.completeMinor
   const gross = r !== null && c !== null ? r - c : null
-  const cogsIncomplete = inRange.some((e) => e.type === 'in' && categoryRequiresCogs(e.category) && e.sourceKind !== 'sale')
+  const cogsIncomplete = sales.some(s => s.cogsStatus === 'pending_review') || inRange.some((e) => e.type === 'in' && categoryRequiresCogs(e.category) && e.sourceKind !== 'sale')
   return {
     revenue, cogs, opex, cogsIncomplete, projections,
     grossProfit: displayMinor(gross,ctx.target), profit: displayMinor(gross !== null && e !== null ? gross - e : null,ctx.target),
@@ -85,7 +87,7 @@ export function cashBalance(data: AppData): number {
   return displayProjection(p)
 }
 
-export const stockValue = (data: AppData): number => inventoryValue(data.products, data.settings.currency)
+export const stockValue = (data: AppData): number => inventoryInReportingCurrency(data, data.products)
 
 export const lowStock = (data: AppData) => data.products.filter((p) => p.stock <= p.minStock)
 
@@ -250,7 +252,7 @@ export function topProducts(data: AppData, p: Period, limit = 8): Ranked[] {
   for (const sale of data.sales.filter(s => !s.canceledAt && inPeriod(s.date,p))) {
     const source = ctx.saleSource(sale)
     const prices = source.currency && saleBreakdown(sale.items,source.currency)
-    const costs = source.currency && saleCostBreakdown(sale.items,source.currency)
+    const costs = !sale.cogsStatus && source.currency ? saleCostBreakdown(sale.items,source.currency) : null
     // Converted cumulative subtotals allocate rounding in receipt order, including service lines.
     let price = 0n, cost = 0n, previousPrice = 0n, previousCost = 0n
     for (const [index,item] of sale.items.entries()) {

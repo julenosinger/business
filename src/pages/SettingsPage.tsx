@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { JuneSettings } from '@/components/chat/JuneSettings'
 import { useRef, useState } from 'react'
 import { Archive, Building2, Coins, Database, Download, FlaskConical, Landmark, ShieldCheck, Trash2, Upload } from 'lucide-react'
@@ -6,7 +7,7 @@ import { Button, Field, inputCls } from '@/components/ui'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { gatewayConfigFor, validateBeneficiary, resolveGatewayTreasury } from '@/lib/gateway-config'
 import { isSandbox } from '@/lib/environment-policy'
@@ -22,7 +23,7 @@ import type { CurrencyCode } from '@/lib/types'
 
 export function SettingsPage() {
   const [policyDocument,setPolicyDocument] = useState('')
-  const { data, recoverOperationalItem, updateSettings, resetAll, importData, clearSandboxData, loadSandboxDemo } = useStore()
+  const { data, snapshot, recoverOperationalItem, updateSettings, resetAll, importData, clearSandboxData, loadSandboxDemo } = useStore()
   const network = useNetwork()
   const fileRef = useRef<HTMLInputElement>(null)
   const [lastBackup, setLastBackup] = useState<number | null>(lastBackupAt())
@@ -51,7 +52,7 @@ export function SettingsPage() {
     }
   })()
 
-  const saveRecipient = () => {
+  const saveRecipient = async () => {
     const v = recipient.trim()
     if (v !== '') {
       const check = validateBeneficiary(v, network)
@@ -60,40 +61,40 @@ export function SettingsPage() {
         return
       }
     }
-    updateSettings({
+    (await updateSettings({
       treasuryRecipients: { ...(s.treasuryRecipients ?? {}), [network]: v },
-    })
+    }))
     toast.success(t('Beneficiário institucional salvo para este ambiente.', 'Institutional recipient saved for this environment.'))
   }
 
-  const saveLimit = () => {
+  const saveLimit = async () => {
     const v = parseNum(limitText)
     if (limitText.trim() === '') {
-      updateSettings({ approvalLimit: null })
+      (await updateSettings({ approvalLimit: null }))
       toast.success(t('Limite removido.', 'Limit removed.'))
     } else if (v > 0) {
-      updateSettings({ approvalLimit: v })
+      (await updateSettings({ approvalLimit: v }))
       toast.success(t('Limite salvo.', 'Limit saved.'))
     } else {
       toast.error(t('Informe um número maior que zero.', 'Enter a number greater than zero.'))
     }
   }
 
-  const saveRate = () => {
+  const saveRate = async () => {
     const v = parseNum(rate)
     if (rate.trim() === '') {
-      updateSettings({ usdcRate: null })
+      (await updateSettings({ usdcRate: null }))
       toast.success(t('Cotação removida.', 'Rate removed.'))
     } else if (v > 0) {
-      updateSettings({ usdcRate: v })
+      (await updateSettings({ usdcRate: v }))
       toast.success(t('Cotação salva.', 'Rate saved.'))
     } else {
       toast.error(t('Informe um número maior que zero.', 'Enter a number greater than zero.'))
     }
   }
 
-  const doExport = () => {
-    exportBackup(data)
+  const doExport = async () => {
+    exportBackup(await snapshot())
     setLastBackup(lastBackupAt())
     toast.success(t('Backup exportado. Guarde o arquivo em um lugar seguro.', 'Backup exported. Keep the file somewhere safe.'))
   }
@@ -111,10 +112,10 @@ export function SettingsPage() {
         `Restore this backup? Current data will be replaced by ${products} product(s), ${sales} sale(s) and ${accounts} bill(s).`,
       ),
     )
-    if (ok) importData(res.data)
+    if (ok) (await importData(res.data))
   }
 
-  const doClearTestnet = () => {
+  const doClearTestnet = async () => {
     // Re-verifica o ambiente no momento da execução (proteção contra troca de rede).
     if (!isSandbox(network)) {
       toast.error(t('A limpeza de dados de teste só está disponível na Testnet (Sandbox).', 'Test data clearing is only available on Testnet (Sandbox).'))
@@ -126,10 +127,10 @@ export function SettingsPage() {
         'Remove all Testnet records? Mainnet data, unclassified records and shared settings will be preserved.',
       ),
     )
-    if (ok) clearSandboxData()
+    if (ok) (await clearSandboxData())
   }
 
-  const doResetAll = () => {
+  const doResetAll = async () => {
     // Operação global destrutiva: exige backup automático + confirmação reforçada.
     const ok = window.confirm(
       t(
@@ -138,9 +139,9 @@ export function SettingsPage() {
       ),
     )
     if (!ok) return
-    exportBackup(data)
+    exportBackup(await snapshot())
     const confirm = window.confirm(t('Confirmar a exclusão total dos dados? Esta ação não pode ser desfeita após sair.', 'Confirm deleting all data? This cannot be undone after leaving.'))
-    if (confirm) resetAll()
+    if (confirm) (await resetAll())
   }
 
   return (
@@ -181,29 +182,29 @@ export function SettingsPage() {
             <PanelTitle icon={<Building2 size={18} />} title={t('Empresa', 'Company')} subtitle={t('Salvo automaticamente ao digitar', 'Saved automatically as you type')} />
             <div className="mt-4 space-y-3">
               <Field label={t('Nome da empresa', 'Company name')}>
-                <input className={inputCls} value={s.company} onChange={(e) => updateSettings({ company: e.target.value })} />
+                <input className={inputCls} value={s.company} onChange={uiAction(async (e) => (await updateSettings({ company: e.target.value })))} />
               </Field>
-              <CompanyRegistration key={JSON.stringify(s.businessRegistration)} value={s.businessRegistration} save={businessRegistration => updateSettings({ businessRegistration })} />
+              <CompanyRegistration key={JSON.stringify(s.businessRegistration)} value={s.businessRegistration} save={uiAction(async businessRegistration => (await updateSettings({ businessRegistration })))} />
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label={t('Filial', 'Branch')}>
-                  <input className={inputCls} value={s.branch} onChange={(e) => updateSettings({ branch: e.target.value })} />
+                  <input className={inputCls} value={s.branch} onChange={uiAction(async (e) => (await updateSettings({ branch: e.target.value })))} />
                 </Field>
                 <Field label={t('Responsável', 'Owner')}>
-                  <input className={inputCls} value={s.owner} onChange={(e) => updateSettings({ owner: e.target.value })} />
+                  <input className={inputCls} value={s.owner} onChange={uiAction(async (e) => (await updateSettings({ owner: e.target.value })))} />
                 </Field>
               </div>
               <Field label={t('Fuso horário contábil da empresa', 'Company accounting time zone')}>
-                <input className={inputCls} key={s.accountingTimeZone} defaultValue={s.accountingTimeZone || deviceTimeZone()} onBlur={(e) => {
+                <input className={inputCls} key={s.accountingTimeZone} defaultValue={s.accountingTimeZone || deviceTimeZone()} onBlur={uiAction(async (e) => {
                   const zone = e.target.value.trim()
-                  if (validTimeZone(zone)) updateSettings({ accountingTimeZone: zone })
+                  if (validTimeZone(zone)) (await updateSettings({ accountingTimeZone: zone }))
                   else {
                     toast.error(t('Informe um fuso IANA válido.', 'Enter a valid IANA time zone.'))
                     e.target.value = s.accountingTimeZone || deviceTimeZone()
                   }
-                }} />
+                })} />
               </Field>
               <Field label={t('Moeda contábil e de exibição', 'Accounting and display currency')} hint={t('Troca o símbolo e a moeda padrão de novos registros. Os valores já lançados não são convertidos e registros antigos mantêm a moeda em que foram feitos.', 'Changes the symbol and the default currency of new records. Existing amounts are not converted and old records keep the currency they were made in.')}>
-                <select className={inputCls} value={s.currency} onChange={(e) => updateSettings({ currency: e.target.value as CurrencyCode })}>
+                <select className={inputCls} value={s.currency} onChange={uiAction(async (e) => (await updateSettings({ currency: e.target.value as CurrencyCode })))}>
                   <option value="USDC">{t('USDC (Circle)', 'USDC (Circle)')}</option>
                   <option value="BRL">{t('Real (BRL)', 'Brazilian real (BRL)')}</option>
                   <option value="USD">{t('Dólar (USD)', 'US dollar (USD)')}</option>
@@ -229,10 +230,10 @@ export function SettingsPage() {
                 <p className="rounded-xl border border-line bg-fill/5 p-3 text-sm text-muted">{t('A moeda do app já é USDC, então não há cotação a definir: os valores em USDC seguem 1 para 1 com o app.', 'The app currency is already USDC, so there is no rate to set: USDC amounts map 1 to 1 with the app.')}</p>
               ) : (
               <form
-                onSubmit={(e) => {
+                onSubmit={uiAction(async (e) => {
                   e.preventDefault()
-                  saveRate()
-                }}
+                  await saveRate()
+                })}
               >
                 <Field
                   label={t(`Cotação: ${s.currency} por 1 USDC`, `Rate: ${s.currency} per 1 USDC`)}
@@ -246,10 +247,10 @@ export function SettingsPage() {
               </form>
               )}
               <form
-                onSubmit={(e) => {
+                onSubmit={uiAction(async (e) => {
                   e.preventDefault()
-                  saveLimit()
-                }}
+                  await saveLimit()
+                })}
               >
                 <Field
                   label={t('Limite de segurança (USDC)', 'Safety limit (USDC)')}
@@ -280,10 +281,10 @@ export function SettingsPage() {
                 </div>
               </Field>
               <form
-                onSubmit={(e) => {
+                onSubmit={uiAction(async (e) => {
                   e.preventDefault()
-                  saveRecipient()
-                }}
+                  await saveRecipient()
+                })}
               >
                 <Field
                   label={t('Beneficiário convencional (legado)', 'Conventional beneficiary (legacy)')}
@@ -366,7 +367,7 @@ export function SettingsPage() {
               {lastBackup ? `${t('Último backup', 'Last backup')}: ${new Date(lastBackup).toLocaleString(locale())}` : t('Nenhum backup feito ainda.', 'No backup made yet.')}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button onClick={doExport}>
+              <Button onClick={uiAction(doExport)}>
                 <Download size={16} /> {t('Exportar backup', 'Export backup')}
               </Button>
               <Button variant="ghost" onClick={() => fileRef.current?.click()}>
@@ -392,7 +393,7 @@ export function SettingsPage() {
               {t('A exclusão total é definitiva e exige confirmação reforçada. Para dados de demonstração, use as ferramentas Sandbox na Testnet.', 'Full deletion is permanent and requires reinforced confirmation. For demo data, use the Sandbox tools on Testnet.')}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <Button variant="danger" onClick={doResetAll}>
+              <Button variant="danger" onClick={uiAction(doResetAll)}>
                 <Trash2 size={16} /> {t('Apagar tudo', 'Delete everything')}
               </Button>
             </div>
@@ -407,17 +408,17 @@ export function SettingsPage() {
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
                   variant="subtle"
-                  onClick={() => {
+                  onClick={uiAction(async () => {
                     if (window.confirm(t('Carregar dados demonstrativos na Testnet? Os dados da Mainnet e não classificados serão preservados.', 'Load demo data into Testnet? Mainnet and unclassified data will be preserved.'))) {
-                      loadSandboxDemo()
+                      (await loadSandboxDemo())
                     }
-                  }}
+                  })}
                 >
                   <Database size={16} /> {t('Dados demonstrativos', 'Demo data')}
                 </Button>
                 <Button
                   variant="danger"
-                  onClick={doClearTestnet}
+                  onClick={uiAction(doClearTestnet)}
                 >
                   <Trash2 size={16} /> {t('Limpar dados da Testnet', 'Clear Testnet data')}
                 </Button>

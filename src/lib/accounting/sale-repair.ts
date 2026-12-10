@@ -9,7 +9,7 @@ import type { EventDraft } from './types'
 export function saleRepairPlans(data: AppData) {
   const ledger = data.ledger
   return data.sales.flatMap((sale) => {
-    if (sale.environment !== 'mainnet' || sale.method !== 'usdc' || sale.canceledAt || !sale.accountId) return []
+    if (sale.cogsStatus || sale.environment !== 'mainnet' || sale.method !== 'usdc' || sale.canceledAt || !sale.accountId) return []
     const account = data.accounts.find((a) => a.id === sale.accountId && a.source === 'sale' && a.sourceId === sale.id &&
       a.kind === 'receivable' && a.currency === 'USDC' && a.environment === sale.environment && a.amount === sale.total)
     const originals = ledger.events.filter((e) => e.type === 'sale.recorded' && e.source.recordId === sale.id && activeJournal(ledger, e))

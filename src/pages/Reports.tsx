@@ -1,3 +1,4 @@
+import { costCurrency } from '@/lib/inventory-currency'
 import { reportingContext } from '@/lib/reporting-fx'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { BRAND_NAME } from '@/lib/brand'
@@ -12,7 +13,7 @@ import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { periodFor, rangeTabs } from '@/pages/Accounting'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, productsForEnvironment, salesForEnvironment, topProductsForEnvironment } from '@/lib/selectors'
 import { marginPercent, fmtDate, downloadCsv, money, num } from '@/lib/format'
@@ -47,7 +48,7 @@ export function Reports() {
       run: () =>
         downloadCsv('sales.csv', [
           [t('Data', 'Date'), t('Cliente', 'Customer'), t('Pagamento', 'Payment'), 'Total', t('Custo', 'Cost'), t('Moeda','Currency')],
-          ...liveSales.map((s) => [fmtDate(s.date), s.customerName, s.method, s.total, s.cogs, fx.saleSource(s).currency ?? "?"]),
+          ...liveSales.map((s) => [fmtDate(s.date), s.customerName, s.method, s.total, s.cogsStatus ? t('CMV pendente', 'COGS pending') : s.cogs, fx.saleSource(s).currency ?? "?"]),
         ]),
     },
     {
@@ -57,8 +58,8 @@ export function Reports() {
       disabled: scopedProducts.length === 0,
       run: () =>
         downloadCsv('inventory.csv', [
-          ['SKU', t('Produto', 'Product'), t('Categoria', 'Category'), t('Estoque', 'Stock'), t('Mínimo', 'Minimum'), t('Custo', 'Cost'), t('Preço', 'Price')],
-          ...scopedProducts.map((p) => [p.sku, p.name, p.category, p.stock, p.minStock, p.cost, p.price]),
+          ['SKU', t('Produto', 'Product'), t('Categoria', 'Category'), t('Estoque', 'Stock'), t('Mínimo', 'Minimum'), t('Custo', 'Cost'), t('Moeda do custo','Cost currency'), t('Preço', 'Price')],
+          ...scopedProducts.map((p) => [p.sku, p.name, p.category, p.stock, p.minStock, costCurrency(data,p) ? p.cost : '', costCurrency(data,p) ?? '?', p.price]),
         ]),
     },
     {
