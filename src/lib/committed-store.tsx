@@ -248,10 +248,12 @@ export function useCommittedStore(): DurableStore {
 }
 
 /** Explicit local operator confirmation. The provider has no access to this command. */
-export async function confirmEnterprise(plan: import('./enterprise/actions').Plan) {
+export async function confirmEnterprise(plan: import('./enterprise/actions').Plan, authorizeProvider?:()=>Promise<string>) {
+  if (plan.provider && !authorizeProvider) throw Error('denied')
   const { stageAction, verifyPlan } = await import('./enterprise/actions')
   const run = async () => {
     const base = await readState()
+    const providerActor = plan.provider ? await authorizeProvider!() : undefined
     const prior = verifyPlan(base, plan)
     if (prior) return prior
     const draft = { current: base.data }
@@ -262,7 +264,7 @@ export async function confirmEnterprise(plan: import('./enterprise/actions').Pla
     const action = JSON.parse(plan.serialized) as import('./enterprise/actions').EnterpriseAction
     const records = stageAction(commands, action, plan.id)
     const receipt: import('./enterprise/actions').EnterpriseReceipt = {
-      id:plan.id,scope:plan.scope,actor:plan.actor,environment:'mainnet',revision:base.revision+1,
+      ...(plan.provider?{providerActor,providerRequest:plan.provider.request}:{}),id:plan.id,scope:plan.scope,actor:plan.actor,environment:'mainnet',revision:base.revision+1,
       generation:base.generation,date:new Date().toISOString(),permission:'copilot.execute',digest:plan.digest,records,action,
     }
     const next = await commitState(base, {...draft.current, enterpriseReceipts:[...(base.data.enterpriseReceipts??[]),receipt]})

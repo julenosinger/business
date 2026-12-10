@@ -15,7 +15,7 @@ export type EnterpriseAction =
 
 export interface EnterpriseReceipt {
   id: string; scope: string; actor: string; environment: 'mainnet'; revision: number; generation: number
-  date: string; permission: 'copilot.execute'; digest: string; records: string[]; action: EnterpriseAction
+  providerActor?: string; providerRequest?: string; date: string; permission: 'copilot.execute'; digest: string; records: string[]; action: EnterpriseAction
 }
 export const enterpriseTools = {
   reports: { level: 1 }, documents: { level: 2 }, inventoryProposal: { level: 2 },
@@ -81,17 +81,18 @@ export function stageAction(store:Store,a:EnterpriseAction,id:string):string[]{
   const purchase=store.snapshot().purchases.find(p=>p.intentId===id)
   if(!purchase)throw Error('action');return [purchase.id]
 }
-export interface Plan {id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
+export interface Plan {provider?:{request:string;conversation:string};id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
 export async function sha(input:Uint8Array<ArrayBuffer>|string){
   const hash=await crypto.subtle.digest('SHA-256',typeof input==='string'?new TextEncoder().encode(input):input)
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
 }
 const issued=new WeakSet<Plan>()
-export async function review(base:CommittedState,scope:string,action:EnterpriseAction):Promise<Plan>{
+export async function review(base:CommittedState,scope:string,action:EnterpriseAction,provider?:Plan['provider']):Promise<Plan>{
   if(getNetwork()!=='mainnet'||currentScope(base.data)!==scope||!base.data.settings.owner?.trim()||!can('owner','copilot.execute'))throw Error('denied')
   checkAction(base.data,action)
   const serialized=JSON.stringify(action)
-  const plan=Object.freeze({id:crypto.randomUUID(),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest:await sha(serialized)})
+  const id=provider?'june-'+await sha(JSON.stringify([scope,provider.conversation,provider.request])):crypto.randomUUID()
+  const plan=Object.freeze({id,...(provider?{provider:Object.freeze({...provider})}:{}),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest:await sha(serialized)})
   issued.add(plan);return plan
 }
 export function verifyPlan(base:CommittedState,p:Plan){

@@ -21,11 +21,12 @@ const bundle = await build({
   write: false,
   target: 'es2022',
 })
-const origin = 'https://abcdef12.global-business-os-746.pages.dev',
+let origin = 'https://abcdef12.global-business-os-746.pages.dev',
   model = 'fixture/local',
   secret = randomUUID() + randomUUID()
 let providerCalls = 0
-const runtime = (branch = 'work/ai-intelligence-2.2-june-cloudflare') =>
+let reply = 'Synthetic integration response'
+const runtime = (branch = 'work/ai-intelligence-2.2-june-cloudflare', pilot?:number) =>
   new Miniflare({
     modules: true,
     script: bundle.outputFiles[0].text,
@@ -40,6 +41,8 @@ const runtime = (branch = 'work/ai-intelligence-2.2-june-cloudflare') =>
       JUNE_API_KEY: 'synthetic-only',
       JUNE_DEFAULT_MODEL: model,
       JUNE_API_BASE_URL: 'https://api.blockchain.info/ai/api/v1',
+      AI_PILOT_MAX_MICRO_USD: String(pilot ?? 0),
+      AI_PILOT_MAX_REQUESTS: '2',
       JUNE_MODEL_POLICY: JSON.stringify({ [model]: 1000 }),
     },
     outboundService: (req:Request) => {
@@ -48,7 +51,7 @@ const runtime = (branch = 'work/ai-intelligence-2.2-june-cloudflare') =>
       assert.equal(req.url, 'https://api.blockchain.info/ai/api/v1/chat/completions')
       providerCalls++
       return Response.json({
-        choices: [{ message: { content: 'Synthetic integration response' } }],
+        choices: [{ finish_reason:'stop',message: { content: reply } }],
         usage: { prompt_tokens: 24, completion_tokens: 4 },
       })
     },
@@ -125,6 +128,50 @@ try {
   assert.equal((await post('chat',accepted)).status,503)
   assert.equal(providerCalls,1)
   console.log('Integration branch: JSON status 200, release header, local_reports_only and chat 503 with synthetic bindings.')
+
+  await worker.dispose()
+  const branch = 'work/ai-intelligence-2.3d-june-cloudflare'
+  worker = runtime(branch,2000)
+  assert.equal(((await (await worker.dispatchFetch(origin+'/api/copilot/status')).json()) as JuneStatus).state,'local_reports_only')
+  await worker.dispose()
+  origin = 'https://isolated.estockmerge-ai-preview.pages.dev'
+  worker = runtime(branch)
+  const zeroLogin=await post('login',{secret})
+  assert.match(zeroLogin.headers.get('set-cookie')??'',/Secure; HttpOnly; SameSite=Strict/)
+  cookie=zeroLogin.headers.get('set-cookie')!.split(';')[0]
+  assert.equal((await post('chat',{...input,id:randomUUID()})).status,429)
+  assert.equal(providerCalls,1)
+  await worker.dispose()
+  worker=runtime(branch,2000)
+  const fresh=await worker.getD1Database('AI_DB')
+  const migration=await readFile(new URL('../infra/ai-preview/002-proposals.sql',import.meta.url),'utf8')
+  for(let pass=0;pass<2;pass++)for(const statement of migration.replace(/^--.*$/gm,'').split(';').map(s=>s.trim()).filter(Boolean))
+    await fresh.prepare(statement).run()
+  await fresh.prepare("UPDATE ai_members SET capabilities=? WHERE user_id='operator'").bind('["sales","inventory"]').run()
+  await fresh.prepare("UPDATE ai_policy SET daily=2000,monthly=2000 WHERE tenant='fixture'").run()
+  const action={kind:'customer',name:'Synthetic merchant',email:''}
+  reply=JSON.stringify({version:1,action})
+  const turn={...input,id:randomUUID(),message:'Prepare customer',context:{...ctx,agent:'general',mode:'general'},reviewPoint:{revision:8,generation:1}}
+  const result=await post('chat',turn)
+  assert.equal(result.status,200,await result.clone().text())
+  assert.equal(providerCalls,2)
+  const digest=createHash('sha256').update(JSON.stringify(action)).digest('hex')
+  const auth={id:turn.id,conversation:turn.conversation,workspace:'fixture',org:'fixture',environment:'mainnet',point:turn.reviewPoint,digest}
+  assert.equal((await post('authorize',auth)).status,403)
+  await fresh.prepare('INSERT INTO ai_action_grants VALUES(?,?)').bind(createHash('sha256').update(secret).digest('hex'),'customer').run()
+  assert.equal((await post('authorize',auth)).status,200)
+  assert.equal((await post('authorize',{...auth,commitDigest:digest})).status,200)
+  assert.equal((await post('authorize',{...auth,commitDigest:digest})).status,200)
+  assert.equal((await post('authorize',{...auth,commitDigest:'0'.repeat(64)})).status,409)
+  for (const extra of [{org:'foreign'},{workspace:'foreign'},{digest:'0'.repeat(64)},{point:{...auth.point,revision:9}},{id:'forged'},{environment:'testnet'}])
+    assert.equal((await post('authorize',{...auth,...extra})).status,403)
+  assert.equal((await post('chat',{...turn,id:randomUUID()})).status,429)
+  assert.equal(providerCalls,2)
+  await fresh.prepare('DELETE FROM ai_action_grants').run()
+  assert.equal((await post('authorize',auth)).status,403)
+  await fresh.prepare('UPDATE ai_sessions SET expires=0').run()
+  assert.equal((await post('authorize',auth)).status,401)
+  console.log('2.3D disposable D1: shared project isolation, zero budget, migration replay, cumulative prior reservations, membership, scoped proposal, explicit grant, stale revision, revocation and expiration passed.')
 
 } finally {
   await worker.dispose()

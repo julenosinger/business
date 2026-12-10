@@ -18,8 +18,8 @@ const button='rounded border border-line px-3 py-2 text-sm text-ink hover:bg-fil
 const caption=(f:Field)=>getLang()==='pt'?columns[f][1]:columns[f][0]
 const msg=(e:unknown)=>message(e instanceof Error?e.message:'storage')
 type Submit=(action:EnterpriseAction)=>void
-function Grid({sheet,data,source,submit}:{sheet:Sheet;data:AppData;source:string;submit:Submit}){
-  const [header,setHeader]=useState(true),[mapping,setMapping]=useState(()=>mapHeaders(sheet.rows[0]??[]))
+export function Grid({sheet,data,source,submit,suggested}:{suggested?:(Field|'')[];sheet:Sheet;data:AppData;source:string;submit:Submit}){
+  const [header,setHeader]=useState(true),[mapping,setMapping]=useState(()=>suggested??mapHeaders(sheet.rows[0]??[]))
   const [loc,setLoc]=useState<NumericLocale>(getLang()),[rows,setRows]=useState(sheet.rows)
   const [choices,setChoices]=useState<Record<number,boolean>>({}),[page,setPage]=useState(0)
   const mapped:Row[]=rows.slice(header?1:0).map(cells=>Object.fromEntries(mapping.flatMap((field,i)=>field?[[field,cells[i]??'']]:[])))
@@ -55,7 +55,7 @@ function BusinessForm({data,submit}:{data:AppData;submit:Submit}){
     {kind!=='inventory'&&<button className={button} onClick={()=>submit(contact?{kind:kind,name,email}:{kind:kind as 'sale'|'purchase',product,party,quantity:qty,unitPrice:price,due})}>{t('Preparar operação','Prepare operation')}</button>}
   </section>
 }
-export function EnterpriseDesk({scope,thread}:{scope:string;thread:string}){
+export function EnterpriseDesk({scope,thread,onExcerpt}:{scope:string;thread:string;onExcerpt?:(text:string)=>void}){
   const {data}=useCommittedStore(),[open,setOpen]=useState(false),[docs,setDocs]=useState<Attachment[]>([]),[selected,setSelected]=useState(''),[sheet,setSheet]=useState(0),[query,setQuery]=useState('')
   const [tab,setTab]=useState('docs'),[plan,setPlan]=useState<Plan|null>(null),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false)
   const alive=useRef(true),inFlight=useRef(false)
@@ -145,9 +145,24 @@ export function EnterpriseDesk({scope,thread}:{scope:string;thread:string}){
     {retryFile&&!unavailable&&<button className={button} onClick={()=>{if(retryFile)void upload([retryFile])}}>{t('Tentar novamente','Retry')}</button>}
     {docs.map(d=><div key={d.id} className="flex items-center justify-between gap-2"><button disabled={unavailable} className="min-w-0 truncate disabled:opacity-50" onClick={()=>{setSelected(d.id);setSheet(0);setQuery('')}}>{d.name} · {d.format.toUpperCase()} · {d.size} B</button><button className={button} disabled={busy||state.phase==='removing'||state.phase==='saving'} aria-label={t('Remover','Remove')+' '+d.name} onClick={()=>void remove(d)}>{t('Remover','Remove')}</button></div>)}
     {doc&&!working&&<section className="space-y-3" key={doc.id}><p className="break-all">{doc.name} · SHA-256 {doc.id}</p>
+    {onExcerpt && <Excerpt key={doc.id+':'+sheet} doc={doc} sheet={sheet} share={text=>{close();onExcerpt(text)}}/>}
     {!doc.sheets.length?<><label>{t('Buscar trechos no documento','Find passages in the document')} <input className={input} value={query} onChange={e=>setQuery(e.target.value)}/></label><pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words">{doc.text.split(/\n|(?<=[.!?])\s+/).filter(s=>s.trim()&&s.toLowerCase().includes(query.toLowerCase().trim())).slice(0,10).join('\n').slice(0,4000)||t('Nenhum trecho encontrado','No matching passage')}</pre></>:<>
     <select aria-label={t('Planilha','Worksheet')} className={input} value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{doc.sheets.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
     {doc.sheets[sheet]&&<Grid key={doc.id+sheet} sheet={doc.sheets[sheet]} data={data} submit={prepare} source={doc.id}/>}</>}</section>}
     </>}</>}
     </div></Modal></div>
+}
+
+function Excerpt({doc,sheet,share}:{doc:Attachment;sheet:number;share:(value:string)=>void}){
+  const [text,setText]=useState('')
+  const source=doc.sheets.length ? JSON.stringify(doc.sheets[sheet]?.rows[0]??[]) : doc.text
+  return <section className="grid gap-1">
+    <label>{t('Trecho para análise externa pela June','Excerpt for external analysis by June')}
+      <textarea className={input+' block w-full'} maxLength={1200} value={text} onChange={e=>setText(e.target.value)}/>
+    </label>
+    {doc.sheets.length>0 && source.length<=1200 && <button className={button} onClick={()=>setText(source)}>{t('Usar apenas os cabeçalhos','Use column headers only')}</button>}
+    <p>{t('Copie apenas o trecho necessário ou o cabeçalho. Confira os dados antes de enviar a mensagem à June.','Copy only the required excerpt or header. Review the data before sending the message to June.')}</p>
+    <button className={button} disabled={!text.trim()||!source.includes(text)} onClick={()=>share((doc.sheets.length?t('Sugira o mapeamento das colunas para revisão.','Suggest column mapping for review.'):t('Analise este trecho autorizado.','Analyze this authorized excerpt.'))+' '+JSON.stringify({source:doc.id.slice(0,24),...(doc.sheets.length?{sheetIndex:sheet}:{}),excerpt:text}))}>
+      {t('Autorizar trecho e revisar mensagem','Authorize excerpt and review message')}</button>
+  </section>
 }

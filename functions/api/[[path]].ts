@@ -16,6 +16,7 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     const upstream=await forwardApi({env,request:new Request(new URL('/api/ai/tools/run',incoming),{method:'POST',headers,body:JSON.stringify(q)})},send)
     return upstream.ok ? await upstream.json() : null
   })
+  if (incoming.hostname.endsWith('.estockmerge-ai-preview.pages.dev')) return fail(503,'backend_not_configured')
   const origin = request.headers.get('origin')
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && origin && origin !== incoming.origin) return fail(403, 'origin_mismatch')
   const activationBranch = 'work/erp-2.0.1a.5.1-backend-activation'

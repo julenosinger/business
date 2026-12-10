@@ -17,7 +17,7 @@ export const juneLabels = (state: JuneStatus['state'] | 'connecting') =>
     policy_required: t('Aguardando política de uso', 'Usage policy required'),
   })[state]
 export function junePreview() {
-  return typeof location !== 'undefined' && location.hostname.endsWith('.global-business-os-746.pages.dev')
+  return typeof location !== 'undefined' && (location.hostname.endsWith('.global-business-os-746.pages.dev') || location.hostname.endsWith('.estockmerge-ai-preview.pages.dev'))
 }
 export async function probeJune(): Promise<JuneStatus | null> {
   if (!junePreview()) return null
@@ -66,7 +66,7 @@ export async function juneChat(
     credentials: 'same-origin',
     signal,
     headers: { 'content-type': 'application/json', 'x-gbos-csrf': '1' },
-    body: JSON.stringify({ id, conversation, message, context, report }),
+    body: JSON.stringify({ id, conversation, message, context, report, reviewPoint:options.reviewPoint }),
   })
   if (!r.headers.get('content-type')?.includes('application/x-ndjson')) {
     const result: unknown = await r.json()

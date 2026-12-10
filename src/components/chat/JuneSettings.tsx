@@ -78,6 +78,9 @@ function ProviderSettings({ scope }: { scope: string }) {
     <TCard className="space-y-3 p-4 sm:p-5">
       <h2 className="display text-base font-semibold">{t('Provedores de IA', 'AI providers')}</h2>
       <p className="text-sm">June · {juneLabels(ready ? (status?.state ?? 'local_reports_only') : 'connecting')}</p>
+      {status?.pilot && <p className="text-xs text-muted">
+        {t('Teto cumulativo do piloto','Cumulative pilot ceiling')} · USD {dollars(status.pilot.maxMicroUsd)} · {status.pilot.maxRequests} {t('solicitações','requests')}
+      </p>}
       {status?.catalogAt && (
         <p className="text-xs text-muted">
           {t('Catálogo verificado', 'Catalogue checked')} · {new Date(status.catalogAt).toLocaleString()}
@@ -92,6 +95,7 @@ function ProviderSettings({ scope }: { scope: string }) {
             {status.models.map((m) => (
               <li className="break-all" key={m.id}>
                 {m.id} · {m.eligible ? t('Habilitado', 'Enabled') : t('Fora da política', 'Outside policy')}
+                {status.interactive && <span> · {t('Tarifa, contexto e suporte nativo a ferramentas não verificados','Pricing, context window and native tool support unverified')}</span>}
               </li>
             ))}
           </ul>

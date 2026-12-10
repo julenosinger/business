@@ -1,3 +1,7 @@
+import { readState } from '@/lib/erp-persistence'
+import { parseProposal } from '@/lib/enterprise/june-proposal'
+import { ProviderAction } from '@/components/chat/ProviderAction'
+import { Fragment } from 'react'
 import { EnterpriseDesk } from '@/components/chat/EnterpriseDesk'
 import { BusinessToolsPanel } from '@/components/chat/BusinessToolsPanel'
 import { currentScope } from '@/lib/ai-profile'
@@ -11,7 +15,7 @@ import { ConversationSidebar } from '@/components/chat/ConversationSidebar'
 import { ChatMessage } from '@/components/chat/ChatMessage'
 import { ChatComposer } from '@/components/chat/ChatComposer'
 import { ChatEmptyState } from '@/components/chat/ChatEmptyState'
-import { useChat } from '@/lib/chat'
+import { chatWorkspace, useChat } from '@/lib/chat'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { allowedScopes } from '@/lib/ai-contract'
 import { canAnalyze, useAgentWorkspace, useRoutingPreference } from '@/lib/agent-workspace'
@@ -69,6 +73,7 @@ function Copilot() {
   // Desktop: histórico fixo ao lado (recolhível). Tablet e celular: gaveta sobreposta.
   const inline = vp === 'desktop'
   const [reports, setReports] = useState(() => new URLSearchParams(location.search).get('mode') === 'tools')
+  const [offerAction,setOfferAction]=useState(false)
   const [composer, setComposer] = useState('')
   const [focusTick, setFocusTick] = useState(0)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -131,7 +136,7 @@ function Copilot() {
     return () => window.removeEventListener('keydown', onKey)
   }, [drawerOpen])
 
-  const send = (text: string, retryId?: string) => {
+  const send = async (text: string, retryId?: string) => {
     if (!permitted || responding) return
     try {
       const context=analysisContext(
@@ -145,7 +150,11 @@ function Copilot() {
           },
           caps,
         )
-      chat.send(text, context, retryId, status.june ? reportForCopilot(data,context):undefined)
+      const state = offerAction && status.june?.interactive && selection==='general' ? await readState() : undefined
+      if(state && (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
+      chat.send(text, context, retryId, status.june ? reportForCopilot(data,context):undefined,
+        state ? {revision:state.revision,generation:state.generation} : undefined)
+      setOfferAction(false)
       setContextError(false)
     } catch {
       setContextError(true)
@@ -452,11 +461,11 @@ function Copilot() {
                       !responding &&
                       (!m.at.includes('T') || checkedAt - Date.parse(m.at) > 60_000)
                     const previous = active.messages[i - 1]
+                    const proposal = status.june?.interactive && status.june.authenticated && status.june.org===org && status.june.workspace===scope && selection==='general' && m.role==='assistant' && m.status==='done' && m.receipt?.provider==='june' ? parseProposal(m.text) : null
                     const retryable =
                       interrupted || m.status === 'error' || m.status === 'unavailable' || m.status === 'cancelled'
                     return (
-                      <ChatMessage
-                        key={m.id}
+                      <Fragment key={m.id}><ChatMessage
                         now={checkedAt}
                         message={
                           interrupted
@@ -465,10 +474,10 @@ function Copilot() {
                         }
                         onRetry={
                           retryable && permitted && !responding && previous?.role === 'user'
-                            ? () => send(previous.text, m.id)
+                            ? () => void send(previous.text, m.id)
                             : undefined
                         }
-                      />
+                      />{proposal && m.receipt && <ProviderAction action={proposal} request={m.receipt.id} conversation={active.id} scope={scope} org={org}/>}</Fragment>
                     )
                   })}
                 </div>
@@ -488,11 +497,12 @@ function Copilot() {
               )}
             </div>
 
-            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'}/>}
+            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'} onExcerpt={chat.activeId && permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
+            {selection==='general' && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
             <ChatComposer
               value={composer}
               onChange={setComposer}
-              onSend={send}
+              onSend={text=>void send(text)}
               focusTick={focusTick}
               disabled={responding}
               sendAvailable={permitted}
