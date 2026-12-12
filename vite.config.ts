@@ -3,7 +3,14 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
-export default defineConfig({
+import { sandboxBuild, sandboxPlugin, localBranch } from './checkoutarc/build'
+
+export default defineConfig(({ mode }) => sandboxBuild(mode, process.env, localBranch) ? {
+  plugins: [sandboxPlugin()],
+  build: { copyPublicDir: false },
+  preview: { host: '127.0.0.1', cors: false },
+  server: { host: '127.0.0.1', cors: false },
+} : {
   plugins: [react(), nodePolyfills()],
   resolve: {
     alias: {

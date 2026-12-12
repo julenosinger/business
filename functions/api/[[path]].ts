@@ -1,3 +1,4 @@
+import { isCheckoutPreview, isolatedApi } from '../../checkoutarc/isolation'
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
   request: Request
@@ -9,6 +10,7 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     status, headers: { 'cache-control': 'no-store' },
   })
   const incoming = new URL(request.url)
+  if (isCheckoutPreview(env.CF_PAGES_BRANCH)) return isolatedApi(request)
   const origin = request.headers.get('origin')
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && origin && origin !== incoming.origin) return fail(403, 'origin_mismatch')
   let upstream: URL
