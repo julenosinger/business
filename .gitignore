@@ -19,3 +19,5 @@ business-os-backup*.json
 *.sqlite-*
 *.db
 *.db-*
+
+checkoutarc-4c.sqlite*
