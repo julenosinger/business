@@ -8,6 +8,25 @@ import { stagingOrganization, stagingOrigin } from '../src/lib/staging-realm'
 import { LedgerDb } from './db'
 import type { LoginUser } from './login'
 
+export const volume = '/data/staging.sqlite'
+export function checkHost(env: NodeJS.ProcessEnv, mounts: string) {
+  const target = mounts
+    .split('\n')
+    .map((line) => line.split(' '))
+    .filter((fields) => fields[4] === '/data')
+  if (
+    env.GBOS_DEPLOYMENT !== 'staging' ||
+    env.GBOS_DB_PATH !== volume ||
+    !/^[a-f0-9]{40}$/.test(env.GBOS_RELEASE ?? '') ||
+    env.GBOS_RELEASE !== env.RENDER_GIT_COMMIT ||
+    env.RENDER_EXTERNAL_HOSTNAME !== 'estockmerge-bun-staging.onrender.com' ||
+    target.length !== 1 ||
+    !target[0][5]?.split(',').includes('rw') ||
+    / - (tmpfs|ramfs|overlay) /.test(target[0].join(' '))
+  )
+    throw Error('unverified_staging_host')
+}
+
 export function initializeStaging(path: string) {
   if (!isAbsolute(path) || !path.endsWith('/staging.sqlite')) throw Error('invalid_staging_path')
   closeSync(openSync(path, 'wx', 0o600))
@@ -52,6 +71,11 @@ export function checkStaging(env: NodeJS.ProcessEnv, users: LoginUser[]) {
     env.GBOS_COOKIE_SECURE !== '1' ||
     env.GBOS_LOGIN_SECRET ||
     env.GBOS_ALLOW_MEMORY ||
+    env.GBOS_AI_WORKSPACE_ID ||
+    env.GBOS_AI_TOOL_AGENTS ||
+    env.AI_PILOT_ACCESS ||
+    env.AI_PILOT_SPEND ||
+    (env.RENDER_GIT_COMMIT !== undefined && env.RENDER_GIT_COMMIT !== env.GBOS_RELEASE) ||
     env.GBOS_AI_PROVIDER ||
     env.GBOS_AI_API_KEY ||
     env.JUNE_API_KEY ||

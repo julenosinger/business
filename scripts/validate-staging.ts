@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { build } from 'esbuild'
 interface StageResponse extends Response {
   json(): Promise<{
+    provider: string | null
     state: string
     source: string
     release: string
@@ -162,6 +163,8 @@ try {
         .filter((s) => s.trim()))
         await db.prepare(sql).run()
     }
+  const monitor = await readFile('infra/erp-staging/observe.sql', 'utf8')
+  assert.equal(await db.prepare(monitor).first('alarm'), 0)
   assert.equal((await (await api('health')).json()).release, release)
   assert.equal((await api('ledger')).status, 401)
   assert.equal((await api('operations/status')).status, 401)
@@ -185,6 +188,11 @@ try {
   assert.equal(identity.authenticated, true)
   assert.equal(identity.workspace, org)
   assert.equal(identity.state, 'policy_required')
+  const chat = await (await api('chat/status', null, cookie)).json()
+  assert.equal(chat.authenticated, true)
+  assert.equal(chat.provider, null)
+  assert.equal((await api('ledger', null, cookie)).status, 403)
+  assert.equal((await api('operations/status', null, cookie)).status, 403)
   assert.equal((await api('copilot/chat', { message: 'should never dispatch' }, cookie)).status, 403)
   assert.equal((await api('auth/renew', {}, cookie)).status, 200)
   const q = {
@@ -294,6 +302,11 @@ try {
     assert.equal(result.status, 401)
   }
   assert.ok(limited)
+  assert.equal(await db.prepare(monitor).first('alarm'), 0)
+  // Deliberate realm contamination on disposable D1 only. No provider calls.
+  await db.prepare("INSERT INTO ai_policy VALUES('synthetic','fixture','default',0,0)").run()
+  assert.equal(await db.prepare(monitor).first('alarm'), 1)
+  assert.equal((await api('health')).status, 503)
   assert.equal(rejectedEgress, 0)
   console.log('Staging checks complete. No provider egress or billable reservations.')
 } finally {

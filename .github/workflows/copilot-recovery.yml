@@ -1,20 +1,21 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
+    branches: ['work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
   pull_request:
-    branches: ['work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches: ['work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
+    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install isolated local test runtimes
         run: |
           npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund bun@1.4.5 miniflare@4.20260730.0 node@24.22.3
@@ -22,6 +23,7 @@ jobs:
           echo "MINIFLARE_MODULE=$RUNNER_TEMP/runtime/node_modules/miniflare/dist/src/index.js" >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile
       - run: bun run test
+      - run: bun infra/erp-staging/rehearse.ts
       - run: python3 tests/audit_ai_preview_test.py
       - run: bun run typecheck && bun run typecheck:server
       - run: bun run lint && git diff --exit-code
