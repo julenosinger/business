@@ -1,0 +1,41 @@
+name: Copilot recovery validation
+on:
+  push:
+    branches: ['work/ai-intelligence-2.3d.3.1-preview-recovery']
+  pull_request:
+    branches: ['work/ai-intelligence-2.3d.3-enterprise-integration']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event_name == 'push' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install isolated local test runtimes
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund bun@1.4.5 miniflare@4.20260730.0 node@24.22.3
+          echo "$RUNNER_TEMP/runtime/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "MINIFLARE_MODULE=$RUNNER_TEMP/runtime/node_modules/miniflare/dist/src/index.js" >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: python3 tests/audit_ai_preview_test.py
+      - run: bun run typecheck && bun run typecheck:server
+      - run: bun run lint && git diff --exit-code
+      - run: bun run build
+      - run: node scripts/validate-june-runtime.ts
+      - name: Chromium with disposable D1 and synthetic provider
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          pip install playwright==1.62.0 python-docx==1.2.0 openpyxl==3.1.5 reportlab==4.4.9
+          python -m playwright install --with-deps chromium
+          export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')"
+          python tests/browser/enterprise/seamless.py
+          python tests/browser/enterprise/seamless.py --lifecycle renew
+          python tests/browser/enterprise/seamless.py --lifecycle expired
+          python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM"
+          python tests/browser/persistence/pos_ui.py --dist dist --chromium "$CHROMIUM" --shots "$RUNNER_TEMP/screens"

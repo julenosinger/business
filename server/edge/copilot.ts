@@ -1,5 +1,5 @@
 import { routingOptions } from '../../src/lib/enterprise/intelligence'
-import { activationEnabled, pilotModel, pilotNetwork, startPilot, trialConstraint, windowPolicy } from './pilot'
+import { activationEnabled, diagnosePilot, previewOrigin, pilotModel, pilotNetwork, startPilot, trialConstraint, windowPolicy } from './pilot'
 import { isolatedProject, permitsProposal, parseProposal, proposalInstructions, requiredCapability, validReviewPoint } from '../../src/lib/enterprise/june-proposal'
 import {
   capabilityKeys,
@@ -57,6 +57,7 @@ interface Member {
   admin: number
   capabilities: string
   digest: string
+  expires: number
 }
 interface Policy {
   model: string
@@ -86,17 +87,20 @@ const grants = (m: Member): Capability[] => {
 // A local profile routes browser receipts only. Server reads always use the random tenant.
 const trial = (m: Member) => m.login_digest?.startsWith('trial:') === true
 const localScope = (m: Member) => trial(m) ? '~'+m.user_id.slice(-36) : m.tenant
-async function readSession(db: AiDatabase, req: Request) {
-  const token = req.headers
+function sessionToken(req: Request) {
+  return req.headers
     .get('cookie')
     ?.split(';')
     .map((s) => s.trim())
     .find((s) => s.startsWith(cookie + '='))
     ?.slice(cookie.length + 1)
+}
+async function readSession(db: AiDatabase, req: Request) {
+  const token = sessionToken(req)
   if (!token || !/^[-a-f0-9]{72}$/.test(token)) return null
   return db
     .prepare(
-      'SELECT m.*,s.digest FROM ai_sessions s JOIN ai_members m ON m.login_digest=s.login_digest WHERE s.digest=? AND s.origin=? AND s.expires>?',
+      'SELECT m.*,s.digest,s.expires FROM ai_sessions s JOIN ai_members m ON m.login_digest=s.login_digest WHERE s.digest=? AND s.origin=? AND s.expires>?',
     )
     .bind(await sha(token), new URL(req.url).origin, Date.now())
     .first<Member>()
@@ -520,7 +524,8 @@ export async function nativeCopilot(
     if (env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3c-enterprise-copilot')
       return action === 'status' ? status('local_reports_only', { localCapabilities: ['reports','documents','reviewed_internal_actions'] }) : json({ error: 'runtime_not_configured' }, 503)
     if ((activation && !isolated) || !env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH))
-      return action === 'status' ? status('local_reports_only') : json({ error: 'runtime_not_configured' }, 503)
+      return action === 'status' ? status('local_reports_only', activation && isolated ?
+        {pilotIssue:env.AI_PREVIEW_ORIGIN !== url.origin?'origin_mismatch':'runtime_missing'} : {}) : json({ error: 'runtime_not_configured' }, 503)
     const db = env.AI_DB
     const body = async () => {
       if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
@@ -562,26 +567,62 @@ export async function nativeCopilot(
       ])
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, 3600) })
     }
-    const member = await readSession(db, req)
-    const pilot = windowPolicy(env,url.origin)
+    let member = await readSession(db, req)
+    const {policy:pilot,issue} = diagnosePilot(env,url.origin)
     const requestCeiling = pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)
-    if (!member && action==='status' && env.AI_PILOT_WINDOW && !pilot && activation && isolated)
-      return status('pilot_closed')
+    // A separately approved new window can issue a fresh isolated sandbox.
+    // Never inherit its predecessor's tenant, permissions, memory or receipts.
+    if (member && trial(member) && pilot && !member.login_digest?.startsWith('trial:'+pilot.opens+':') &&
+        (action==='status' || action==='session')) member=null
+    if (!member && action==='status' && !pilot && activation && isolated && (env.AI_PILOT_WINDOW || url.origin===previewOrigin))
+      return status(env.AI_PILOT_WINDOW?'pilot_closed':'authentication_required',{pilotIssue:issue})
+    const now = Date.now()
+    const renew = !!(member && trial(member) && pilot && member.expires-now < 300000 &&
+      member.expires+1000 < pilot.expires)
     if (member && trial(member) && action !== 'logout') {
       if (!pilot || !member.login_digest?.startsWith('trial:'+pilot.opens+':') || member.admin || member.org !== 'local' ||
           !(member.user_id.startsWith(await pilotNetwork(req,pilot))))
-        return action==='status' ? status('pilot_closed') : json({error:'preview_unavailable'},403)
+        return action==='status' ? status('pilot_closed',{pilotIssue:issue??'session_changed'}) : json({error:'preview_unavailable'},403)
       // No model switching or fallback in synthetic mode.
       env = {...env, JUNE_MODEL_POLICY:JSON.stringify({[pilotModel]:approvedModels(env).get(pilotModel)}),
         GBOS_AI_AGENT_BINDINGS:undefined}
     }
+    // Read-only admission diagnostics. The transactional INSERT below remains
+    // the enforcement boundary, even when several clients see available funds.
+    if (pilot && (!member || trial(member)) && Object.values(bindings).every(Boolean) &&
+        (action==='session' || (action==='status' && !member))) {
+      const network=await pilotNetwork(req,pilot)
+      const usage=await db.prepare(`SELECT COUNT(*) AS n,COALESCE(SUM(reserved),0) AS cost,
+        COUNT(CASE WHEN created<?1 THEN 1 END) AS prior,
+        COALESCE(SUM(CASE WHEN created<?1 THEN reserved ELSE 0 END),0) AS priorCost,
+        COUNT(CASE WHEN created>=?1 AND user_id LIKE ?2 THEN 1 END) AS network FROM ai_runs`)
+        .bind(pilot.opens,network+'%').first<{n:number;cost:number;prior:number;priorCost:number;network:number}>()
+      if (!usage) throw new EdgeError(503,'usage_unavailable')
+      if (usage.cost+10000>bound || usage.n>=requestCeiling || usage.n-usage.prior>=pilot.requests ||
+          usage.network>=pilot.perNetwork)
+        return action==='status' ? status('budget_exhausted') : json({error:'budget_exhausted'},429)
+      if (usage.prior!==pilot.previousRequests || usage.priorCost!==pilot.previousMicroUsd)
+        return action==='status' ? status('policy_required',{pilotIssue:'history_mismatch'}) : json({error:'policy_required'},409)
+    }
     if (action === 'session') {
       if (!pilot || !Object.values(bindings).every(Boolean)) fail(403,'preview_unavailable')
-      if (member) return json({ok:true})
       const input = await body()
       if (Object.keys(input).length!==1) fail(400,'invalid_request')
       const cost = approvedModels(env).get(pilotModel)!
       if (!requestCeiling || bound < cost) fail(429,'budget_exhausted')
+      if (member) {
+        if (!trial(member) || input.workspace!==localScope(member)) fail(403,'forbidden')
+        if (!renew) return json({ok:true})
+        // Same cookie digest and membership. Never resurrect a revoked session,
+        // create new spending capacity, or outlive the signed-off window.
+        const age = Math.min(3600,Math.floor((pilot!.expires-now)/1000))
+        if (age<=0) fail(403,'preview_unavailable')
+        const updated = await db.prepare(`UPDATE ai_sessions SET expires=?
+          WHERE digest=? AND login_digest=? AND origin=? AND expires=? AND expires>?`)
+          .bind(now+age*1000,member.digest,member.login_digest!,url.origin,member.expires,Date.now()).run()
+        if (!updated.meta.changes) return json({error:'session_changed'},409)
+        return json({ok:true},200,{'set-cookie':sessionCookie(sessionToken(req)!,age)})
+      }
       const session = await startPilot(db,req,pilot!,input.workspace,Math.min(bound,cost*pilot!.perNetwork))
       return json({ok:true},200,{'set-cookie':sessionCookie(session.token,session.age)})
     }
@@ -589,7 +630,7 @@ export async function nativeCopilot(
       if (action !== 'status') return json({error:'unauthorized'},401)
       if (pilot && !Object.values(bindings).every(Boolean)) return status('provider_not_configured')
       if (pilot && Object.values(bindings).every(Boolean)) {
-        if (!bound || !requestCeiling) return status('budget_exhausted')
+        if (bound < 10000 || !requestCeiling) return status('budget_exhausted')
         return status('authentication_required',{automaticSession:true})
       }
       return status('authentication_required')
@@ -733,7 +774,7 @@ export async function nativeCopilot(
         (totals?.reservedMonthly ?? 0) >= policy.monthly
       )
         return status('budget_exhausted', extra)
-      return status('available', extra)
+      return status('available', renew ? {...extra, renewSession:true} : extra)
     } catch (e) {
       if (action !== 'status') throw e
       const code = e instanceof EdgeError ? e.code : 'provider_unavailable'

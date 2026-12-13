@@ -15,7 +15,7 @@ from copilot import HEAD, fixtures
 
 def run(args):
     process=subprocess.Popen(['node','--experimental-strip-types','scripts/preview-copilot-fixture.ts'],
-        stdout=subprocess.PIPE,text=True,env={**os.environ,'PILOT_TEST':'1'})
+        stdout=subprocess.PIPE,text=True,env={**os.environ,'PILOT_TEST':'1','PILOT_TEST_LIFECYCLE':args.lifecycle or ''})
     try:
         cfg=json.loads(process.stdout.readline())
         assert set(cfg)=={'origin','port'}
@@ -29,7 +29,9 @@ def run(args):
             def serve(route):
                 r=route.request
                 url=urlsplit(r.url)
-                if url.scheme+'://'+url.netloc!=origin: return route.abort()
+                if url.scheme+'://'+url.netloc!=origin:
+                    if not args.lifecycle or url.netloc not in ['work-qa.estockmerge-ai-preview.pages.dev','1234abcd.estockmerge-ai-preview.pages.dev'] or url.path.startswith('/api/'):
+                        return route.abort()
                 if url.path.startswith('/api/'):
                     hdr={k:v for k,v in r.all_headers().items() if k in ['origin','content-type','cookie','x-gbos-csrf']}
                     q=Request('http://127.0.0.1:'+str(cfg['port'])+url.path,method=r.method,headers=hdr,data=r.post_data_buffer)
@@ -64,6 +66,36 @@ def run(args):
                 if args.shots:
                     args.shots.mkdir(parents=True,exist_ok=True)
                     page.screenshot(path=args.shots/(name+'.png'),animations='disabled')
+            if args.lifecycle:
+                # Local interception only. Neither HTTPS host is contacted.
+                for label in ('work-qa', '1234abcd'):
+                    suffix='/chatbot?agent=template%3Ainventory#compare'
+                    page.goto('https://'+label+'.estockmerge-ai-preview.pages.dev'+suffix,wait_until='commit')
+                    page.wait_for_url(origin+suffix)
+                    expect(page.get_by_label('Type your message')).to_be_visible()
+                page.goto(origin+'/chatbot')
+                if args.lifecycle=='expired':
+                    send('Draft after expiry')
+                    expect(page.get_by_role('alert').filter(has_text='Pilot window expired')).to_be_visible()
+                    expect(page.get_by_label('Type your message')).to_have_value('Draft after expiry')
+                    assert all(m=='GET' for m,_,_ in requests)
+                    assert not errors,errors
+                    shoot('fixture-closed')
+                    print('Expired pilot: explicit status, draft retained, zero session or chat POSTs.')
+                    browser.close()
+                    return
+                send('First question')
+                page.get_by_text('Synthetic excerpt received.',exact=True).wait_for()
+                page.reload()
+                send('Follow up')
+                page.get_by_text('Synthetic follow-up received.',exact=True).wait_for()
+                assert sum(p.endswith('/session') for _,p,_ in requests)==2,requests
+                assert sum(p.endswith('/chat') for _,p,_ in requests)==2
+                assert all(s==200 for _,_,s in requests)
+                assert not errors,errors
+                print('Recovered aliases and automatic same-session renewal, two messages, synthetic D1 memory retained.')
+                browser.close()
+                return
             send('First question')
             page.get_by_text('Synthetic excerpt received.',exact=True).wait_for()
             expect(page.get_by_label('AI model')).to_be_enabled()
@@ -144,6 +176,7 @@ def run(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--dist',type=Path,default=Path('dist'))
+    parser.add_argument('--lifecycle',choices=['renew','expired'])
     parser.add_argument('--shots',type=Path)
     parser.add_argument('--chromium',default=os.environ.get('CHROMIUM','/usr/bin/chromium'))
     run(parser.parse_args())

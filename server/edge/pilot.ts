@@ -1,5 +1,6 @@
 // A temporary synthetic tenant is never an ERP membership. D1, not a client
 // identifier, selects the namespace. No production or custom-domain fallback.
+import type { PilotIssue } from '../../src/lib/june-contract'
 import { capabilityKeys, record } from '../../src/lib/ai-contract'
 import { activationBranch } from '../../src/lib/enterprise/june-proposal'
 import { approvedModels, EdgeError, sha } from './june'
@@ -13,29 +14,44 @@ export function activationEnabled(env: CopilotEnv) {
   return env.CF_PAGES_BRANCH === activationBranch ||
     env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.2-live-copilot' ||
     env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.2.1-open-copilot' ||
-    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.3-enterprise-integration'
+    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.3-enterprise-integration' ||
+    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.3.1-preview-recovery'
 }
 
 // Explicit, expiring, server-only opt-in. A reviewed spend snapshot bounds the
 // trial even if an administrator configured a larger account-wide limit.
-export function windowPolicy(env: CopilotEnv, origin: string) {
-  if (!env.AI_PILOT_WINDOW || env.AI_PREVIEW_ORIGIN !== previewOrigin || origin !== previewOrigin ||
-      !activationEnabled(env) || env.AI_CATALOGUE_FREE !== '1' ||
-      env.JUNE_DEFAULT_MODEL !== pilotModel || !env.CF_PAGES_COMMIT_SHA) return null
+interface WindowPolicy {
+  opens:number; expires:number; previousRequests:number; previousMicroUsd:number; requests:number; perNetwork:number
+}
+export function diagnosePilot(env: CopilotEnv, origin:string):
+  {policy:null; issue:PilotIssue} | {policy:WindowPolicy; issue?:undefined} {
+  if (env.AI_PREVIEW_ORIGIN !== previewOrigin || origin !== previewOrigin)
+    return {policy:null,issue:'origin_mismatch'}
+  if (!activationEnabled(env) || !env.CF_PAGES_COMMIT_SHA) return {policy:null,issue:'runtime_missing'}
+  if (!env.AI_PILOT_WINDOW) return {policy:null,issue:'window_missing'}
   try {
     const w = JSON.parse(env.AI_PILOT_WINDOW) as Record<string, number>
     const now = Date.now()
     if (!record(w) || !['opens','expires','previousRequests','previousMicroUsd','requests','perNetwork'].every(
-      k => Number.isSafeInteger(w[k]) && w[k] >= 0) || w.opens > now || w.expires <= now ||
+      k => Number.isSafeInteger(w[k]) && w[k] >= 0) || w.expires <= w.opens ||
       w.expires - w.opens > 7*86400000 || !w.requests || w.requests > 50 ||
       !w.perNetwork || w.perNetwork > w.requests || w.previousMicroUsd > 500000 ||
-      w.previousRequests + w.requests > 50 || Number(env.AI_PILOT_MAX_REQUESTS) > 50 ||
-      approvedModels(env).get(pilotModel) !== 10000) return null
-    return { opens:w.opens, expires:w.expires, previousRequests:w.previousRequests,
-      previousMicroUsd:w.previousMicroUsd, requests:w.requests, perNetwork:w.perNetwork }
-  } catch { return null }
+      w.previousRequests + w.requests > 50) return {policy:null,issue:'window_invalid'}
+    if (w.opens > now) return {policy:null,issue:'window_pending'}
+    if (w.expires <= now) return {policy:null,issue:'window_expired'}
+    if (env.AI_CATALOGUE_FREE !== '1') return {policy:null,issue:'catalogue_not_authorized'}
+    if (env.JUNE_DEFAULT_MODEL !== pilotModel) return {policy:null,issue:'model_mismatch'}
+    if (Number(env.AI_PILOT_MAX_REQUESTS) > 50 || approvedModels(env).get(pilotModel) !== 10000)
+      return {policy:null,issue:'reservation_mismatch'}
+    return {policy:{ opens:w.opens, expires:w.expires, previousRequests:w.previousRequests,
+      previousMicroUsd:w.previousMicroUsd, requests:w.requests, perNetwork:w.perNetwork }}
+  } catch (error) {
+    return {policy:null,issue:error instanceof EdgeError ? 'reservation_mismatch' : 'window_invalid'}
+  }
 }
-type WindowPolicy = NonNullable<ReturnType<typeof windowPolicy>>
+export function windowPolicy(env: CopilotEnv, origin: string) {
+  return diagnosePilot(env,origin).policy
+}
 export async function pilotNetwork(req: Request, w: WindowPolicy) {
   const ip = req.headers.get('cf-connecting-ip')
   if (!ip || !/^[a-f0-9:.]{3,45}$/i.test(ip)) throw new EdgeError(403,'preview_unavailable')

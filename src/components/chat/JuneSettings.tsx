@@ -83,7 +83,7 @@ function ProviderSettings({ scope }: { scope: string }) {
           {t('Copiar', 'Copy')}
         </button>
       </p>
-      <p className="text-sm">June · {juneLabels(ready ? (status?.state ?? 'local_reports_only') : 'connecting')}</p>
+      <p className="text-sm">June · {juneLabels(ready ? (status?.state ?? 'local_reports_only') : 'connecting', ready ? status?.pilotIssue : undefined)}</p>
       {status?.defaultModel && <p className="break-all text-sm">{t('Modelo padrão','Default model')} · {status.defaultModel}</p>}
       {status?.remainingRequests !== undefined && <p className="text-xs">{t('Solicitações disponíveis no piloto','Available pilot requests')} · {status.remainingRequests}</p>}
       {status?.pilot && <p className="text-xs text-muted">

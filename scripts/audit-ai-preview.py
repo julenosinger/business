@@ -22,7 +22,10 @@ SQL = """SELECT state, COUNT(*) AS requests, COALESCE(SUM(reserved),0) AS reserv
  COUNT(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL THEN 1 END) AS unknown_usage,
  COUNT(CASE WHEN created >= ? THEN 1 END) AS since_open,
  COALESCE(SUM(CASE WHEN created < ? THEN reserved ELSE 0 END),0) AS previous_micro_usd
- FROM ai_runs GROUP BY state ORDER BY state"""
+ FROM ai_runs GROUP BY state
+ UNION ALL
+ SELECT CASE WHEN expires<=? THEN 'expired' ELSE 'unexpired' END, COUNT(*),0,NULL,NULL,0,0,0
+ FROM ai_sessions WHERE origin=? GROUP BY 1 ORDER BY 1"""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -77,7 +80,7 @@ def audit(read):
     for page in range(1, 101):
         rows = read(path + '/deployments?env=preview&per_page=10&page=' + str(page))
         for row in rows:
-            if row.get('environment') == 'preview' and HOST in (row.get('aliases') or []):
+            if row.get('environment') == 'preview' and any(a in (HOST,ORIGIN,ORIGIN+'/') for a in row.get('aliases') or []):
                 deployment = row
                 break
         if deployment or len(rows) < 10:
@@ -89,39 +92,92 @@ def audit(read):
             not re.fullmatch('[a-f0-9-]{36}', deployment['id']) or
             deployment['latest_stage']['status'] != 'success'):
         raise SystemExit('No validated deployment metadata')
-    window = json.loads(get('AI_PILOT_WINDOW'))
-    required = ('opens', 'expires', 'previousRequests', 'previousMicroUsd', 'requests', 'perNetwork')
-    if not all(type(window[k]) is int and window[k] >= 0 for k in required):
-        raise SystemExit('Invalid or redacted pilot window')
-    maximum = int(get('AI_PILOT_MAX_MICRO_USD'))
-    count = int(get('AI_PILOT_MAX_REQUESTS'))
-    reserve = int(json.loads(get('JUNE_MODEL_POLICY'))[MODEL])
-    if not (0 <= maximum <= 500000 and 0 <= count <= 50 and reserve == 10000):
-        raise SystemExit('Unexpected policy. No dispatch authorized.')
-    result = read('/d1/database/' + DB + '/query', [window['opens']] * 2)
+    # Project settings may be newer than the running snapshot. Never use one
+    # as proof of the other. No values of secrets are read out to the report.
+    def policy(values):
+        def public(key):
+            v = values.get(key) or {}
+            return None if v.get('type') == 'secret_text' else v.get('value')
+
+        required = ('opens', 'expires', 'previousRequests', 'previousMicroUsd', 'requests', 'perNetwork')
+        window = None
+        try:
+            raw = json.loads(public('AI_PILOT_WINDOW'))
+            if all(type(raw[k]) is int and 0 <= raw[k] <= 2**53-1 for k in required):
+                window = {k:raw[k] for k in required}
+        except (ValueError, TypeError, KeyError):
+            pass
+
+        def limit(key, ceiling):
+            v = public(key)
+            return int(v) if isinstance(v,str) and re.fullmatch('[0-9]{1,6}',v) and int(v)<=ceiling else None
+
+        reserve = None
+        try:
+            cost = json.loads(public('JUNE_MODEL_POLICY'))[MODEL]
+            if type(cost) is int and 0 < cost <= 500000:
+                reserve = cost
+        except (ValueError, TypeError, KeyError):
+            pass
+        valid = bool(window and 0 < window['expires']-window['opens'] <= 7*86400000 and
+                     0 < window['perNetwork'] <= window['requests'] <= 50-window['previousRequests']
+                     and window['previousMicroUsd'] <= 500000)
+        now = int(time.time()*1000)
+        phase = ('missing' if 'AI_PILOT_WINDOW' not in values else
+                 'redacted_or_invalid' if not valid else 'pending' if now < window['opens']
+                 else 'expired' if now >= window['expires'] else 'active')
+        return dict(window=window, window_state=phase, active=phase=='active',
+                    origin_matches=public('AI_PREVIEW_ORIGIN')==ORIGIN,
+                    catalogue_authorized=public('AI_CATALOGUE_FREE')=='1',
+                    june_secret_registered=(values.get('JUNE_API_KEY') or {}).get('type')=='secret_text',
+                    configured_model_matches=public('JUNE_DEFAULT_MODEL')==MODEL,
+                    reservation_matches=reserve==10000, per_request_reservation=reserve,
+                    maximum_micro_usd=limit('AI_PILOT_MAX_MICRO_USD',500000),
+                    request_limit=limit('AI_PILOT_MAX_REQUESTS',50))
+
+    pending = policy(settings)
+    snapshot = deployment.get('env_vars')
+    if snapshot and (deployment.get('d1_databases') or {}).get('AI_DB',{}).get('id',DB) != DB:
+        raise SystemExit('Unexpected deployment database')
+    actual = policy(snapshot) if snapshot else None
+    effective = actual or pending
+    window = effective['window']
+    opens = window['opens'] if window else None
+    result = read('/d1/database/' + DB + '/query', [opens,opens,int(time.time()*1000),ORIGIN])
     if len(result) != 1 or not result[0]['success']:
         raise SystemExit('Missing D1 aggregate')
-    rows = result[0]['results']
+    sessions = {'expired':0,'unexpired':0}
+    rows = []
+    for row in result[0]['results']:
+        if row['state'] in sessions:
+            if type(row['requests']) is not int or row['requests']<0:
+                raise SystemExit('Invalid session count')
+            sessions[row['state']] = row['requests']
+        else:
+            rows.append(row)
     for row in rows:
         if (row['state'] not in ('running', 'complete', 'rejected', 'uncertain') or
                 set(row) != {'state','requests','reserved_micro_usd','input_tokens','output_tokens',
                              'unknown_usage','since_open','previous_micro_usd'} or
-                not all(v is None or type(v) is int for k,v in row.items() if k != 'state')):
+                not all(v is None or (type(v) is int and v >= 0) for k,v in row.items() if k != 'state')):
             raise SystemExit('Unexpected aggregate')
     total = sum(r['reserved_micro_usd'] for r in rows)
     used = sum(r['requests'] for r in rows)
     current = sum(r['since_open'] for r in rows)
-    matches = (used-current == window['previousRequests'] and
+    matches = None if not window else (used-current == window['previousRequests'] and
                sum(r['previous_micro_usd'] for r in rows) == window['previousMicroUsd'])
-    active = window['opens'] <= time.time()*1000 < window['expires']
-    return dict(project=PROJECT, origin=ORIGIN, deployment=deployment['id'], sha=sha, binding=DB,
-                configured_model_matches=get('JUNE_DEFAULT_MODEL') == MODEL,
-                window={k:window[k] for k in required}, active=active, history_matches=matches,
-                maximum_micro_usd=maximum, request_limit=count, per_request_reservation=reserve,
-                states=rows, total_reserved_micro_usd=total, remaining_reservation_capacity=max(0, maximum-total),
-                global_request_upper_bound=max(0,min(count-used, (maximum-total)//reserve,
-                                                     window['requests']-current)) if matches and active else 0,
-                provider_charges=None, billing_reconciled=False)
+    maximum, count, reserve = (effective[k] for k in
+                               ('maximum_micro_usd','request_limit','per_request_reservation'))
+    # This is a mathematical upper bound only. No allowance or provider billing is inferred.
+    capacity = max(0,maximum-total) if maximum is not None else None
+    upper = 0
+    if matches and effective['active'] and count and reserve==10000 and capacity:
+        upper = max(0,min(count-used,capacity//reserve,window['requests']-current))
+    return dict(project=PROJECT,origin=ORIGIN,deployment=deployment['id'],sha=sha,binding=DB,
+                **effective, project_policy=pending, deployment_policy_observed=actual is not None,
+                history_matches=matches,sessions=sessions,states=rows,total_reserved_micro_usd=total,
+                remaining_reservation_capacity=capacity,global_request_upper_bound=upper,
+                provider_charges=None,billing_reconciled=False,dispatch_authorized=False)
 
 
 if __name__ == '__main__':

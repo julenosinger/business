@@ -3,7 +3,7 @@ import type { ToolReport } from './business-tools'
 
 export const pilotHost='work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev'
 export function canonicalPreview(url:URL) {
-  if(url.protocol!=='https:'||!(/^[a-f0-9]{8}\.estockmerge-ai-preview\.pages\.dev$/i.test(url.hostname))) return null
+  if(url.protocol!=='https:' || url.port || url.hostname===pilotHost || !(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.estockmerge-ai-preview\.pages\.dev$/i.test(url.hostname))) return null
   return 'https://'+pilotHost+url.pathname+url.search+url.hash
 }
 
@@ -26,7 +26,12 @@ export interface JuneModel {
   family: string
   eligible: boolean
 }
+export type PilotIssue = 'origin_mismatch' | 'runtime_missing' | 'window_missing' | 'window_invalid'
+  | 'window_pending' | 'window_expired' | 'catalogue_not_authorized' | 'model_mismatch'
+  | 'reservation_mismatch' | 'session_changed' | 'history_mismatch' | 'cookie_unavailable'
 export interface JuneStatus {
+  pilotIssue?: PilotIssue
+  renewSession?: boolean
   recommendations?:Partial<Record<import('./enterprise/intelligence').Workload,string>>
   windowEnds?:string
   automaticSession?: boolean

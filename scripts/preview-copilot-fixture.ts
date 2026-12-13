@@ -7,14 +7,16 @@ import {readFile} from 'node:fs/promises'
 interface FixtureWorker {getD1Database(name:string):Promise<AiDatabase>;dispatchFetch(url:string,init:RequestInit):Promise<Response>;dispose():Promise<void>}
 const {Miniflare}=await import(process.env.MINIFLARE_MODULE || 'miniflare') as {Miniflare:new(options:Record<string,unknown>)=>FixtureWorker}
 const pilot=process.env.PILOT_TEST==='1'
-const origin=pilot?'https://work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev':'https://browser.estockmerge-ai-preview.pages.dev'
+const origin='https://work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev'
+const lifecycle = pilot ? process.env.PILOT_TEST_LIFECYCLE : undefined
+let shortSession = lifecycle === 'renew'
 const model=pilot?'openai/gpt-6-luna':'fixture/browser'
 const secret=randomUUID()
 const profile=randomUUID()
 const bundle=await build({stdin:{contents:"import {onRequest} from './functions/api/[[path]].ts'; export default {fetch:(request,env)=>onRequest({request,env})}",resolveDir:process.cwd()},bundle:true,write:false,format:'esm',target:'es2022'})
 const worker=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compatibilityDate:'2025-04-01',
-  d1Databases:['AI_DB'],bindings:{CF_PAGES_BRANCH:pilot?'work/ai-intelligence-2.3d.2.1-open-copilot':'work/ai-intelligence-2.3d-june-cloudflare',AI_PREVIEW_ORIGIN:origin,
-    ...(pilot?{AI_PILOT_WINDOW:JSON.stringify({opens:Date.now()-1000,expires:Date.now()+3600000,previousRequests:0,previousMicroUsd:0,requests:20,perNetwork:5}),
+  d1Databases:['AI_DB'],bindings:{CF_PAGES_BRANCH:pilot?'work/ai-intelligence-2.3d.3.1-preview-recovery':'work/ai-intelligence-2.3d-june-cloudflare',AI_PREVIEW_ORIGIN:origin,
+    ...(pilot?{AI_PILOT_WINDOW:JSON.stringify({opens:Date.now()-10000,expires:Date.now()+(lifecycle==='expired'?-1000:3600000),previousRequests:0,previousMicroUsd:0,requests:20,perNetwork:5}),
       CF_PAGES_COMMIT_SHA:'local-only',AI_CATALOGUE_FREE:'1'}:{}),
     AI_PILOT_MAX_MICRO_USD:pilot?'200000':'4000',AI_PILOT_MAX_REQUESTS:pilot?'20':'4',JUNE_API_KEY:'fixture-only',GBOS_AI_PROVIDER:'june',
     JUNE_API_BASE_URL:'https://api.blockchain.info/ai/api/v1',JUNE_DEFAULT_MODEL:model,JUNE_MODEL_POLICY:JSON.stringify({[model]:pilot?10000:1000})},
@@ -50,6 +52,10 @@ async function serve(req:IncomingMessage,res:ServerResponse){
     for(const k of ['cookie','origin','content-type','x-gbos-csrf'])if(typeof req.headers[k]==='string')headers.set(k,req.headers[k])
     if(pilot)headers.set('cf-connecting-ip','192.0.2.8')
     const response=await worker.dispatchFetch(origin+req.url,{method:req.method,headers,body:chunks.length?Buffer.concat(chunks):undefined})
+    if (shortSession && req.url==='/api/copilot/session' && response.ok) {
+      shortSession=false
+      await db.prepare('UPDATE ai_sessions SET expires=?').bind(Date.now()+60000).run()
+    }
     res.writeHead(response.status,Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()))
   }catch{res.writeHead(500).end()}
 }

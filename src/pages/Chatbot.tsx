@@ -153,7 +153,7 @@ function Copilot() {
       // Refresh only the session. A paid chat is never retried automatically.
       const current = permitted && !status.june ? status : await refreshStatus()
       if (!current || !canAnalyze(current,org,agent,scope) || current.kind!=='ready') {
-        setConnectionError(current?.june && current.kind!=='ready' ? juneLabels(current.june.state) :
+        setConnectionError(current?.june && current.kind!=='ready' ? juneLabels(current.june.state,current.june.pilotIssue) :
           t('Conversa indisponível. Verifique a conexão e as permissões. O rascunho foi mantido.',
             'Chat unavailable. Check connectivity and permissions. Your draft was kept.'))
         return
@@ -195,7 +195,7 @@ function Copilot() {
 
   const authenticated = !status.june?.synthetic && (status.kind === 'ready' || status.kind === 'no_provider')
   const otherOrg = status.kind === 'ready' && (status.org !== org || (status.workspaceId && status.workspaceId !== scope))
-  const statusLabel = status.june&&!otherOrg ? juneLabels(status.june.state) : otherOrg
+  const statusLabel = status.june&&!otherOrg ? juneLabels(status.june.state,status.june.pilotIssue) : otherOrg
     ? t('Outra empresa', 'Different company')
     : status.kind === 'ready'
       ? t('Conectado', 'Connected')
@@ -206,7 +206,7 @@ function Copilot() {
           : status.kind === 'unauthenticated'
             ? t('Não autenticado', 'Not authenticated')
             : t('Não configurado', 'Not configured')
-  const statusSub = status.june&&!otherOrg ? ('June · '+(status.june.defaultModel && status.kind==='ready'?selectedModel || status.june.defaultModel:juneLabels(status.june.state))) : otherOrg
+  const statusSub = status.june&&!otherOrg ? ('June · '+(status.june.defaultModel && status.kind==='ready'?selectedModel || status.june.defaultModel:juneLabels(status.june.state,status.june.pilotIssue))) : otherOrg
     ? t('A sessão pertence a outra empresa', 'Session belongs to another company')
     : status.kind === 'ready'
       ? [status.provider, status.model].join(' · ')
@@ -355,7 +355,7 @@ function Copilot() {
               {status.kind === 'ready'
                 ? `${selectedModel || status.model} · ${status.capabilities.length} ${t('capacidades', 'capabilities')}`
                 : status.june?.state
-                  ? juneLabels(status.june.state)
+                  ? juneLabels(status.june.state,status.june.pilotIssue)
                   : t('Assistente de IA', 'AI assistant')}
             </Badge>
           </span>
