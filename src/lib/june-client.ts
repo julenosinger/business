@@ -1,10 +1,24 @@
 import { record, matchesReceipt, validAnalysis } from './ai-contract'
-import type { JuneStatus, TurnOptions } from './june-contract'
+import type { PilotIssue, JuneStatus, TurnOptions } from './june-contract'
 import type { ChatClientResult } from './chat-client'
 import { t } from './i18n'
 
-export const juneLabels = (state: JuneStatus['state'] | 'connecting') =>
-  ({
+const diagnostics: Record<PilotIssue,[string,string]> = {
+  origin_mismatch:['Origem não autorizada para este piloto','Origin not authorized for this pilot'],
+  runtime_missing:['Configuração do serviço incompleta','Service configuration incomplete'],
+  window_missing:['Janela de acesso não configurada','Access window not configured'],
+  window_invalid:['Configuração da janela inválida','Invalid access window configuration'],
+  window_pending:['A janela do piloto ainda não começou','Pilot window has not started'],
+  window_expired:['Janela do piloto encerrada','Pilot window expired'],
+  catalogue_not_authorized:['Consulta do catálogo não autorizada','Catalogue access not authorized'],
+  model_mismatch:['Modelo incompatível com o piloto','Model does not match the pilot'],
+  reservation_mismatch:['Política de reserva incompatível','Reservation policy mismatch'],
+  session_changed:['Sessão ou rede alterada','Session or network changed'],
+  history_mismatch:['Histórico de reservas divergente','Reservation history mismatch'],
+  cookie_unavailable:['O navegador não manteve a sessão','Browser did not retain the session'],
+}
+export const juneLabels = (state: JuneStatus['state'] | 'connecting',issue?:PilotIssue) =>
+  issue && Object.prototype.hasOwnProperty.call(diagnostics,issue) ? t(...diagnostics[issue]) : ({
     pilot_closed: t('Piloto indisponível neste ambiente', 'Pilot unavailable in this environment'),
     available: t('Catálogo conectado', 'Catalogue connected'),
     connecting: t('Conectando…', 'Connecting…'),
@@ -60,13 +74,15 @@ export async function probeJune(): Promise<JuneStatus | null> {
 const opening = new Map<string, Promise<JuneStatus | null>>()
 export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
   const status = await probeJune()
-  if (!scope || !/^~[a-f0-9-]{36}$/i.test(scope) || !status?.automaticSession ||
-      status.authenticated || status.state!=='authentication_required') return status
+  const eligible = (s:JuneStatus|null) => !!s && (
+    (s.automaticSession===true && !s.authenticated && s.state==='authentication_required') ||
+    (s.renewSession===true && s.synthetic===true && s.authenticated && s.state==='available' && s.workspace===scope))
+  if (!scope || !/^~[a-f0-9-]{36}$/i.test(scope) || !eligible(status)) return status
   const pending = opening.get(scope)
   if (pending) return pending
   const start = async () => {
     const current = await probeJune()
-    if (!current?.automaticSession || current.authenticated) return current
+    if (!current || !eligible(current)) return current
     const response = await fetch('/api/copilot/session',{
       method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
       signal:AbortSignal.timeout(8000),
@@ -75,11 +91,18 @@ export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
     })
     if (!response.ok) {
       const reason:unknown=await response.json()
+      if (record(reason) && reason.error==='session_changed') return probeJune()
+      if (record(reason) && reason.error==='policy_required')
+        return {...current,state:'policy_required',pilotIssue:'history_mismatch'} as JuneStatus
+      if (response.status>=500) return {...current,state:'provider_unavailable'} as JuneStatus
       const state = record(reason) && reason.error === 'budget_exhausted' ? 'budget_exhausted'
         : response.status===429 ? 'rate_limited' : response.status===409 ? 'policy_required' : 'pilot_closed'
       return {...current,state} as JuneStatus
     }
-    return probeJune()
+    const result=await probeJune()
+    if (result?.automaticSession && !result.authenticated)
+      return {...result,pilotIssue:'cookie_unavailable'} as JuneStatus
+    return result
   }
   const task = navigator.locks ? navigator.locks.request('gbos:copilot:session',start) : start()
   opening.set(scope,task)

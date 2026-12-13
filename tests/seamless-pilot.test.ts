@@ -18,6 +18,7 @@ function sqlite() {
     prepare(sql: string) {
       const s = db.prepare(sql)
       return {
+        first: async () => s.get(),
         bind(...args: (number | string | null)[]) {
           return {
             first: async () => s.get(...args),
@@ -228,4 +229,91 @@ test('expired trial automatically accepts a fresh isolated session and never rep
   expect((await c.request('chat',turn())).status).toBe(200)
   expect(calls).toHaveLength(2)
   expect(calls[1]).not.toContain('First isolated message')
+})
+
+test('dedicated aliases preserve route, query and fragment without loops or production redirects',async()=>{
+  const {canonicalPreview}=await import('../src/lib/june-contract')
+  const route='/chatbot?agent=template%3Ainventory#history'
+  for(const label of ['work-comparison','1234abcd','feature-copilot-31'])
+    expect(canonicalPreview(new URL('https://'+label+'.estockmerge-ai-preview.pages.dev'+route))).toBe(previewOrigin+route)
+  for(const domain of [previewOrigin,'http://demo.estockmerge-ai-preview.pages.dev','https://demo.estockmerge-ai-preview.pages.dev:8443',
+    'https://estockmerge-ai-preview.pages.dev','https://work.global-business-os-746.pages.dev','https://estockmerge.com'])
+    expect(canonicalPreview(new URL(domain+route))).toBeNull()
+})
+test('diagnostics distinguish missing and expired windows from policy failures without new sessions or spend',async()=>{
+  const {client,window,env,db,calls}=pilot()
+  env.CF_PAGES_BRANCH='work/ai-intelligence-2.3d.3.1-preview-recovery'
+  const valid={...env}
+  const c=client()
+  expect(await (await c.request('status')).json()).toMatchObject({automaticSession:true})
+  for(const [issue,patch] of Object.entries({
+    window_missing:{AI_PILOT_WINDOW:undefined},window_invalid:{AI_PILOT_WINDOW:'{'},
+    window_expired:{AI_PILOT_WINDOW:JSON.stringify({...window,expires:Date.now()-1})},
+    window_pending:{AI_PILOT_WINDOW:JSON.stringify({...window,opens:Date.now()+40000})},
+    runtime_missing:{AI_DB:undefined},origin_mismatch:{AI_PREVIEW_ORIGIN:'https://example.org'},
+    reservation_mismatch:{JUNE_MODEL_POLICY:'{}'},model_mismatch:{JUNE_DEFAULT_MODEL:'wrong'},
+    catalogue_not_authorized:{AI_CATALOGUE_FREE:'0'},
+  })){
+    Object.assign(env,valid,patch)
+    const status=await (await c.request('status')).json()
+    expect(status.pilotIssue).toBe(issue)
+    expect(status.automaticSession).toBeUndefined()
+    expect(JSON.stringify(status)).not.toContain(valid.JUNE_API_KEY!)
+  }
+  Object.assign(env,valid,{JUNE_MODEL_POLICY:'{'})
+  expect((await (await c.request('status')).json()).pilotIssue).toBe('reservation_mismatch')
+  Object.assign(env,valid,{AI_PILOT_WINDOW:JSON.stringify({...window,previousRequests:1})})
+  expect((await (await c.request('status')).json()).pilotIssue).toBe('history_mismatch')
+  Object.assign(env,valid,{AI_PILOT_MAX_MICRO_USD:'9999'})
+  expect((await (await c.request('status')).json()).state).toBe('budget_exhausted')
+  expect(db.query('SELECT COUNT(*) AS n FROM ai_sessions').get()).toEqual({n:0})
+  expect(calls).toHaveLength(0)
+})
+test('same authorized session renews once before expiry, bounded by existing consent; CSRF and scope still enforced',async()=>{
+  const {client,ctx,window,env,db,calls}=pilot()
+  const c=client()
+  window.expires=Date.now()+900000
+  env.AI_PILOT_WINDOW=JSON.stringify(window)
+  await c.start()
+  db.query('UPDATE ai_sessions SET expires=?').run(Date.now()+30000)
+  const prior=await (await c.request('status')).json()
+  expect(prior.renewSession).toBe(true)
+  const args={workspace:ctx.workspace}
+  expect((await c.request('session',args,{'x-gbos-csrf':'0'})).status).toBe(403)
+  expect((await c.request('session',{workspace:'~'+crypto.randomUUID()})).status).toBe(403)
+  const responses=await Promise.all([c.request('session',args),c.request('session',args)])
+  expect(responses.filter(r=>r.headers.has('set-cookie'))).toHaveLength(1)
+  const renewed=await (await c.request('status')).json()
+  expect(renewed.sessionView).toBe(prior.sessionView)
+  expect(renewed.renewSession).toBeUndefined()
+  expect(db.query('SELECT COUNT(*) AS n FROM ai_members').get()).toEqual({n:1})
+  const {expires}=db.query('SELECT expires FROM ai_sessions').get() as {expires:number}
+  expect(expires).toBeLessThanOrEqual(window.expires)
+  expect(expires).toBeGreaterThan(Date.now()+800000)
+  env.AI_PILOT_WINDOW=JSON.stringify({...window,expires:Date.now()-1})
+  expect((await (await c.request('status')).json()).pilotIssue).toBe('window_expired')
+  expect((await c.request('session',args)).status).toBe(403)
+  expect(calls).toHaveLength(0)
+})
+test('a separately authorized replacement window only allows a fresh sandbox',async()=>{
+  const {client,window,env,turn}=pilot()
+  const c=client()
+  await c.start()
+  const prior=await (await c.request('status')).json()
+  env.AI_PILOT_WINDOW=JSON.stringify({...window,opens:window.opens+1})
+  expect((await c.request('chat',turn())).status).toBe(403)
+  expect((await (await c.request('status')).json()).automaticSession).toBe(true)
+  await c.start()
+  expect((await (await c.request('status')).json()).sessionView).not.toBe(prior.sessionView)
+})
+test('no new admission or renewed allowance after exhaustion, even after cookie loss',async()=>{
+  const {client,ctx,db,turn,calls}=pilot(1,1)
+  const a=client()
+  await a.start()
+  expect((await a.request('chat',turn())).status).toBe(200)
+  const b=client()
+  expect(await (await b.request('status')).json()).toMatchObject({state:'budget_exhausted',authenticated:false})
+  expect((await b.request('session',{workspace:ctx.workspace})).status).toBe(429)
+  expect(db.query('SELECT COUNT(*) AS n FROM ai_sessions').get()).toEqual({n:1})
+  expect(calls).toHaveLength(1)
 })

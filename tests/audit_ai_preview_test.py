@@ -50,6 +50,31 @@ class PreviewAudit(unittest.TestCase):
         self.assertNotIn('private',json.dumps(result))
         self.assertEqual(AUDIT['audit'](self.read)['global_request_upper_bound'],0)
 
+    def test_deployment_differs_from_current_settings(self):
+        def inspect(path,args=None):
+            response=self.read(path,args)
+            if 'deployments?' in path and path.endswith('page=2'):
+                response[0]['env_vars']={'AI_PILOT_WINDOW':{'type':'secret_text','value':'hidden'},
+                                         'AI_PREVIEW_ORIGIN':{'value':AUDIT['ORIGIN']}}
+            return response
+        with patch('time.time',return_value=1):
+            result=AUDIT['audit'](inspect)
+        self.assertTrue(result['project_policy']['active'])
+        self.assertTrue(result['deployment_policy_observed'])
+        self.assertIsNone(result['history_matches'])
+        self.assertFalse(result['dispatch_authorized'])
+        self.assertEqual(result['global_request_upper_bound'],0)
+        self.assertNotIn('hidden',json.dumps(result))
+
+    def test_only_counts_for_exact_origin(self):
+        for i,(origin,expiry) in enumerate([(AUDIT['ORIGIN'],500),(AUDIT['ORIGIN'],1500),('other',2000)]):
+            self.db.execute("INSERT INTO ai_sessions VALUES (?, 'private', ?, ?)",(str(i),origin,expiry))
+        with patch('time.time',return_value=1):
+            result=AUDIT['audit'](self.read)
+        self.assertEqual(result['sessions'],{'expired':1,'unexpired':1})
+        self.assertEqual(result['total_reserved_micro_usd'],40000)
+        self.assertNotIn('private',json.dumps(result))
+
     def test_wrong_database(self):
         self.binding = 'unrelated'
         with self.assertRaises(SystemExit):

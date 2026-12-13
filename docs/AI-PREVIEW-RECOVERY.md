@@ -1,0 +1,23 @@
+# Copilot Preview continuity
+
+This candidate is isolated. The public release header identifies 33464ba984d9a110cca05868e788c62f5aed1e5c. The locally reconstructed frontend matches all 89 observed static assets. This cannot establish provenance for the private Pages Functions. A reference built from the server at a729e3dea22ba5d7e920a37b687e4b980deabf90 must stay quarantined until independently validated against the deployment.
+
+## Access boundaries
+
+Only HTTPS aliases of the dedicated Pages project redirect to the existing approved origin. The API always enforces the configured origin. Preserve the deployment branch label that owns the alias independently of the source Git branch. Do not test a candidate via its public hash expecting to see the candidate UI after redirect. Verify its bytes and Functions separately, then exercise the full UI in an isolated harness.
+
+During an authorized window, a clean browser can start a random synthetic tenant. A nearly expired cookie can be renewed on session checks under the same digest, membership, network, origin and workspace, within the current window. The update checks prior expiry and cannot recreate a deleted session. Expiry or an explicitly replaced window requires a new sandbox. Local history remains browser scoped. Anonymous sessions cannot supply ERP data or use other tenants' memory. User-confirmed local operations retain their existing permissions, proposal checks and Store receipts. A session renewal never replays a paid chat. Every provider dispatch remains subject to atomic D1 admission. Reservations are conservative policy units, not proof of provider cost.
+
+For future enterprise access, exchange a verified same-origin ERP session on the server for a short-lived capability scoped to the immutable ERP subject, tenant, workspace, permitted actions and session generation. Check membership, revocation and current grants before dispatch and again before confirming any action. Rotate capabilities during normal ERP session refresh. Keep authorization to spend independent of cookie lifetime, with atomic limits per tenant and user, ledger reconciliation and immediate revocation. No identity may be inferred from a local label, workspace or wallet address. This design requires a verified enterprise issuer. No persistent production entitlement or automatic pilot extension is enabled here.
+
+## Read-only diagnostics
+
+Run the audited script scripts/audit-ai-preview.py only inside a trusted isolated executor with short-lived Pages Read and D1 Read credentials scoped to the correct account. Use protected environment injection for CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN. Do not grant these to pull requests or builds. No credentials are needed for tests. The script limits its Cloudflare requests to the dedicated project and one aggregate SELECT against the approved UUID. It refuses redirects. Compare deployment settings with current project settings. Redacted values or absent deployment settings leave causation open. Cross-check June billing independently before any provider use. Never use a deployment header alone as a budget authorization.
+
+## Controlled recovery
+
+1. Capture deployment ID, immutable URL, alias, branch, SHA, configuration presence and D1 binding identity. Reconcile June charges, pricing, pending or uncertain runs and cumulative D1 reservations. Retain existing limits and history. Stop on any mismatch.
+2. Recover original server sources or a complete trusted deployment archive. If impossible, validate a replacement rollback candidate against the previous runtime under independent controls. Include API behavior, session isolation, budget, client identity, redirects and all 89 assets. Record every digest.
+3. Obtain separate approval before any hosted mutation. Stage away from the active alias. Never copy production bindings. A short-lived isolated staging origin needs explicit authorization and a separately validated origin policy. Verify the actual build, headers, D1 binding, session and limits without provider traffic.
+4. Rehearse republication and reverify the previous complete package off the live alias. Do not rely on production rollback controls to restore a Pages Preview. Stop before replacing the active alias until the owner separately approves the exact hashes, verified budget and rollback.
+5. After any authorized switch, check session creation, review actions, reports and the owner-confirmed real conversation within the remaining approved allowance. Stop on any discrepancy. Republish only the approved known-good package with its verified routing and prior configuration. Preserve D1, usage, reservations, secrets, ERP storage and production. A reconstructed frontend by itself is never sufficient.

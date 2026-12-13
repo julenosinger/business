@@ -26,7 +26,9 @@ export function initChatRuntime(): void {
   if (initialized) return
   initialized = true
   const canonical=typeof location==='undefined' ? null : canonicalPreview(new URL(location.href))
-  if(canonical){location.replace(canonical);return}
+  if (canonical) {
+    try { location.replace(canonical); return } catch { /* Keep local tools available if navigation is denied. */ }
+  }
   if (url) {
     const direct = createChatTransport({url})
     configureChatTransport((...args) => native ? juneChat(...args) : direct(...args))
@@ -70,6 +72,7 @@ export async function fetchChatStatus(scope?: string): Promise<AiStatus> {
   if (!base) return { kind: 'not_configured' }
   try {
     const june = await resolveJune(scope)
+    if (!june && origin?.endsWith('.estockmerge-ai-preview.pages.dev')) return {kind:'unavailable'}
     native = !!june
     if (june) {
       const common={june,org:june.org,workspaceId:june.workspace,sessionView:june.sessionView,capabilities:june.capabilities??[]}
