@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useWorkspaceDialog } from '@/components/agents/useWorkspaceDialog'
 import { Brand } from '@/components/Brand'
 import { BRAND_NAME } from '@/lib/brand'
-import { Bot, History, Info, LogIn, LogOut, PanelLeftOpen, Square } from 'lucide-react'
+import { Bot, Copy, History, Info, LogIn, LogOut, PanelLeftOpen, Square } from 'lucide-react'
 import { Badge, Button } from '@/components/ui'
 import { ConversationSidebar } from '@/components/chat/ConversationSidebar'
 import { ChatMessage } from '@/components/chat/ChatMessage'
@@ -385,25 +385,40 @@ function Copilot() {
         )}
         {loginOpen ? (
           <form
-            className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2.5 sm:px-5"
+            className="flex shrink-0 flex-col gap-2 border-b border-line px-3 py-2.5 sm:px-5"
             aria-label={t(`Acesso ao ${BRAND_NAME}`, `${BRAND_NAME} sign-in`)}
             onSubmit={(e) => {
               e.preventDefault()
               void doLogin()
             }}
           >
-            <Brand className="text-sm max-sm:[&_span]:sr-only" />
-            <input
-              type="password"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={t('Segredo de acesso', 'Access secret')}
-              aria-label={t('Segredo de acesso', 'Access secret')}
-              className="min-h-10 min-w-0 flex-1 rounded-xl border border-line bg-fill/5 px-3 text-sm text-ink outline-none placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
-            />
-            <Button type="submit" small disabled={!secret.trim() || loginBusy}>
-              {loginBusy ? t('Conectando…', 'Connecting…') : t('Conectar', 'Connect')}
-            </Button>
+            <div className="flex w-full items-center gap-2 text-xs text-muted">
+              <span className="min-w-0 truncate">
+                {t('Workspace', 'Workspace')}: <span className="font-mono">{scope}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard?.writeText(scope)}
+                aria-label={t('Copiar workspace', 'Copy workspace')}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-line text-muted transition hover:bg-fill/10 hover:text-ink"
+              >
+                <Copy size={13} />
+              </button>
+            </div>
+            <div className="flex w-full items-center gap-2">
+              <Brand className="text-sm max-sm:[&_span]:sr-only" />
+              <input
+                type="password"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+                placeholder={t('Segredo de acesso', 'Access secret')}
+                aria-label={t('Segredo de acesso', 'Access secret')}
+                className="min-h-10 min-w-0 flex-1 rounded-xl border border-line bg-fill/5 px-3 text-sm text-ink outline-none placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
+              />
+              <Button type="submit" small disabled={!secret.trim() || loginBusy}>
+                {loginBusy ? t('Conectando…', 'Connecting…') : t('Conectar', 'Connect')}
+              </Button>
+            </div>
           </form>
         ) : null}
 

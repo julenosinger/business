@@ -77,6 +77,12 @@ function ProviderSettings({ scope }: { scope: string }) {
   return (
     <TCard className="space-y-3 p-4 sm:p-5">
       <h2 className="display text-base font-semibold">{t('Provedores de IA', 'AI providers')}</h2>
+      <p className="text-xs text-muted">
+        {t('Workspace', 'Workspace')}: <span className="font-mono">{scope}</span>{' '}
+        <button type="button" onClick={() => void navigator.clipboard?.writeText(scope)} className="text-accent underline-offset-2 hover:underline">
+          {t('Copiar', 'Copy')}
+        </button>
+      </p>
       <p className="text-sm">June · {juneLabels(ready ? (status?.state ?? 'local_reports_only') : 'connecting')}</p>
       {status?.pilot && <p className="text-xs text-muted">
         {t('Teto cumulativo do piloto','Cumulative pilot ceiling')} · USD {dollars(status.pilot.maxMicroUsd)} · {status.pilot.maxRequests} {t('solicitações','requests')}
