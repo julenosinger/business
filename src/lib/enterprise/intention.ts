@@ -3,7 +3,7 @@ import type { CommittedState } from '../erp-persistence'
 import { review, type EnterpriseAction, type Plan } from './actions'
 
 const key=(scope:string,thread:string)=>'gbos:copilot:confirmation:'+JSON.stringify([scope,thread])
-export function remember(scope:string,thread:string,plan:Plan){sessionStorage.setItem(key(scope,thread),JSON.stringify(plan))}
+export function remember(scope:string,thread:string,plan:Plan){sessionStorage.setItem(key(scope,thread),JSON.stringify({...plan,effects:undefined}))}
 export function forget(scope:string,thread:string){sessionStorage.removeItem(key(scope,thread))}
 export async function resume(base:CommittedState,scope:string,thread:string) {
   const stored=sessionStorage.getItem(key(scope,thread))

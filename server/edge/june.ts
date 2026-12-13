@@ -139,6 +139,8 @@ export async function completion(
     throw new EdgeError(502, 'stream_unavailable')
   const reader = res.body.getReader(),
     decoder = new TextDecoder()
+  const secret=env.JUNE_API_KEY!
+  let sent=0
   let buffer = '',
     text = '',
     bytes = 0,
@@ -175,11 +177,17 @@ export async function completion(
         if (typeof delta === 'string' && delta) {
           text += delta
           if (encodedSize(text) > 24_000) throw new EdgeError(502, 'stream_too_large')
-          onDelta(delta)
+          if(text.includes(secret))throw new EdgeError(502,'sensitive_output')
+          // Hold a possible prefix even when a secret spans multiple SSE frames.
+          let held=Math.min(secret.length-1,text.length)
+          while(held && !text.endsWith(secret.slice(0,held)))held--
+          if(text.length-held>sent)onDelta(text.slice(sent,text.length-held))
+          sent=text.length-held
         }
       }
     }
     if (!end || !finished || !text.trim()) throw new EdgeError(502, 'response_interrupted')
+    if(text.length>sent)onDelta(text.slice(sent))
     return { text, complete, usage: counts }
   } finally {
     await reader.cancel().catch(() => {})

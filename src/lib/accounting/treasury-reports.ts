@@ -96,7 +96,7 @@ export function treasuryReportKpis(data: AppData, network: NetworkId, p: Period)
     grossMinor - opexMinor - extra.incomeLines.completeMinor : null
   const pending: FxLine[] = [...Object.values(projections),extra.expenseLines,extra.incomeLines].flatMap(p=>p.lines.filter(l=>l.issue))
   return {
-    ...operational, netMinor, pending,
+    ...operational, netMinor, pending, opexMinor, expenseEvidence:extra.expenseLines.lines,
     opex: displayMinor(opexMinor,data.settings.currency),
     additionalIncome: extra.income,
     profit: displayMinor(netMinor,data.settings.currency),

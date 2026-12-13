@@ -1,3 +1,5 @@
+import { inventoryInReportingCurrency } from './inventory-currency'
+import { appDataForEnvironment } from './environment-scope'
 import { snapshotReport } from './business-snapshot'
 import { tools } from './business-tools'
 import { fromNumber } from './accounting/money'
@@ -8,14 +10,13 @@ import { businessDate } from './business-date'
 import {
   accountsForEnvironment,
   kpis,
-  stockValueForEnvironment,
   productsForEnvironment,
   shipmentsForEnvironment,
   lowStockForEnvironment,
   salesForEnvironment,
   purchasesForEnvironment,
 } from './selectors'
-import { allowedScopes, type AnalysisRequest, type Capability } from './ai-contract'
+import { allowedScopes, type Specialty, type AnalysisRequest, type Capability } from './ai-contract'
 import type { AppData } from './types'
 
 type Selection = Pick<AnalysisRequest, 'mode' | 'agent' | 'instructions' | 'provider' | 'model'>
@@ -26,6 +27,10 @@ export function analysisContext(
   capabilities: readonly Capability[],
   now = new Date(),
 ): AnalysisRequest {
+  data=appDataForEnvironment(data,'mainnet')
+  const orgId=data.ledger.orgId
+  data={...data,ledger:{...data.ledger,journal:data.ledger.journal.filter(j=>j.orgId===orgId),
+    events:data.ledger.events.filter(e=>e.orgId===orgId)},treasuryOps:data.treasuryOps.filter(o=>!o.payrollAuthorization || o.payrollAuthorization.orgId===orgId)}
   const date = businessDate(now.toISOString(), data.settings.accountingTimeZone)
   const period = { from: date.slice(0, 7) + '-01', to: date, label: date.slice(0, 7) }
   const network = 'mainnet'
@@ -91,11 +96,12 @@ export function analysisContext(
         break
       }
       case 'inventory': {
-        const value = stockValueForEnvironment(data, network)
+        const value = inventoryInReportingCurrency(data, productsForEnvironment(data,network),date)
+        if(!Number.isFinite(value))break
         rows[cap] = {
           products: productsForEnvironment(data, network).length,
           belowMinimum: lowStockForEnvironment(data, network).length,
-          ...(Number.isFinite(value) ? {inventoryValueMinor: atomic(value)} : {}),
+          inventoryValueMinor:atomic(value),
         }
         break
       }
@@ -117,7 +123,7 @@ export function analysisContext(
       case 'intelligence': {
         const kpis = treasuryReportKpis(data, network, period)
         const revenue = kpis.projections.revenue.completeMinor, cost = kpis.projections.cogs.completeMinor
-        if (kpis.netMinor === null || revenue === null || cost === null) break
+        if (kpis.cogsIncomplete || kpis.netMinor === null || revenue === null || cost === null) break
         rows[cap] = {
           monthlySales: sales().length,
           monthlyPurchases: purchases().length,
@@ -152,8 +158,8 @@ export function analysisContext(
   }
 }
 
-export function reportForCopilot(data: AppData, ctx: AnalysisRequest) {
-  const tool=ctx.mode==='general'?'executive':ctx.mode
+export function reportForCopilot(data: AppData, ctx: AnalysisRequest, requested?:Specialty) {
+  const tool=ctx.mode==='general'?(requested??'executive'):ctx.mode
   const caps=Object.keys(ctx.data) as Capability[]
   if(!tools[tool].permissions.every(p=>caps.includes(p))) return undefined
   const workspace=ctx.workspace??ctx.org

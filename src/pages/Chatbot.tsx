@@ -1,5 +1,6 @@
+import {dataScope,questionTool} from '@/lib/enterprise/intelligence'
 import { readState } from '@/lib/erp-persistence'
-import { parseProposal } from '@/lib/enterprise/june-proposal'
+import { parseProposal, permitsProposal } from '@/lib/enterprise/june-proposal'
 import { ProviderAction } from '@/components/chat/ProviderAction'
 import { Fragment } from 'react'
 import { EnterpriseDesk } from '@/components/chat/EnterpriseDesk'
@@ -87,6 +88,10 @@ function Copilot() {
   const [choice,setChoice]=useState<{id:string|null;model:string}|null>(null)
   const active = chat.active
   const selectedModel=choice && choice.id===chat.activeId ? choice.model : agent?.model || active?.model || ''
+  const suggested=questionTool(active?.messages.slice().reverse().find(m=>m.role==='user')?.text??'')
+  const workload=offerAction?'operations':agent?.specialty==='risk'?'audit':agent?.specialty==='executive'?'strategy':
+    agent?.specialty==='accounting'?'accounting':['finance','treasury','intelligence'].includes(agent?.specialty??suggested??'')?'finance':'conversation'
+  const recommended=status.june?.recommendations?.[workload]
   const count = active?.messages.length ?? 0
   const responding = chat.responding
   const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
@@ -146,7 +151,7 @@ function Copilot() {
     try {
       // A first message may arrive before the initial status probe completes.
       // Refresh only the session. A paid chat is never retried automatically.
-      const current = permitted && !status.june?.synthetic ? status : await refreshStatus()
+      const current = permitted && !status.june ? status : await refreshStatus()
       if (!current || !canAnalyze(current,org,agent,scope) || current.kind!=='ready') {
         setConnectionError(current?.june && current.kind!=='ready' ? juneLabels(current.june.state) :
           t('Conversa indisponível. Verifique a conexão e as permissões. O rascunho foi mantido.',
@@ -154,6 +159,8 @@ function Copilot() {
         return
       }
       const sandbox = current.june?.synthetic
+      const tool=agent?.specialty??questionTool(text)
+      const grants=agent?.capabilities??current.capabilities
       const context=analysisContext(
           data,
           {
@@ -163,12 +170,12 @@ function Copilot() {
             provider: agent?.provider ?? 'default',
             model: current.june ? selectedModel : (agent?.model ?? ''),
           },
-          sandbox ? [] : agent?.capabilities ?? current.capabilities,
+          sandbox ? [] : current.june ? dataScope(tool,grants) : grants,
         )
-      const state = offerAction && current.june?.interactive && selection==='general' ? await readState() : undefined
+      const state = offerAction && current.june?.interactive && permitsProposal(selection) ? await readState() : undefined
       if(state && (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
       if (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId) throw Error('stale')
-      chat.send(text, context, retryId, current.june && !sandbox ? reportForCopilot(data,context):undefined,
+      chat.send(text, context, retryId, current.june && !sandbox ? tool ? reportForCopilot(data,context,tool) : undefined:undefined,
         state ? {revision:state.revision,generation:state.generation} : undefined)
       setOfferAction(false)
       setContextError(false)
@@ -334,7 +341,7 @@ function Copilot() {
           {status.june && <select aria-label={t('Modelo de IA','AI model')} className="min-h-9 min-w-0 max-w-full rounded-lg border border-line bg-panel px-2 text-xs"
             value={selectedModel} disabled={responding||preparing||!status.june.models?.some(m=>m.eligible)} onChange={e=>setChoice({id:chat.activeId,model:e.target.value})}>
             <option value="">{t('Modelo automático','Auto model')}</option>
-            {status.june.models?.filter(m=>m.eligible).map(m=><option key={m.id}>{m.id}</option>)}
+            {status.june.models?.filter(m=>m.eligible).map(m=><option key={m.id} value={m.id}>{m.id}{recommended===m.id?t(' · sugerido',' · recommended'):''}</option>)}
           </select>}
           <button
             aria-pressed={reports}
@@ -355,6 +362,7 @@ function Copilot() {
         </div>
         {status.june?.synthetic && <div className="px-4 py-1 text-xs text-subtle">
           {t('Piloto · Use dados fictícios. Seus registros ficam neste navegador.', 'Pilot · Use fictional data. Records stay in this browser.')}
+          {status.june.windowEnds && <> · {t('Até','Until')} {new Date(status.june.windowEnds).toLocaleString()}</>}
           {status.june.remainingRequests!==undefined && <> · {status.june.remainingRequests} {t('envios disponíveis','requests available')}</>}
         </div>}
         {(chat.storageError ||
@@ -412,6 +420,9 @@ function Copilot() {
           </div>
         ) : null}
 
+        {!reports && suggested && !agent && status.june?.synthetic && <button className="px-4 py-1 text-left text-xs text-subtle underline" onClick={()=>setReports(true)}>
+          {t('Consultar dados locais sem enviar à June','Inspect local figures without sharing with June')} · {catalog.find(c=>c.key===suggested)?.name}
+        </button>}
         {reports ? (
           <BusinessToolsPanel
             key={[
@@ -427,6 +438,7 @@ function Copilot() {
             data={data}
             scope={scope}
             selection={selection}
+            suggested={suggested}
             specialty={agent?.specialty}
             caps={caps}
             status={status}
@@ -449,7 +461,7 @@ function Copilot() {
                       !responding &&
                       (!m.at.includes('T') || checkedAt - Date.parse(m.at) > 60_000)
                     const previous = active.messages[i - 1]
-                    const proposal = status.june?.interactive && status.june.authenticated && status.june.org===org && status.june.workspace===scope && selection==='general' && m.role==='assistant' && m.status==='done' && m.receipt?.provider==='june' ? parseProposal(m.text) : null
+                    const proposal = status.june?.interactive && status.june.authenticated && status.june.org===org && status.june.workspace===scope && permitsProposal(selection) && m.role==='assistant' && m.status==='done' && m.receipt?.provider==='june' ? parseProposal(m.text) : null
                     const retryable =
                       interrupted || m.status === 'error' || m.status === 'unavailable' || m.status === 'cancelled'
                     return (
@@ -465,7 +477,7 @@ function Copilot() {
                             ? () => void send(previous.text, m.id)
                             : undefined
                         }
-                      />{proposal && m.receipt && <ProviderAction action={proposal} request={m.receipt.id} conversation={active.id} scope={scope} org={org}/>}</Fragment>
+                      />{proposal && permitsProposal(selection,proposal) && m.receipt && <ProviderAction action={proposal} request={m.receipt.id} conversation={active.id} scope={scope} org={org}/>}</Fragment>
                     )
                   })}
                 </div>
@@ -485,8 +497,8 @@ function Copilot() {
               )}
             </div>
 
-            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'} onExcerpt={permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
-            {selection==='general' && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
+            {!missing && agent?.status!=='paused' && <EnterpriseDesk key={scope+':'+selection+':'+chat.activeId} documentsOnly={selection!=='general'} scope={scope} thread={chat.activeId??'draft'} onExcerpt={permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
+            {permitsProposal(selection) && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
             <ChatComposer
               value={composer}
               onChange={setComposer}

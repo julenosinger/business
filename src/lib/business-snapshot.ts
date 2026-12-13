@@ -1,4 +1,4 @@
-import { report, setFinding, tools, type ToolInput, type ToolReport } from './business-tools'
+import { isoDay, report, setFinding, tools, type ToolInput, type ToolReport } from './business-tools'
 import type { Capability } from './ai-contract'
 import { ledgerFindings } from './business-ledger'
 import type { AppData } from './types'
@@ -6,7 +6,8 @@ import { appDataForEnvironment } from './environment-scope'
 import { treasuryOpsForNetwork, requestsForNetwork } from './treasury-selectors'
 import { treasuryMovements } from './treasury-movement'
 import { aiWorkspaceScope } from './ai-storage'
-import { outstandingProjection, type FxLine } from './reporting-fx'
+import { inventoryInReportingCurrency } from './inventory-currency'
+import { purchaseProjection, outstandingProjection, type FxLine } from './reporting-fx'
 import { fromNumber } from './accounting/money'
 import { financialCashFlow, projectedCashFlow } from './accounting/cash-flow'
 import { treasuryReportKpis } from './accounting/treasury-reports'
@@ -16,7 +17,7 @@ import {
   accountsForEnvironment,
   accountOutstanding,
   productsForEnvironment,
-  stockValueForEnvironment,
+  contactsForEnvironment,
   lowStockForEnvironment,
   movesForEnvironment,
   salesForEnvironment,
@@ -100,6 +101,28 @@ export function snapshotReport(
     setFinding(r, 'otherCurrency', others.length, references(others))
     const late = list.filter((a) => a.dueDate < today && accountOutstanding(a) > 0)
     setFinding(r, 'overdue', late.length, references(late))
+    if(q.tool==='finance'){
+      const scheduled = list.filter(a=>accountOutstanding(a)>0)
+      const dated = scheduled.every(a=>isoDay(a.dueDate))
+      const over = scheduled.filter(a=>a.kind==='receivable' && a.dueDate<today)
+      const ids = new Set(over.map(a=>a.contactId).filter(Boolean))
+      setFinding(r,'openCustomers',dated && over.every(a=>a.contactId)?ids.size:null,references(over))
+      const days = (d:string) => (Date.parse(d)-Date.parse(today))/86400000
+      const interval = (key:'overdueAR'|'overdueAP'|'lateAR30'|'lateAP30'|'dueIn'|'dueOut',kind:'payable'|'receivable',match:(n:number)=>boolean) => {
+        const p=outstandingProjection(data,scheduled.filter(a=>a.kind===kind && match(days(a.dueDate))),today)
+        setFinding(r,key,dated?p.completeMinor:null,evidence(p.lines))
+        return p
+      }
+      interval('overdueAR','receivable',d=>d<0)
+      interval('overdueAP','payable',d=>d<0)
+      interval('lateAR30','receivable',d=>d< -30)
+      interval('lateAP30','payable',d=>d< -30)
+      const horizon=(d:number)=>d>=0&&d<30
+      const incoming=interval('dueIn','receivable',horizon)
+      const outgoing=interval('dueOut','payable',horizon)
+      setFinding(r,'expectedCash',dated && incoming.completeMinor!==null && outgoing.completeMinor!==null ?
+        incoming.completeMinor-outgoing.completeMinor:null,evidence([...incoming.lines,...outgoing.lines]))
+    }
   }
   if (has('inflow') || q.tool === 'treasury') {
     const flow = financialCashFlow(data, period, now)
@@ -143,6 +166,10 @@ export function snapshotReport(
     setFinding(r, 'cost', !summary.cogsIncomplete ? cost : null, evidence(summary.projections.cogs.lines))
     setFinding(r, 'gross', gross, refs)
     setFinding(r, 'net', gross !== null ? net : null, refs)
+    if(!saleOnly){
+      const income=summary as ReturnType<typeof treasuryReportKpis>
+      setFinding(r,'operatingCosts',income.opexMinor,evidence([...income.projections.opex.lines,...income.expenseEvidence]))
+    }
     const percent = gross !== null && revenue !== null && revenue !== 0n ? gross * 1000000n / revenue : null
     // Percent display uses four decimal places, independent of the monetary exponent.
     const abs = percent === null ? 0n : percent < 0n ? -percent : percent
@@ -170,7 +197,7 @@ export function snapshotReport(
   if (q.tool === 'inventory') {
     const products = productsForEnvironment(data, 'mainnet'),
       refs = references(products)
-    setFinding(r, 'inventory', fromNumber(stockValueForEnvironment(data, 'mainnet'), q.currency), refs)
+    setFinding(r, 'inventory', fromNumber(inventoryInReportingCurrency(data, products, today), q.currency), refs)
     setFinding(
       r,
       'stock',
@@ -228,6 +255,8 @@ export function snapshotReport(
     if (q.tool === 'procurement') {
       const orders = purchasesForEnvironment(data, 'mainnet').filter((p) => inPeriod(p.date, period))
       setFinding(r, 'purchases', orders.length, references(orders))
+      const purchases=purchaseProjection(data,orders)
+      setFinding(r,'purchaseValue',purchases.completeMinor,evidence(purchases.lines))
       outstanding(
         'supplier',
         list.filter((a) => a.kind === 'payable' && a.source === 'purchase'),
@@ -267,6 +296,13 @@ export function snapshotReport(
     setFinding(r, 'identity', wrong.length, references(wrong))
     setFinding(r, 'payrollReview', unresolved.length, references(unresolved))
   }
+  if(has('customers') || has('suppliers')){
+    const customers=has('customers')
+    const rows=contactsForEnvironment(data,'mainnet').filter(c=>c.kind===(customers?'customer':'supplier'))
+    setFinding(r,customers?'customers':'suppliers',rows.length,references(rows))
+  }
+  if(q.tool==='accounting' && data.sales.some(s=>!s.canceledAt&&inPeriod(s.date,period)&&s.cogsStatus==='pending_review'))
+    setFinding(r,'turnover',null,[])
   if(has('serviceSales')){
     const rows=data.sales.filter(s=>!s.canceledAt&&dataInPeriod(s.date)&&s.items.some(i=>i.serviceId))
     setFinding(r,'serviceSales',rows.length,references(rows))

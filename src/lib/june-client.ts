@@ -97,6 +97,7 @@ export async function juneChat(
   const r = await fetch('/api/copilot/chat', {
     method: 'POST',
     credentials: 'same-origin',
+    redirect: 'error',
     signal,
     headers: { 'content-type': 'application/json', 'x-gbos-csrf': '1' },
     body: JSON.stringify({ id, conversation, message, context, report, reviewPoint:options.reviewPoint }),

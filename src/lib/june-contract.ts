@@ -1,6 +1,12 @@
 import type { Capability, ExecutionReceipt } from './ai-contract'
 import type { ToolReport } from './business-tools'
 
+export const pilotHost='work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev'
+export function canonicalPreview(url:URL) {
+  if(url.protocol!=='https:'||!(/^[a-f0-9]{8}\.estockmerge-ai-preview\.pages\.dev$/i.test(url.hostname))) return null
+  return 'https://'+pilotHost+url.pathname+url.search+url.hash
+}
+
 export const nativeBranch = 'work/ai-intelligence-2.2-june-cloudflare'
 export const modelId = (s: unknown): s is string =>
   typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(s)
@@ -21,6 +27,8 @@ export interface JuneModel {
   eligible: boolean
 }
 export interface JuneStatus {
+  recommendations?:Partial<Record<import('./enterprise/intelligence').Workload,string>>
+  windowEnds?:string
   automaticSession?: boolean
   synthetic?: boolean
   remainingRequests?: number

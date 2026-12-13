@@ -5,7 +5,7 @@ import type { LedgerDb } from './db'
 import { ForbiddenError } from './api'
 import type { SessionRecord } from './session'
 import { ledgerFindings } from '../src/lib/business-ledger'
-import { report, setFinding, tools, validReport, type ToolInput, type ToolReport } from '../src/lib/business-tools'
+import { report, restoredReport, setFinding, tools, validReport, type ToolInput, type ToolReport } from '../src/lib/business-tools'
 import type { LedgerState } from '../src/lib/accounting/types'
 
 export function runStoredTool(
@@ -36,8 +36,9 @@ export function runStoredTool(
       if (old) {
         if (old.fingerprint !== fingerprint) throw Error('receipt_conflict')
         const found: unknown = JSON.parse(old.result)
-        if (!validReport(found, q, 'server_verified')) throw Error('invalid_receipt')
-        return found
+        const stored=restoredReport(found,q,'server_verified')
+        if (!stored) throw Error('invalid_receipt')
+        return stored
       }
       const at = new Date().toISOString(),
         start = performance.now()

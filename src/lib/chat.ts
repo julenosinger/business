@@ -185,6 +185,22 @@ function createStore(org?: string, executionOrg = org) {
     )
   }
 
+  function transportError(code:string):string {
+    switch(code){
+      case 'budget_exhausted':return t('Orçamento esgotado.', 'Budget exhausted.')
+      case 'rate_limited':return t('Limite de solicitações atingido. Aguarde para tentar novamente.','Rate limited. Wait before trying again.')
+      case 'insufficient_credits':return t('Créditos insuficientes no provedor.','Insufficient provider credits.')
+      case 'model_unavailable':case 'provider_mismatch':return t('O modelo selecionado está indisponível.','The selected model is unavailable.')
+      case 'response_interrupted':return t('Resposta interrompida. Verifique o histórico antes de reenviar.','Response interrupted. Check history before resending.')
+      case 'sensitive_output':return t('Resposta retida por conter dados sensíveis.','Response withheld due to sensitive content.')
+      case 'provider_unavailable':return t('Provedor indisponível.','Provider unavailable.')
+      case 'unauthorized':return t('Sessão expirada. Tente novamente para renovar.','Session expired. Try again to renew.')
+      case 'preview_unavailable':return t('Piloto indisponível.','Pilot unavailable.')
+      case 'forbidden':case 'agent_not_authorized':return t('Acesso não autorizado neste contexto.','Access denied for this context.')
+      case 'context_too_large':return t('Reduza a mensagem ou o trecho selecionado.','Shorten the message or selected excerpt.')
+      default:return errorText()
+    }
+  }
   function errorText(): string {
     return t(
       'Não foi possível obter uma resposta agora. Tente novamente em instantes.',
@@ -281,7 +297,7 @@ function createStore(org?: string, executionOrg = org) {
                     'Remova credenciais ou dados privados e envie uma nova mensagem.',
                     'Remove credentials or private data and send a new message.',
                   )
-                : !res.ok && ['idempotency_conflict','request_already_submitted'].includes(res.error) ? t('Solicitação já enviada. Confira o histórico antes de iniciar outra.', 'Request already submitted. Check history before starting another.') : !res.ok && res.error==='budget_exhausted' ? t('Orçamento esgotado.', 'Budget exhausted.') : errorText(),
+                : !res.ok && ['idempotency_conflict','request_already_submitted'].includes(res.error) ? t('Solicitação já enviada. Confira o histórico antes de iniciar outra.', 'Request already submitted. Check history before starting another.') : !res.ok ? transportError(res.error) : errorText(),
             status: 'error',
           })
       })

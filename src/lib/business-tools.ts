@@ -3,7 +3,7 @@ import { EXPONENT } from './accounting/money'
 import type { CurrencyCode } from './types'
 
 type Unit = 'money' | 'count' | 'quantity' | 'percent'
-type Basis = 'period' | 'position' | 'comparison'
+type Basis = 'period' | 'position' | 'comparison' | 'forecast' | 'closing'
 const field = (pt: string, en: string, source: string, unit: Unit = 'count', basis: Basis = 'period') => ({
   pt,
   en,
@@ -12,6 +12,24 @@ const field = (pt: string, en: string, source: string, unit: Unit = 'count', bas
   basis,
 })
 export const fields = {
+  openCustomers:field('Clientes com títulos vencidos','Customers with overdue invoices','accounts','count','position'),
+  overdueAR:field('A receber vencido','Overdue receivables','accounts','money','position'),
+  overdueAP:field('A pagar vencido','Overdue payables','accounts','money','position'),
+  lateAR30:field('Recebíveis vencidos há mais de 30 dias','Receivables over 30 days past due','accounts','money','position'),
+  lateAP30:field('Exigíveis vencidos há mais de 30 dias','Payables over 30 days past due','accounts','money','position'),
+  dueIn:field('Recebíveis previstos','Scheduled receipts','accounts','money','forecast'),
+  dueOut:field('Pagamentos previstos','Scheduled payments','accounts','money','forecast'),
+  expectedCash:field('Fluxo líquido previsto por vencimento','Scheduled net flow by due date','accounts','money','forecast'),
+  assets:field('Ativos contabilizados','Posted assets','journal','money','closing'),
+  liabilities:field('Passivos contabilizados','Posted liabilities','journal','money','closing'),
+  equity:field('Patrimônio com resultado acumulado','Equity including cumulative earnings','journal','money','closing'),
+  statementGap:field('Diferença patrimonial','Balance sheet difference','journal','money','closing'),
+  turnover:field('Giro contábil do estoque (vezes)','Posted inventory turnover (times)','journal','quantity'),
+  foreignBooks:field('Lançamentos em outras moedas até o encerramento','Other-currency entries through period end','journal','count','closing'),
+  operatingCosts:field('Despesas operacionais','Operating expenses','reports','money'),
+  customers:field('Clientes cadastrados','Registered customers','contacts','count','position'),
+  suppliers:field('Fornecedores cadastrados','Registered suppliers','contacts','count','position'),
+  purchaseValue:field('Valor dos pedidos de compra','Purchase order value','purchases','money'),
   serviceSales: field('Vendas com serviços','Sales including services','sales'),
   workOrders: field('Ordens de serviço abertas no período','Work orders created in period','workOrders'),
   appointments: field('Agendamentos no período','Appointments in period','appointments'),
@@ -97,9 +115,9 @@ export const tools = {
     'payable',
     'overdue',
     'working',
-    'otherCurrency',
+    'otherCurrency', 'openCustomers','overdueAR','overdueAP','lateAR30','lateAP30','dueIn','dueOut','expectedCash',
   ]),
-  accounting: tool('accounting', '/accounting', ['journals', 'debit', 'credit', 'imbalance', 'closed', 'review']),
+  accounting: tool('accounting', '/accounting', ['journals', 'debit', 'credit', 'imbalance', 'closed', 'review','assets','liabilities','equity','statementGap','turnover','foreignBooks']),
   treasury: tool('treasury', '/treasury', [
     'received',
     'sent',
@@ -110,7 +128,7 @@ export const tools = {
     'reserved',
     'settled',
   ]),
-  sales: tool('sales', '/sales', ['sales', 'revenue', 'cost', 'gross', 'margin', 'customerOpen','serviceSales','workOrders','appointments']),
+  sales: tool('sales', '/sales', ['sales', 'revenue', 'cost', 'gross', 'margin', 'customerOpen','serviceSales','workOrders','appointments','customers']),
   inventory: tool('inventory', '/stock', ['stock', 'inventory', 'low', 'moves','weighted','wholesale']),
   logistics: tool('logistics', '/logistics', [
     'delivered',
@@ -121,7 +139,7 @@ export const tools = {
     'discrepancies','incidents',
   ]),
   payroll: tool('payroll', '/employees', ['salaries', 'paidSalary', 'identity', 'payrollReview']),
-  procurement: tool('procurement', '/purchases', ['purchases', 'supplier', 'advances', 'discrepancies','creditRecords','pendingRefunds','costTables']),
+  procurement: tool('procurement', '/purchases', ['purchases', 'supplier', 'advances', 'discrepancies','creditRecords','pendingRefunds','costTables','suppliers','purchaseValue']),
   risk: tool('risk', '/accounting', ['review', 'duplicates', 'evidenceGaps', 'overdue']),
   intelligence: tool('intelligence', '/reports', [
     'revenue',
@@ -132,10 +150,10 @@ export const tools = {
     'sales',
     'priorRevenue',
     'inflow',
-    'priorInflow',
+    'priorInflow','operatingCosts',
   ]),
   tax: tool('tax', '/accounting', ['rules', 'missingFiscal', 'taxable']),
-  executive: tool('executive', '/dashboard', ['revenue', 'gross', 'net', 'inflow', 'outflow', 'review', 'sales','workOrders','appointments','incidents']),
+  executive: tool('executive', '/dashboard', ['revenue', 'gross', 'net', 'inflow', 'outflow', 'review', 'sales','workOrders','appointments','incidents','operatingCosts']),
 } satisfies Record<Specialty, ReturnType<typeof tool>>
 export type Source = 'browser_snapshot' | 'server_verified'
 export type Quality = 'available' | 'incomplete' | 'unavailable'
@@ -321,4 +339,17 @@ export function validReport(v: unknown, input: ToolInput, source: Source): v is 
 }
 export function isStale(r: ToolReport, now = Date.now()) {
   return r.observedAt !== null && now - Date.parse(r.observedAt) > 300_000
+}
+
+// Compatibility at rest only. Never accept a shortened request or provider report.
+const previousWidths: Partial<Record<Specialty, number>> = {
+  finance:7, accounting:6, sales:9, procurement:7, intelligence:9, executive:10,
+}
+export function restoredReport(v:unknown, input:ToolInput, source:Source): ToolReport | null {
+  if (validReport(v,input,source)) return v
+  if (!validInput(input) || !record(v) || !Array.isArray(v.rows) ||
+      previousWidths[input.tool] !== v.rows.length) return null
+  const tail=report(input,source,new Date(0).toISOString(),null).rows.slice(v.rows.length)
+  const full={...v,rows:[...(v.rows as unknown[]),...tail]}
+  return validReport(full,input,source) ? full : null
 }

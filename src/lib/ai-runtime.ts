@@ -8,7 +8,7 @@
  * servidor define um cookie HttpOnly de sessão. O transporte usa `credentials: 'include'`.
  */
 import { juneChat, resolveJune, junePreview } from './june-client'
-import type { JuneStatus } from './june-contract'
+import { canonicalPreview, type JuneStatus } from './june-contract'
 import { capabilityKeys, type Capability } from './ai-contract'
 import { createChatTransport, CSRF_HEADER } from './chat-client'
 import { configureChatTransport, chatTransportConfigured } from './chat'
@@ -25,6 +25,8 @@ let initialized = false
 export function initChatRuntime(): void {
   if (initialized) return
   initialized = true
+  const canonical=typeof location==='undefined' ? null : canonicalPreview(new URL(location.href))
+  if(canonical){location.replace(canonical);return}
   if (url) {
     const direct = createChatTransport({url})
     configureChatTransport((...args) => native ? juneChat(...args) : direct(...args))

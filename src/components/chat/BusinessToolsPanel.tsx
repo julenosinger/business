@@ -1,3 +1,4 @@
+import { LocalEvidence } from './LocalEvidence'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { treasuryReportKpis } from '@/lib/accounting/treasury-reports'
 import { useEffect, useRef, useState } from 'react'
@@ -39,7 +40,11 @@ const show = (row: Finding) =>
       ? formatDecimal(BigInt(row.value), row.currency) + ' ' + row.currency
       : row.value + (fields[row.key].unit === 'percent' ? '%' : '')
 const basis = (row: Finding) =>
-  fields[row.key].basis === 'position'
+  fields[row.key].basis === 'forecast'
+    ? t('Projeção · hoje e próximos 29 dias','Projection · today and the next 29 days')
+    : fields[row.key].basis === 'closing'
+    ? t('Acumulado até o fim do período','Cumulative through period end')
+    : fields[row.key].basis === 'position'
     ? t('Posição na consulta', 'Current position')
     : fields[row.key].basis === 'comparison'
       ? t('Período anterior', 'Prior period')
@@ -224,14 +229,15 @@ interface Props {
   data: AppData
   scope: string
   selection: string
+  suggested?: Specialty
   specialty?: Specialty
   caps: readonly Capability[]
   disabled: boolean
   status: AiStatus
 }
-export function BusinessToolsPanel({ data, scope, selection, specialty, caps, disabled, status }: Props) {
+export function BusinessToolsPanel({ data, scope, selection, specialty, suggested, caps, disabled, status }: Props) {
   const [day] = useState(() => businessDate(new Date(), data.settings.accountingTimeZone))
-  const [tool, setTool] = useState<Specialty>(specialty ?? 'executive'),
+  const [tool, setTool] = useState<Specialty>(specialty ?? suggested ?? 'executive'),
     [source, setSource] = useState<Source>('browser_snapshot')
   const [from, setFrom] = useState(day.slice(0, 7) + '-01'),
     [to, setTo] = useState(day),
@@ -260,7 +266,7 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, caps, di
   const [readFrom, setReadFrom] = useState<AppData | null>(null)
   const availableCaps =
     status.kind === 'ready' || status.kind === 'no_provider'
-      ? caps.filter((c) => status.org === data.ledger.orgId && status.capabilities?.includes(c))
+      ? caps.filter((c) => status.org === data.ledger.orgId && (!status.workspaceId || status.workspaceId===scope) && status.capabilities?.includes(c))
       : caps
   const permitted = !disabled && tools[tool].permissions.every((c) => availableCaps.includes(c))
   async function run() {
@@ -402,7 +408,8 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, caps, di
             {from:result.input.from,to:result.input.to,label:''}).pending.filter(l => result.input.tool !== 'sales' || data.sales.some(s=>s.id===l.id))}
             currency={result.input.currency} />
         )}
-        {result && readFrom === data && <ResultView r={result} now={clock} />}
+        {result && readFrom === data && <><ResultView r={result} now={clock} />
+          {permitted && result.source==='browser_snapshot' && <LocalEvidence data={data} r={result}/>}</>}
       </div>
     </div>
   )

@@ -12,7 +12,8 @@ export const localProfile = /^~[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-
 export function activationEnabled(env: CopilotEnv) {
   return env.CF_PAGES_BRANCH === activationBranch ||
     env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.2-live-copilot' ||
-    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.2.1-open-copilot'
+    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.2.1-open-copilot' ||
+    env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3d.3-enterprise-integration'
 }
 
 // Explicit, expiring, server-only opt-in. A reviewed spend snapshot bounds the
