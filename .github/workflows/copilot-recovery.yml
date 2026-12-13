@@ -1,14 +1,14 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
+    branches: ['work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
   pull_request:
-    branches: ['work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches: ['work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
+    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -35,6 +35,7 @@ jobs:
           pip install playwright==1.62.0 python-docx==1.2.0 openpyxl==3.1.5 reportlab==4.4.9
           python -m playwright install --with-deps chromium
           export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')"
+          node scripts/validate-staging.ts
           python tests/browser/enterprise/seamless.py
           python tests/browser/enterprise/seamless.py --lifecycle renew
           python tests/browser/enterprise/seamless.py --lifecycle expired

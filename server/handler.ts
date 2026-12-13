@@ -1,3 +1,5 @@
+import { stagingOrigin, stagingOrganization } from '../src/lib/staging-realm'
+import { trustedBridge } from './staging'
 import { createHash } from 'node:crypto'
 import { capabilityKeys, record, validId } from '../src/lib/ai-contract'
 import { actionKeys, officialOrigin } from './edge/enterprise'
@@ -46,6 +48,13 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const method = req.method
 
     const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
+    const stage = deployment === 'staging'
+    if (stage && url.pathname !== '/api/health') {
+      if (!trustedBridge(req) || cfg.api.cfg.orgId!==stagingOrganization || !cfg.cookieSecure ||
+          cfg.allowedOrigin!==stagingOrigin || req.headers.get('origin')!==stagingOrigin)
+        return json({error:'forbidden'},403)
+      if (method==='POST' && req.headers.get(CSRF_HEADER)!=='1') return json({error:'csrf'},403)
+    }
     const expectedDeployment = req.headers.get('x-gbos-expected-deployment')
     if (expectedDeployment && expectedDeployment !== deployment) return json({error:'deployment_mismatch'}, 403)
     const origin = req.headers.get('origin')
@@ -80,6 +89,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         const user = authenticate(users, body?.secret)
         if (!user) return json({ error: 'unauthorized' }, 401, cors())
         const session = cfg.sessions.create(cfg.api.cfg.orgId, user.permissions, user.id)
+        if (stage && sessionId(req)) cfg.sessions.revoke(sessionId(req)!)
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': sessionCookieHeader(session.id, cfg.cookieSecure, cfg.sessionMaxAge) })
       }
       if (method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -91,8 +101,9 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
 
       if (url.pathname === '/api/ai/principal' || url.pathname==='/api/ai/approve-local' || url.pathname === '/api/auth/renew') {
         if (method !== 'POST') return json({error:'method_not_allowed'},405)
-        if (deployment !== 'production' || !cfg.cookieSecure || cfg.allowedOrigin !== officialOrigin ||
-            origin !== officialOrigin || req.headers.get(CSRF_HEADER) !== '1' ||
+        const required = stage ? stagingOrigin : officialOrigin
+        if ((!stage && deployment !== 'production') || !cfg.cookieSecure || cfg.allowedOrigin !== required ||
+            origin !== required || req.headers.get(CSRF_HEADER) !== '1' ||
             req.headers.get('content-type')?.split(';')[0] !== 'application/json') throw new ForbiddenError()
         const sid=sessionId(req)
         const s=cfg.sessions.validate(sid)

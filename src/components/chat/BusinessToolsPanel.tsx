@@ -264,9 +264,14 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, suggeste
     fn()
   }
   const [readFrom, setReadFrom] = useState<AppData | null>(null)
+  // Server reports may read the signed-in company independently of an empty
+  // browser profile. Never adopt that profile, its records or its history.
+  const verified = source === 'server_verified' && status.june?.enterprise && status.june.authenticated &&
+    status.june.org && status.june.workspace === status.june.org &&
+    (data.ledger.orgId === 'local' || data.ledger.orgId === status.june.org) ? status.june.org : undefined
   const availableCaps =
     status.kind === 'ready' || status.kind === 'no_provider'
-      ? caps.filter((c) => status.org === data.ledger.orgId && (!status.workspaceId || status.workspaceId===scope) && status.capabilities?.includes(c))
+      ? caps.filter((c) => (verified || (status.org === data.ledger.orgId && (!status.workspaceId || status.workspaceId===scope))) && status.capabilities?.includes(c))
       : caps
   const permitted = !disabled && tools[tool].permissions.every((c) => availableCaps.includes(c))
   async function run() {
@@ -281,8 +286,8 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, suggeste
         version: 1,
         id: crypto.randomUUID(),
         tool,
-        workspace: scope,
-        org: data.ledger.orgId,
+        workspace: verified ?? scope,
+        org: verified ?? data.ledger.orgId,
         agent: selection,
         currency: data.settings.currency,
         from,
@@ -308,7 +313,7 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, suggeste
       }
       if (controller.signal.aborted) return
       setReadFrom(data)
-      recordRun(scope, r)
+      if (!verified) recordRun(scope, r) // Verified receipt stays in the server's per-user audit.
       setResult(r)
       setClock(Date.now())
       retry.current = null
@@ -370,6 +375,7 @@ export function BusinessToolsPanel({ data, scope, selection, specialty, suggeste
             <input className={controls} type="date" value={to} onChange={(e) => change(() => setTo(e.target.value))} />
           </label>
         </div>
+        {verified && <p className="text-xs text-muted">{t('Empresa da sessão do ERP', 'ERP session organization')} · {verified}</p>}
         <Button small disabled={!permitted || running} onClick={() => void run()}>
           <Play size={14} />
           {running ? t('Consultando…', 'Reading…') : t('Executar relatório', 'Run report')}
