@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { juneLabels, probeJune } from '@/lib/june-client'
+import { juneLabels, resolveJune } from '@/lib/june-client'
 import type { JuneStatus } from '@/lib/june-contract'
 import { t } from '@/lib/i18n'
 import { Button, Field, inputCls } from '@/components/ui'
@@ -30,7 +30,7 @@ function ProviderSettings({ scope }: { scope: string }) {
     [epoch, refresh] = useState(0)
   useEffect(() => {
     let live = true
-    probeJune()
+    resolveJune(scope)
       .then((v) => {
         if (!live) return
         if (v?.authenticated && v.workspace !== scope) {
@@ -78,12 +78,14 @@ function ProviderSettings({ scope }: { scope: string }) {
     <TCard className="space-y-3 p-4 sm:p-5">
       <h2 className="display text-base font-semibold">{t('Provedores de IA', 'AI providers')}</h2>
       <p className="text-xs text-muted">
-        {t('Workspace', 'Workspace')}: <span className="font-mono">{scope}</span>{' '}
+        {t('Workspace', 'Workspace')}: <span className="break-all font-mono">{scope}</span>{' '}
         <button type="button" onClick={() => void navigator.clipboard?.writeText(scope)} className="text-accent underline-offset-2 hover:underline">
           {t('Copiar', 'Copy')}
         </button>
       </p>
       <p className="text-sm">June · {juneLabels(ready ? (status?.state ?? 'local_reports_only') : 'connecting')}</p>
+      {status?.defaultModel && <p className="break-all text-sm">{t('Modelo padrão','Default model')} · {status.defaultModel}</p>}
+      {status?.remainingRequests !== undefined && <p className="text-xs">{t('Solicitações disponíveis no piloto','Available pilot requests')} · {status.remainingRequests}</p>}
       {status?.pilot && <p className="text-xs text-muted">
         {t('Teto cumulativo do piloto','Cumulative pilot ceiling')} · USD {dollars(status.pilot.maxMicroUsd)} · {status.pilot.maxRequests} {t('solicitações','requests')}
       </p>}

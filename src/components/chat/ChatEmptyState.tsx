@@ -85,8 +85,8 @@ export function ChatEmptyState({ onSuggestion, agent }: Props) {
           <p className="mt-3 text-sm text-subtle text-pretty">
             {agent?.description ??
               t(
-                'Escreva perguntas sobre finanças, vendas, estoque e tesouraria. Escolha um ponto de partida para a análise.',
-                'Write questions about finances, sales, inventory and treasury. Choose a starting point for your analysis.',
+                'Pergunte sobre qualquer assunto, explore um cenário ou prepare uma operação para revisar.',
+                'Ask a question, explore a scenario or prepare an operation for review.',
               )}
           </p>
         </div>

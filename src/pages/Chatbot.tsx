@@ -5,12 +5,10 @@ import { Fragment } from 'react'
 import { EnterpriseDesk } from '@/components/chat/EnterpriseDesk'
 import { BusinessToolsPanel } from '@/components/chat/BusinessToolsPanel'
 import { currentScope } from '@/lib/ai-profile'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWorkspaceDialog } from '@/components/agents/useWorkspaceDialog'
-import { Brand } from '@/components/Brand'
-import { BRAND_NAME } from '@/lib/brand'
-import { Bot, Copy, History, Info, LogIn, LogOut, PanelLeftOpen, Square } from 'lucide-react'
-import { Badge, Button } from '@/components/ui'
+import { Bot, Copy, History, Info, LogOut, PanelLeftOpen, Square } from 'lucide-react'
+import { Badge } from '@/components/ui'
 import { ConversationSidebar } from '@/components/chat/ConversationSidebar'
 import { ChatMessage } from '@/components/chat/ChatMessage'
 import { ChatComposer } from '@/components/chat/ChatComposer'
@@ -22,7 +20,7 @@ import { canAnalyze, useAgentWorkspace, useRoutingPreference } from '@/lib/agent
 import { operationsCatalog, capabilityLabel } from '@/components/agents/catalog'
 import { juneLabels } from '@/lib/june-client'
 import { analysisContext, reportForCopilot } from '@/lib/agent-context'
-import { fetchChatStatus, login, logout, type AiStatus } from '@/lib/ai-runtime'
+import { fetchChatStatus, logout, type AiStatus } from '@/lib/ai-runtime'
 import { useViewport } from '@/lib/sidebar'
 import { t } from '@/lib/i18n'
 
@@ -66,6 +64,9 @@ function Copilot() {
       : undefined)
   const missing = selection !== 'general' && !agent
   const writeSelection = (id: string) => {
+    setChoice(null)
+    setConnectionError('')
+    setOfferAction(false)
     setDraft(id)
     window.history.replaceState(null, '', id === 'general' ? '/chatbot' : '/chatbot?agent=' + encodeURIComponent(id))
   }
@@ -80,46 +81,47 @@ function Copilot() {
   useWorkspaceDialog(drawerOpen)
   const [collapsed, setCollapsed] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
-  const [loginOpen, setLoginOpen] = useState(false)
-  const [secret, setSecret] = useState('')
-  const [loginBusy, setLoginBusy] = useState(false)
   const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const [choice,setChoice]=useState<{id:string|null;model:string}|null>(null)
   const active = chat.active
-  const selectedModel=agent?.model || (choice?.id===chat.activeId?choice?.model:active?.model) || ''
+  const selectedModel=choice && choice.id===chat.activeId ? choice.model : agent?.model || active?.model || ''
   const count = active?.messages.length ?? 0
   const responding = chat.responding
   const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
   const caps = agent?.capabilities ?? (status.kind === 'ready' ? status.capabilities : allowedScopes('general'))
   const [checkedAt, setCheckedAt] = useState(Date.now)
   const [contextError, setContextError] = useState(false)
-  const [loginError, setLoginError] = useState(false)
-
-  const refreshStatus = () => {
-    void fetchChatStatus().then(setStatus)
-  }
-
-  // Estado real de conexão (transporte + backend + sessão + provedor).
+  const [connectionError, setConnectionError] = useState('')
+  const [preparing, setPreparing] = useState(false)
+  const busy = useRef(false)
+  const epoch = useRef(0)
+  const refreshStatus = useCallback(async () => {
+    const id = ++epoch.current
+    const result = await fetchChatStatus(scope)
+    if (id !== epoch.current) return null
+    setStatus(result)
+    setCheckedAt(Date.now)
+    if(result.kind==='ready')setConnectionError('')
+    return result
+  }, [scope])
+  const invalidateStatus = useCallback(() => { epoch.current++ }, [])
   useEffect(() => {
-    let mounted = true
-    void fetchChatStatus().then((s) => {
-      if (mounted) setStatus(s)
-    })
-    const timer = window.setInterval(() => {
-      void fetchChatStatus().then((s) => {
-        if (mounted) {
-          setStatus(s)
-          setCheckedAt(Date.now())
-        }
-      })
-    }, 60_000)
+    void refreshStatus()
+    const timer = window.setInterval(() => { if(!busy.current)void refreshStatus() },60_000)
     return () => {
       clearInterval(timer)
-      mounted = false
+      invalidateStatus()
     }
-  }, [chat.configured])
+  }, [chat.configured,refreshStatus,invalidateStatus])
+
+  // Update remaining allowance after a receipt or a failed turn, never resend it.
+  const previousTurn = useRef(false)
+  useEffect(() => {
+    if(previousTurn.current && !responding && status.june) void refreshStatus()
+    previousTurn.current=responding
+  },[responding,status.june,refreshStatus])
 
   // Mantém a última mensagem à vista ao enviar ou trocar de conversa.
   useEffect(() => {
@@ -137,52 +139,55 @@ function Copilot() {
   }, [drawerOpen])
 
   const send = async (text: string, retryId?: string) => {
-    if (!permitted || responding) return
+    if (busy.current || responding || missing || error || chat.storageError || agent?.status==='paused') return
+    busy.current = true
+    setPreparing(true)
+    setConnectionError('')
     try {
+      // A first message may arrive before the initial status probe completes.
+      // Refresh only the session. A paid chat is never retried automatically.
+      const current = permitted && !status.june?.synthetic ? status : await refreshStatus()
+      if (!current || !canAnalyze(current,org,agent,scope) || current.kind!=='ready') {
+        setConnectionError(current?.june && current.kind!=='ready' ? juneLabels(current.june.state) :
+          t('Conversa indisponível. Verifique a conexão e as permissões. O rascunho foi mantido.',
+            'Chat unavailable. Check connectivity and permissions. Your draft was kept.'))
+        return
+      }
+      const sandbox = current.june?.synthetic
       const context=analysisContext(
           data,
           {
             agent: selection,
             mode: agent?.specialty ?? 'general',
-            instructions: agent?.instructions ?? '',
+            instructions: sandbox ? '' : agent?.instructions ?? '',
             provider: agent?.provider ?? 'default',
-            model: status.june ? selectedModel : (agent?.model ?? ''),
+            model: current.june ? selectedModel : (agent?.model ?? ''),
           },
-          caps,
+          sandbox ? [] : agent?.capabilities ?? current.capabilities,
         )
-      const state = offerAction && status.june?.interactive && selection==='general' ? await readState() : undefined
+      const state = offerAction && current.june?.interactive && selection==='general' ? await readState() : undefined
       if(state && (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
-      chat.send(text, context, retryId, status.june ? reportForCopilot(data,context):undefined,
+      if (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId) throw Error('stale')
+      chat.send(text, context, retryId, current.june && !sandbox ? reportForCopilot(data,context):undefined,
         state ? {revision:state.revision,generation:state.generation} : undefined)
       setOfferAction(false)
       setContextError(false)
+      setComposer('')
     } catch {
       setContextError(true)
-      return
-    }
-    setComposer('')
-  }
-
-  const doLogin = async () => {
-    if (!secret.trim() || loginBusy) return
-    setLoginBusy(true)
-    const ok = await login(secret.trim())
-    setLoginBusy(false)
-    setLoginError(!ok)
-    if (ok) {
-      setSecret('')
-      setLoginOpen(false)
-      refreshStatus()
+    } finally {
+      busy.current=false
+      setPreparing(false)
     }
   }
 
   const doLogout = async () => {
     await logout()
-    refreshStatus()
+    void refreshStatus()
   }
 
-  const authenticated = status.kind === 'ready' || status.kind === 'no_provider'
-  const otherOrg = status.kind === 'ready' && status.org !== org
+  const authenticated = !status.june?.synthetic && (status.kind === 'ready' || status.kind === 'no_provider')
+  const otherOrg = status.kind === 'ready' && (status.org !== org || (status.workspaceId && status.workspaceId !== scope))
   const statusLabel = status.june&&!otherOrg ? juneLabels(status.june.state) : otherOrg
     ? t('Outra empresa', 'Different company')
     : status.kind === 'ready'
@@ -194,7 +199,7 @@ function Copilot() {
           : status.kind === 'unauthenticated'
             ? t('Não autenticado', 'Not authenticated')
             : t('Não configurado', 'Not configured')
-  const statusSub = status.june&&!otherOrg ? ('June · '+juneLabels(status.june.state)) : otherOrg
+  const statusSub = status.june&&!otherOrg ? ('June · '+(status.june.defaultModel && status.kind==='ready'?selectedModel || status.june.defaultModel:juneLabels(status.june.state))) : otherOrg
     ? t('A sessão pertence a outra empresa', 'Session belongs to another company')
     : status.kind === 'ready'
       ? [status.provider, status.model].join(' · ')
@@ -203,7 +208,7 @@ function Copilot() {
         : status.kind === 'no_provider'
           ? t('Provedor de IA não configurado', 'AI provider not configured')
           : status.kind === 'unauthenticated'
-            ? t(`Entre no ${BRAND_NAME} para conversar`, `Sign in to ${BRAND_NAME} to chat`)
+            ? t('Sessão da aplicação indisponível','App session unavailable')
             : t('Backend não configurado', 'Backend not configured')
 
   const suggest = (text: string) => {
@@ -236,14 +241,14 @@ function Copilot() {
   )
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-bg/40">
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-bg/40 pb-[calc(3.5rem+1px+env(safe-area-inset-bottom))] md:pb-0">
       {inline && !collapsed ? (
         <aside className="flex w-72 shrink-0 flex-col border-r border-line bg-panel/60 xl:w-80">
           {panel(() => setCollapsed(true))}
         </aside>
       ) : null}
 
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2.5 sm:gap-3 sm:px-5">
           {showHistoryButton ? (
             <button
@@ -274,16 +279,6 @@ function Copilot() {
             >
               <LogOut size={16} />
             </button>
-          ) : status.kind === 'unauthenticated' ? (
-            <button
-              type="button"
-              onClick={() => setLoginOpen((v) => !v)}
-              aria-expanded={loginOpen}
-              aria-label={t('Conectar', 'Connect')}
-              className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line text-muted transition hover:bg-fill/10 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-            >
-              <LogIn size={16} />
-            </button>
           ) : null}
           {responding ? (
             <button
@@ -309,7 +304,7 @@ function Copilot() {
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 sm:px-5">
           <select
             aria-label={t('Selecionar agente', 'Select agent')}
-            value={selection}
+            value={selection} disabled={preparing}
             className="min-h-9 min-w-0 max-w-full rounded-lg border border-line bg-panel px-2 text-sm"
             onChange={(e) => {
               chat.newConversation()
@@ -337,7 +332,7 @@ function Copilot() {
             </optgroup>
           </select>
           {status.june && <select aria-label={t('Modelo de IA','AI model')} className="min-h-9 min-w-0 max-w-full rounded-lg border border-line bg-panel px-2 text-xs"
-            value={selectedModel} disabled={responding||!status.june.models?.some(m=>m.eligible)||!!agent?.model} onChange={e=>setChoice({id:chat.activeId,model:e.target.value})}>
+            value={selectedModel} disabled={responding||preparing||!status.june.models?.some(m=>m.eligible)} onChange={e=>setChoice({id:chat.activeId,model:e.target.value})}>
             <option value="">{t('Modelo automático','Auto model')}</option>
             {status.june.models?.filter(m=>m.eligible).map(m=><option key={m.id}>{m.id}</option>)}
           </select>}
@@ -351,13 +346,17 @@ function Copilot() {
           <span className="hidden sm:inline-flex">
             <Badge tone="accent">
               {status.kind === 'ready'
-                ? `${status.model} · ${status.capabilities.length} ${t('capacidades', 'capabilities')}`
+                ? `${selectedModel || status.model} · ${status.capabilities.length} ${t('capacidades', 'capabilities')}`
                 : status.june?.state
                   ? juneLabels(status.june.state)
                   : t('Assistente de IA', 'AI assistant')}
             </Badge>
           </span>
         </div>
+        {status.june?.synthetic && <div className="px-4 py-1 text-xs text-subtle">
+          {t('Piloto · Use dados fictícios. Seus registros ficam neste navegador.', 'Pilot · Use fictional data. Records stay in this browser.')}
+          {status.june.remainingRequests!==undefined && <> · {status.june.remainingRequests} {t('envios disponíveis','requests available')}</>}
+        </div>}
         {(chat.storageError ||
           error ||
           missing ||
@@ -375,23 +374,10 @@ function Copilot() {
             {t('Revise os indicadores de origem e tente novamente.', 'Review the source indicators and try again.')}
           </p>
         )}
-        {loginOpen && loginError && (
-          <p role="alert" className="px-4 text-xs text-warn">
-            {t(
-              'Falha ao entrar. Confira o acesso e tente novamente.',
-              'Sign-in failed. Check your credentials and try again.',
-            )}
-          </p>
-        )}
-        {loginOpen ? (
-          <form
-            className="flex shrink-0 flex-col gap-2 border-b border-line px-3 py-2.5 sm:px-5"
-            aria-label={t(`Acesso ao ${BRAND_NAME}`, `${BRAND_NAME} sign-in`)}
-            onSubmit={(e) => {
-              e.preventDefault()
-              void doLogin()
-            }}
-          >
+        {connectionError && <p role="alert" className="px-4 py-2 text-xs text-warn">{connectionError}</p>}
+
+        {infoOpen ? (
+          <div className="shrink-0 border-b border-warn/25 bg-warn/10 px-4 py-2.5 text-xs text-warn sm:px-5">
             <div className="flex w-full items-center gap-2 text-xs text-muted">
               <span className="min-w-0 truncate">
                 {t('Workspace', 'Workspace')}: <span className="font-mono">{scope}</span>
@@ -405,31 +391,12 @@ function Copilot() {
                 <Copy size={13} />
               </button>
             </div>
-            <div className="flex w-full items-center gap-2">
-              <Brand className="text-sm max-sm:[&_span]:sr-only" />
-              <input
-                type="password"
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-                placeholder={t('Segredo de acesso', 'Access secret')}
-                aria-label={t('Segredo de acesso', 'Access secret')}
-                className="min-h-10 min-w-0 flex-1 rounded-xl border border-line bg-fill/5 px-3 text-sm text-ink outline-none placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent/30"
-              />
-              <Button type="submit" small disabled={!secret.trim() || loginBusy}>
-                {loginBusy ? t('Conectando…', 'Connecting…') : t('Conectar', 'Connect')}
-              </Button>
-            </div>
-          </form>
-        ) : null}
-
-        {infoOpen ? (
-          <div className="shrink-0 border-b border-warn/25 bg-warn/10 px-4 py-2.5 text-xs text-warn sm:px-5">
             <p>
               {t('Origem: resumo do navegador', 'Source: browser snapshot')} · {data.settings.currency} · Arc Mainnet ·{' '}
               {t('mês atual e posição na consulta', 'current month and as-of position')}
             </p>
             <p className="mt-1">
-              {status.june ? t('O histórico completo fica neste navegador. A June recebe a pergunta, indicadores selecionados e até três turnos anteriores da mesma conversa. O Preview mantém a memória recente por 24 horas.', 'Full history stays in this browser. June receives the question, selected indicators and up to three previous turns from this conversation. Preview keeps recent memory for 24 hours.') : t(
+              {status.june?.synthetic ? t('A June recebe sua mensagem, trechos que você autorizar e até três turnos da conversa. Nenhum indicador do ERP é incluído automaticamente.','June receives your message, approved excerpts and up to three previous turns. No ERP indicators are attached automatically.') : status.june ? t('O histórico completo fica neste navegador. A June recebe a pergunta, indicadores selecionados e até três turnos anteriores da mesma conversa. O Preview mantém a memória recente por 24 horas.', 'Full history stays in this browser. June receives the question, selected indicators and up to three previous turns from this conversation. Preview keeps recent memory for 24 hours.') : t(
                 'Cada solicitação usa a pergunta atual e os indicadores selecionados. O histórico permanece neste navegador.',
                 'Each request uses the current question and selected indicators. Conversation history stays in this browser.',
               )}
@@ -469,7 +436,7 @@ function Copilot() {
           <>
             <div
               ref={scrollRef}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+              className="min-h-24 flex-1 overflow-y-auto overscroll-contain"
               role="log"
               aria-live="polite"
               aria-label={t('Mensagens', 'Messages')}
@@ -518,15 +485,15 @@ function Copilot() {
               )}
             </div>
 
-            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'} onExcerpt={chat.activeId && permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
+            {selection === 'general' && <EnterpriseDesk key={scope+':'+chat.activeId} scope={scope} thread={chat.activeId??'draft'} onExcerpt={permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
             {selection==='general' && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
             <ChatComposer
               value={composer}
               onChange={setComposer}
               onSend={text=>void send(text)}
               focusTick={focusTick}
-              disabled={responding}
-              sendAvailable={permitted}
+              disabled={responding||preparing}
+              sendAvailable={!missing && !error && !chat.storageError && agent?.status!=='paused'}
             />
           </>
         )}

@@ -61,3 +61,38 @@ The shared project `global-business-os-746` serves the 2.3D frontend and offline
 Provider proposals use strict versioned JSON from a finished completion. Native model-specific tool calling and streaming require separate verification against the actual account. The operator opts into proposal generation for each question. The browser attaches the current Store revision. D1 ties the completion to the session, tenant, actor, selected agent, revision and proposal digest for ten minutes. The Store checks the current revision again at commit. Repeated confirmation uses a stable intent ID. For imports the provider receives only an excerpt explicitly reviewed by the user, typically the header and a file reference. The operator reviews the locally parsed file, selected rows and actual values. No spreadsheet rows are required in the model's proposal. The local transaction receipt records the actual committed IDs and operator.
 
 For rollback set both pilot gates to zero, revoke the Preview sessions or key, and serve the validated 2.3C frontend. Preserve D1 runs and holds, receipts, IndexedDB data, document storage and conversation history. Do not roll back business data. Browser Store commits and D1 AI authorization are independent durability boundaries. Cross-device ERP serialization remains outside this validation.
+
+## 2.3D.2.1 — OpenCode handoff for the isolated pilot
+
+This section supersedes the enrollment instructions above for the synthetic pilot. The person opening Chatbot has no setup steps. Existing authenticated sessions retain their own grants. A local ledger or public wallet is not proof of ownership. Without a verified session, only a time-limited sandbox on the exact Preview origin can start. The server chooses a fresh tenant and stores a one-hour maximum, revocable HttpOnly session. The browser profile routes local results only. No production data or identity may be used in this pilot.
+
+### Preflight for the authorized deployment operator
+
+1. Use the existing OpenCode Wrangler OAuth session. Check the current Preview deployment and save its ID for rollback. Check out the published SHA of `work/ai-intelligence-2.3d.2.1-open-copilot`, verify the reported tree and build from a clean checkout using Bun 1.4.5 and the frozen lockfile. Use only the existing dedicated Pages project `estockmerge-ai-preview` and its Preview environment. Verify the inert production branch, the existing alias, and the Preview binding AI_DB against the previously approved database UUID privately. No create, reset, migration, new provider or production operation is required.
+2. Reconcile **all** historical holds, including uncertain and rejected attempts, with June usage, outstanding exposure and pricing. Use the existing D1, never a fresh database. Check the aggregate below and inspect counts by state separately. Stop if charges are unknown, pending requests are unresolved, June has other unaccounted usage, or the approved one-cent reservation does not bound the full request including reasoning and overhead. Avoid disclosing cookies, network identifiers, prompts or credentials.
+
+```sql
+SELECT COUNT(*) AS previousRequests, COALESCE(SUM(reserved),0) AS previousMicroUsd,
+       SUM(input_tokens) AS inputTokens, SUM(output_tokens) AS outputTokens
+FROM ai_runs;
+SELECT state, COUNT(*) AS requests, SUM(reserved) AS held FROM ai_runs GROUP BY state;
+```
+
+3. Verify the existing June secret by presence only. Confirm catalogue access is free before retaining AI_CATALOGUE_FREE=1. Check availability of `openai/gpt-6-luna`, the matching JUNE_DEFAULT_MODEL and the JUNE_MODEL_POLICY entry of 10000 micro-USD. There is no fallback to another paid model. Preserve the original cumulative limits, at most 500000 micro-USD and 50 requests. Never raise either limit. Reserve capacity for the owner's manual tests.
+4. Only once reconciled, set the dedicated Preview-only text binding `AI_PILOT_WINDOW` to a JSON object with integer fields below. Preserve every existing binding and secret. The alias is reachable publicly. During this window visitors on the alias can use the bounded synthetic quota. Use a short supervised interval and the smallest practical quota including manual testing. Do not publish or distribute the alias to others. This mode is unsuitable for private ERP access. If exclusive network access is required, keep it closed until protected by a trusted edge policy.
+
+| Field | Meaning |
+| --- | --- |
+| opens, expires | UTC epoch milliseconds, beginning after reconciliation and lasting no more than seven days. Keep opens fixed during the window. |
+| previousRequests, previousMicroUsd | Exact cumulative D1 count and sum of reservations before opens, checked on bootstrap. |
+| requests | Additional window cap including manual tests, within both remaining limits. |
+| perNetwork | Smaller or equal cap per Cloudflare connecting IP across cookies. This limits usage and proves no identity. |
+
+5. Upload the verified build including Pages Functions to the dedicated **Preview** only. Preserve the existing Pages deployment branch label `work/ai-intelligence-2.3d-june-cloudflare` that owns the authorized alias, passing the actual new Git SHA as commit metadata. This is a Pages label only. Do not push to or update that Git branch. Verify the exact origin `https://work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev`, environment, deployment ID, release header and asset hashes. Stop if the label cannot preserve that alias. No change to DNS, custom domains, the ERP Pages project, main or PR #24.
+6. Check GET /api/copilot/status for JSON and automaticSession. A fresh browser should create a single same-origin POST /api/copilot/session without credentials from the operator. Catalogue connectivity alone does not demonstrate a paid completion. Return the deployment ID, SHA, sanitized D1/June reconciliation and remaining limits before further real turns. No automated paid retries. The browser test in tests/browser/enterprise/seamless.py uses a synthetic model exclusively.
+
+### Safety and rollback
+
+Only typed text, approved excerpts, bounded conversation memory and minimal nonfinancial context reach the pilot model. No ERP snapshot, server tool read or account lookup is authorized. Local reports stay available. A proposal needs user opt-in, review, confirmation and valid server grants plus the current Store revision. The model cannot commit. Session expiry preserves local history but a new synthetic tenant cannot retrieve the old server memory or authorize a stale proposal.
+
+To close new pilot admissions, remove the window from Preview and redeploy the reviewed Preview build with that binding absent. Verify automaticSession is absent and trial calls are refused. In an emergency revoke trial sessions on the dedicated D1 under operator control. Roll back by restoring the previously recorded dedicated Preview deployment after checking its limits. Keep all usage, reservations, history, local data, migrations and the rest of Cloudflare untouched.

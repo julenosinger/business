@@ -73,7 +73,7 @@ function Center() {
   useEffect(() => {
     let mounted = true
     const check = () => {
-      void fetchChatStatus().then((s) => {
+      void fetchChatStatus(scope).then((s) => {
         if (mounted) setStatus(s)
       })
     }
@@ -83,7 +83,7 @@ function Center() {
       mounted = false
       clearInterval(timer)
     }
-  }, [org])
+  }, [org, scope])
   const catalog = operationsCatalog()
   const labels = [
     t('Visão geral', 'Overview'),
@@ -370,7 +370,7 @@ function Center() {
               'Operational requires a provider response in the last five minutes. The server sets the model.',
             )}
           </p>
-          <Button small variant="ghost" onClick={() => void fetchChatStatus().then(setStatus)}>
+          <Button small variant="ghost" onClick={() => void fetchChatStatus(scope).then(setStatus)}>
             <RefreshCw size={14} />
             {t('Verificar conexão', 'Check connection')}
           </Button>

@@ -5,6 +5,7 @@ export const nativeBranch = 'work/ai-intelligence-2.2-june-cloudflare'
 export const modelId = (s: unknown): s is string =>
   typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(s)
 export type JuneState =
+  | 'pilot_closed'
   | 'available'
   | 'authentication_required'
   | 'provider_not_configured'
@@ -20,6 +21,9 @@ export interface JuneModel {
   eligible: boolean
 }
 export interface JuneStatus {
+  automaticSession?: boolean
+  synthetic?: boolean
+  remainingRequests?: number
   pilot?: {maxMicroUsd:number; maxRequests:number}
   interactive?: boolean
   localCapabilities?: string[]

@@ -7,7 +7,7 @@
  * A autenticação é por sessão: o dono faz login com `GBOS_LOGIN_SECRET` (servidor) via `login()`, e o
  * servidor define um cookie HttpOnly de sessão. O transporte usa `credentials: 'include'`.
  */
-import { juneChat, probeJune, junePreview } from './june-client'
+import { juneChat, resolveJune, junePreview } from './june-client'
 import type { JuneStatus } from './june-contract'
 import { capabilityKeys, type Capability } from './ai-contract'
 import { createChatTransport, CSRF_HEADER } from './chat-client'
@@ -62,12 +62,12 @@ export type AiStatus = (
 
 ) & { june?: JuneStatus }
 
-export async function fetchChatStatus(): Promise<AiStatus> {
+export async function fetchChatStatus(scope?: string): Promise<AiStatus> {
   if (!chatTransportConfigured()) return { kind: 'not_configured' }
   const base = baseUrl()
   if (!base) return { kind: 'not_configured' }
   try {
-    const june = await probeJune()
+    const june = await resolveJune(scope)
     native = !!june
     if (june) {
       const common={june,org:june.org,workspaceId:june.workspace,sessionView:june.sessionView,capabilities:june.capabilities??[]}

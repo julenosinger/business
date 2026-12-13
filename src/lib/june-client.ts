@@ -5,14 +5,15 @@ import { t } from './i18n'
 
 export const juneLabels = (state: JuneStatus['state'] | 'connecting') =>
   ({
+    pilot_closed: t('Piloto indisponível neste ambiente', 'Pilot unavailable in this environment'),
     available: t('Catálogo conectado', 'Catalogue connected'),
     connecting: t('Conectando…', 'Connecting…'),
-    authentication_required: t('Autenticação necessária', 'Authentication required'),
+    authentication_required: t('Sessão da aplicação indisponível', 'App session unavailable'),
     provider_not_configured: t('Provedor não configurado', 'Provider not configured'),
     insufficient_credits: t('Créditos insuficientes', 'Insufficient credits'),
     rate_limited: t('Limite de solicitações atingido', 'Rate limited'),
     provider_unavailable: t('Provedor indisponível', 'Provider unavailable'),
-    local_reports_only: t('Somente relatórios locais', 'Local reports only'),
+    local_reports_only: t('Modo local', 'Local mode'),
     budget_exhausted: t('Orçamento esgotado', 'Budget exhausted'),
     policy_required: t('Aguardando política de uso', 'Usage policy required'),
   })[state]
@@ -33,6 +34,7 @@ export async function probeJune(): Promise<JuneStatus | null> {
     b.runtime !== 'june-edge' ||
     typeof b.authenticated !== 'boolean' ||
     ![
+      'pilot_closed',
       'available',
       'authentication_required',
       'provider_not_configured',
@@ -53,6 +55,37 @@ export async function probeJune(): Promise<JuneStatus | null> {
     return null
   return b as unknown as JuneStatus
 }
+// Never send company data, login credentials or a wallet to open a trial.
+// Collapse simultaneous mounts and recheck the cookie inside the cross-tab lock.
+const opening = new Map<string, Promise<JuneStatus | null>>()
+export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
+  const status = await probeJune()
+  if (!scope || !/^~[a-f0-9-]{36}$/i.test(scope) || !status?.automaticSession ||
+      status.authenticated || status.state!=='authentication_required') return status
+  const pending = opening.get(scope)
+  if (pending) return pending
+  const start = async () => {
+    const current = await probeJune()
+    if (!current?.automaticSession || current.authenticated) return current
+    const response = await fetch('/api/copilot/session',{
+      method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+      signal:AbortSignal.timeout(8000),
+      headers:{'content-type':'application/json','x-gbos-csrf':'1'},
+      body:JSON.stringify({workspace:scope}),
+    })
+    if (!response.ok) {
+      const reason:unknown=await response.json()
+      const state = record(reason) && reason.error === 'budget_exhausted' ? 'budget_exhausted'
+        : response.status===429 ? 'rate_limited' : response.status===409 ? 'policy_required' : 'pilot_closed'
+      return {...current,state} as JuneStatus
+    }
+    return probeJune()
+  }
+  const task = navigator.locks ? navigator.locks.request('gbos:copilot:session',start) : start()
+  opening.set(scope,task)
+  try {return await task} finally {opening.delete(scope)}
+}
+
 export async function juneChat(
   message: string,
   context: unknown,

@@ -42,9 +42,14 @@ def run(args):
             ctx.add_init_script("localStorage.setItem('gbos:lang','en');if(!localStorage.getItem('gbos:v1'))localStorage.setItem('gbos:v1',"+json.dumps(fixture)+")")
             p=ctx.new_page()
             p.goto(base+'/chatbot')
-            p.get_by_role('button',name='Connect',exact=True).click()
-            p.get_by_label('Access secret').fill(config['secret'])
-            p.get_by_role('form',name='eStockMerge sign-in').locator('[type=submit]').click()
+            # Legacy protocol coverage only. The separate pilot journey uses no credentials.
+            expect(p.locator('input[type=password]')).to_have_count(0)
+            expect(p.get_by_role('button',name='Connect',exact=True)).to_have_count(0)
+            login=p.evaluate("""async secret=>(await fetch('/api/copilot/login',{method:'POST',
+              headers:{'Content-Type':'application/json','x-gbos-csrf':'1'},body:JSON.stringify({secret})})).status""",config['secret'])
+            assert login==200
+            assert any(c['name']=='__Host-gbos_ai' and c['httpOnly'] and c['secure'] for c in ctx.cookies())
+            p.reload()
             p.get_by_label('Allow a proposal for review in this message').check()
             p.get_by_label('Type your message').fill('Prepare a customer named Synthetic merchant')
             p.get_by_role('button',name='Send',exact=True).click()
@@ -107,7 +112,9 @@ def run(args):
                 assert len(success['sales'])==1 and success['sales'][0]['total']==1 and success['sales'][0]['cogs']==0.1
                 print('Chromium: concurrent POS, stale provider plan rejected, fresh authorized import committed. DOCX consent, header-only mapping, 132/15/3, review, actual 132 products, unchanged ledger and prior products verified.')
             p.get_by_role('button',name='Sign out').click()
-            expect(p.get_by_role('button',name='Connect',exact=True)).to_be_visible()
+            expect(p.get_by_role('button',name='Sign out')).to_have_count(0)
+            assert not any(c['name']=='__Host-gbos_ai' for c in ctx.cookies())
+            assert not p.evaluate("async()=>(await (await fetch('/api/copilot/status')).json()).authenticated")
             browser.close()
             print('Chromium: real D1 login, June fixture completion, review, authorized IndexedDB transaction, session persistence, one receipt and logout verified.')
     finally:
