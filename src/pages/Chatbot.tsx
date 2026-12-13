@@ -349,7 +349,13 @@ function Copilot() {
             {reports ? t('Conversa', 'Conversation') : t('Relatórios', 'Reports')}
           </button>
           <span className="hidden sm:inline-flex">
-            <Badge tone="accent">{t('Somente leitura', 'Read only')}</Badge>
+            <Badge tone="accent">
+              {status.kind === 'ready'
+                ? `${status.model} · ${status.capabilities.length} ${t('capacidades', 'capabilities')}`
+                : status.june?.state
+                  ? juneLabels(status.june.state)
+                  : t('Assistente de IA', 'AI assistant')}
+            </Badge>
           </span>
         </div>
         {(chat.storageError ||
