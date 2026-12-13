@@ -13,10 +13,12 @@ import { initializeStaging, verifyVolume } from '../../server/staging'
 import { copyStage } from '../../server/staging-copy'
 import { stagingOrganization as orgId, stagingOrigin as origin } from '../../src/lib/staging-realm'
 
+const parent = 'b0da74d22dd822e8102c1149cbf0976dfe5452cd'
 const previous = '4332f0b5c23e57059b283783679fa147570f2d9f'
 const rev = (name: string) => execFileSync('git', ['rev-parse', name], { encoding: 'utf8' }).trim()
 const head = rev('HEAD')
 assert.equal(rev(previous + '^{tree}'), 'af112d725e573736bbfe9e9f6c3e6034b7f89714')
+assert.equal(rev(parent + '^{tree}'), '9d9c8524d48565e0c9baed45762ed22d8c56d344')
 const root = mkdtempSync(join(tmpdir(), 'erp-rehearsal-'))
 const old = join(root, 'previous'),
   path = join(root, 'staging.sqlite')
@@ -161,6 +163,17 @@ try {
   const backup = await copyStage('backup', path, join(root, 'snapshot'))
   await stop('SIGTERM')
   await start('.', head, true)
+  const fallback = join(root, 'parent')
+  mkdirSync(fallback)
+  execFileSync('tar', ['-xf', '-', '-C', fallback], {
+    input: execFileSync('git', ['archive', parent, 'server', 'src', 'package.json', 'tsconfig.json'], {
+      maxBuffer: 64 * 1024 * 1024,
+    }),
+  })
+  symlinkSync(resolve('node_modules'), join(fallback, 'node_modules'))
+  await start(fallback, parent)
+  await check(cookie)
+  await stop('SIGTERM')
   await start(old, previous)
   await check(cookie)
   await stop('SIGKILL')
@@ -192,7 +205,7 @@ try {
     db.close()
   }
   console.log(
-    'Local candidate → bad release denied → #29 → SIGKILL → candidate. SIGTERM drained. One balanced journal, 100001 micro-USDC per side. Logout persisted. Missing volume 503. Restore matched without sessions.',
+    'Local candidate → bad release denied → #30 → #29 → SIGKILL → candidate. SIGTERM drained. One balanced journal, 100001 micro-USDC per side. Logout persisted. Missing volume 503. Restore matched without sessions.',
   )
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {

@@ -9,9 +9,11 @@ mkdir -p "$out/functions/api" "$out/infra"
 cp infra/erp-staging/{render.yaml,pages.json,003-stage.sql,observe.sql} "$out/infra/"
 cp infra/ai-preview/{001-copilot.sql,002-proposals.sql} infra/ai-enterprise/001-realm.sql "$out/infra/"
 cp docs/HOSTED-STAGING-2.3E.2.md "$out/infra/"
+cp docs/HYBRID-STAGING-2.3E.2.1.md infra/erp-staging/age-tools.sh "$out/infra/"
 git rev-parse HEAD^ >"$out/parent"
 git rev-parse HEAD >"$out/commit"
 git rev-parse HEAD^{tree} >"$out/tree"
+bun infra/erp-staging/prepare.ts "$out/infra"
 bun install --frozen-lockfile
 bun run build
 cp -R dist "$out/dist"
