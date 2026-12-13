@@ -40,6 +40,8 @@ export interface AiDatabase {
   batch(statements: Statement[]): Promise<unknown>
 }
 export interface CopilotEnv extends JuneEnv, EnterpriseEnv {
+  GBOS_STAGING_KEY?: string
+  GBOS_STAGING_BACKEND_ORIGIN?: string
   JUNE_TASK_POLICY?: string
   AI_PILOT_ACCESS?: string
   AI_PILOT_SPEND?: string

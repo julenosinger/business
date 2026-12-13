@@ -16,7 +16,7 @@ import { configureChatTransport, chatTransportConfigured } from './chat'
 // Acesso defensivo: em build Vite `import.meta.env` existe; em testes Bun pode ser ausente.
 const env = import.meta.env as unknown as { VITE_AI_BACKEND_URL?: string; MODE?: string } | undefined
 const origin = env?.MODE && typeof location !== 'undefined' ? location.origin : undefined
-const isolatedPages = origin && junePreview()
+const isolatedPages = origin && (junePreview() || enterpriseHost())
 const url = isolatedPages ? origin : env?.VITE_AI_BACKEND_URL?.trim() || origin
 
 let native = false

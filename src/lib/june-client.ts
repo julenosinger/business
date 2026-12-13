@@ -1,3 +1,4 @@
+import { stagingHost } from './staging-realm'
 import { record, matchesReceipt, validAnalysis } from './ai-contract'
 import type { PilotIssue, JuneStatus, TurnOptions } from './june-contract'
 import type { ChatClientResult } from './chat-client'
@@ -38,7 +39,7 @@ export const juneLabels = (state: JuneStatus['state'] | 'connecting',issue?:Pilo
     policy_required: t('Aguardando política de uso', 'Usage policy required'),
   })[state]
 export function enterpriseHost() {
-  return typeof location !== 'undefined' && location.origin === 'https://estockmerge.com'
+  return typeof location !== 'undefined' && (stagingHost() || location.origin === 'https://estockmerge.com')
 }
 export function junePreview() {
   return typeof location !== 'undefined' && (location.hostname.endsWith('.global-business-os-746.pages.dev') || location.hostname.endsWith('.estockmerge-ai-preview.pages.dev'))
@@ -56,7 +57,7 @@ export async function probeJune(): Promise<JuneStatus | null> {
     return null
   }
   const b: unknown = await r.json()
-  if(enterpriseHost() && r.status===404 && record(b) && b.error==='route_unavailable') return null
+  if(!stagingHost() && enterpriseHost() && r.status===404 && record(b) && b.error==='route_unavailable') return null
   if(enterpriseHost() && (!record(b) || b.enterprise!==true || b.runtime!=='june-edge'))
     throw Error('identity_unavailable')
   if (

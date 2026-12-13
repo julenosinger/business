@@ -1,3 +1,4 @@
+import { stagingHost } from '../staging-realm'
 import { record, validId } from '../ai-contract'
 import type { EnterpriseAction } from './actions'
 
@@ -8,7 +9,7 @@ export async function erpApproval(scope: string, kind: EnterpriseAction['kind'],
     scope.startsWith('~') ||
     scope === 'local' ||
     typeof location === 'undefined' ||
-    location.origin !== 'https://estockmerge.com'
+    (!stagingHost() && location.origin !== 'https://estockmerge.com')
   )
     return undefined
   const response = await fetch('/api/ai/approve-local', {

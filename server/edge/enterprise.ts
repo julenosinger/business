@@ -48,62 +48,7 @@ export async function enterpriseAccess(req: Request, env: EnterpriseEnv, send: t
     upstream.href !== upstream.origin + '/'
   )
     throw new EdgeError(503, 'runtime_not_configured')
-  const cookies = req.headers
-    .get('cookie')
-    ?.split(';')
-    .map((s) => s.trim())
-    .filter((s) => s.startsWith('gbos_session='))
-  if (cookies?.length !== 1 || !/^gbos_session=[A-Za-z0-9_-]{43}$/.test(cookies[0]!))
-    throw new EdgeError(401, 'unauthorized')
-  const cookie = cookies[0]!
-  const verify = async (): Promise<Principal> => {
-    const res = await send(upstream.origin + '/api/ai/principal', {
-      method: 'POST',
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        cookie,
-        origin: officialOrigin,
-        'x-gbos-csrf': '1',
-        'x-gbos-expected-deployment': 'production',
-        'content-type': 'application/json',
-      },
-      body: '{}',
-    })
-    if (res.status === 401 || res.status === 403)
-      throw new EdgeError(res.status, res.status === 401 ? 'unauthorized' : 'forbidden')
-    if (res.status !== 200 || !res.headers.get('content-type')?.startsWith('application/json'))
-      throw new EdgeError(503, 'identity_unavailable')
-    const p: unknown = JSON.parse(await readLimited(res.body, 4096))
-    if (
-      !record(p) ||
-      p.deployment !== 'production' ||
-      !validId(p.org) ||
-      p.org === 'local' ||
-      p.workspace !== p.org ||
-      !validId(p.user) ||
-      !Array.isArray(p.capabilities) ||
-      !p.capabilities.every((c) => capabilityKeys.includes(c)) ||
-      !Array.isArray(p.actions) ||
-      !p.actions.every((k) => actionKeys.includes(k)) ||
-      typeof p.expires !== 'number' ||
-      !Number.isSafeInteger(p.expires) ||
-      p.expires <= Date.now()
-    )
-      throw new EdgeError(403, 'forbidden')
-    return {
-      tenant: p.org,
-      org: p.org,
-      user_id: p.user,
-      capabilities: JSON.stringify(p.capabilities),
-      actions: p.actions,
-      digest: await sha('enterprise:' + cookie),
-      expires: p.expires,
-      admin: 0,
-      history: await sha(JSON.stringify([p.org, p.user])),
-    }
-  }
+  const verify = () => verifiedPrincipal(req, send, upstream.origin, officialOrigin, 'production')
   const principal = await verify()
   const limits = await db
     .prepare(
@@ -128,3 +73,70 @@ export const enterpriseGuard = `EXISTS(SELECT 1 FROM ai_enterprise_realm
   WHERE tenant=?1 AND origin='https://estockmerge.com' AND until_ms>?9 AND ceiling=?14
     AND NOT EXISTS(SELECT 1 FROM ai_members)
     AND user_daily>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND user_id=?2 AND created>=?12),0))`
+
+// A session identifies the user independently of any provider allowance.
+export async function verifiedPrincipal(
+  req: Request,
+  send: typeof fetch,
+  backend: string,
+  origin: string,
+  realm: 'staging' | 'production',
+  bridge?: Record<string, string>,
+): Promise<Principal> {
+  const cookies = req.headers
+    .get('cookie')
+    ?.split(';')
+    .map((s) => s.trim())
+    .filter((s) => s.startsWith('gbos_session='))
+  if (cookies?.length !== 1 || !/^gbos_session=[A-Za-z0-9_-]{43}$/.test(cookies[0]!))
+    throw new EdgeError(401, 'unauthorized')
+  const cookie = cookies[0]!
+
+  const res = await send(backend + '/api/ai/principal', {
+    method: 'POST',
+    redirect: 'manual',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(5000),
+    headers: {
+      cookie,
+      ...bridge,
+      origin,
+      'x-gbos-csrf': '1',
+      'x-gbos-expected-deployment': realm,
+      'content-type': 'application/json',
+    },
+    body: '{}',
+  })
+  if (res.status === 401 || res.status === 403)
+    throw new EdgeError(res.status, res.status === 401 ? 'unauthorized' : 'forbidden')
+  if (res.status !== 200 || !res.headers.get('content-type')?.startsWith('application/json'))
+    throw new EdgeError(503, 'identity_unavailable')
+  const p: unknown = JSON.parse(await readLimited(res.body, 4096))
+  if (
+    !record(p) ||
+    p.deployment !== realm ||
+    !validId(p.org) ||
+    p.org === 'local' ||
+    p.workspace !== p.org ||
+    !validId(p.user) ||
+    !Array.isArray(p.capabilities) ||
+    !p.capabilities.every((c) => capabilityKeys.includes(c)) ||
+    !Array.isArray(p.actions) ||
+    !p.actions.every((k) => actionKeys.includes(k)) ||
+    typeof p.expires !== 'number' ||
+    !Number.isSafeInteger(p.expires) ||
+    p.expires <= Date.now()
+  )
+    throw new EdgeError(403, 'forbidden')
+  return {
+    tenant: p.org,
+    org: p.org,
+    user_id: p.user,
+    capabilities: JSON.stringify(p.capabilities),
+    actions: p.actions,
+    digest: await sha('enterprise:' + cookie),
+    expires: p.expires,
+    admin: 0,
+    history: await sha(JSON.stringify([p.org, p.user])),
+  }
+}

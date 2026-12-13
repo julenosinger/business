@@ -1,3 +1,4 @@
+import { stagingApi, isStaging } from '../../server/edge/staging'
 import { nativeCopilot, type CopilotEnv } from '../../server/edge/copilot'
 // Cloudflare Pages owns the public origin. Bun owns sessions and the persistent ledger.
 interface ApiContext {
@@ -10,6 +11,7 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     status, headers: { 'cache-control': 'no-store' },
   })
   const incoming = new URL(request.url)
+  if (isStaging(incoming,env)) return stagingApi(request,env,send)
   const enterprise=env.CF_PAGES_BRANCH==='main' && incoming.origin==='https://estockmerge.com' && env.AI_ENTERPRISE_ORIGIN===incoming.origin
   if (incoming.pathname==='/api/ai/principal') return fail(404,'not_found')
   if (incoming.pathname.startsWith('/api/copilot/')) return nativeCopilot(request,env,send, async q=>{

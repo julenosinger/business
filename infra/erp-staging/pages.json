@@ -1,0 +1,14 @@
+{
+  "name": "estockmerge-erp-staging",
+  "production_branch": "disabled-production-no-deploy",
+  "deployment_configs": {
+    "production": { "env_vars": {}, "d1_databases": {} },
+    "preview": {
+      "compatibility_date": "2025-04-01",
+      "env_vars": {
+        "AI_ENTERPRISE_ORIGIN": {"type":"plain_text","value":"https://rc.estockmerge-erp-staging.pages.dev"},
+        "GBOS_STAGING_BACKEND_ORIGIN": {"type":"plain_text","value":"https://estockmerge-bun-staging.onrender.com"}
+      }
+    }
+  }
+}

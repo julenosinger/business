@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Local, offline packaging only. Keep the destination outside the Git checkout.
+set -euo pipefail
+out=${1:?Pass a fresh absolute output directory}
+[[ "$out" = /* && ! -e "$out" ]]
+git diff --exit-code HEAD
+test -z "$(git ls-files --others --exclude-standard)"
+mkdir -p "$out/functions/api"
+git rev-parse HEAD >"$out/commit"
+git rev-parse HEAD^{tree} >"$out/tree"
+bun install --frozen-lockfile
+bun run build
+cp -R dist "$out/dist"
+node_modules/.bin/esbuild 'functions/api/[[path]].ts' --bundle --format=esm --target=es2022 --outfile="$out/functions/api/[[path]].js"
+git archive --format=tar HEAD Dockerfile .dockerignore package.json bun.lock tsconfig.json server src infra public index.html postcss.config.js tailwind.config.js vite.config.ts >"$out/backend-source.tar"
+git archive --format=tar HEAD >"$out/source.tar"
+(cd "$out" && find dist functions commit tree backend-source.tar source.tar -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
