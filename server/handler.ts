@@ -54,6 +54,11 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
           cfg.allowedOrigin!==stagingOrigin || req.headers.get('origin')!==stagingOrigin)
         return json({error:'forbidden'},403)
       if (method==='POST' && req.headers.get(CSRF_HEADER)!=='1') return json({error:'csrf'},403)
+      // Enforce the staging boundary independently of Pages. A service key
+      // alone must never make mutation or settlement routes reachable.
+      if (method === 'GET' ? !['/api/chat/status','/api/ledger','/api/operations/status'].includes(url.pathname)
+        : method !== 'POST' || !['/api/auth/login','/api/auth/logout','/api/auth/renew','/api/ai/principal','/api/ai/tools/run','/api/ai/approve-local'].includes(url.pathname))
+        return json({error:'forbidden'},403)
     }
     const expectedDeployment = req.headers.get('x-gbos-expected-deployment')
     if (expectedDeployment && expectedDeployment !== deployment) return json({error:'deployment_mismatch'}, 403)
@@ -169,6 +174,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       }
 
       const auth = req.headers.get('authorization') ?? undefined
+      if (stage && !auth && (url.pathname === '/api/ledger' || url.pathname === '/api/operations/status')
+          && cfg.sessions.validate(sessionId(req))) throw new ForbiddenError()
       if (method === 'GET' && url.pathname === '/api/operations/status') {
         if (auth !== `Bearer ${cfg.api.cfg.token}`) throw new UnauthorizedError()
         const org = cfg.api.cfg.orgId

@@ -259,7 +259,7 @@ function Copilot() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-bg/40 pb-[calc(3.5rem+1px+env(safe-area-inset-bottom))] md:pb-0">
       {inline && !collapsed ? (
-        <aside className="flex w-72 shrink-0 flex-col border-r border-line bg-panel/60 xl:w-80">
+        <aside className="hidden w-72 shrink-0 flex-col border-r border-line bg-panel/60 lg:flex xl:w-80">
           {panel(() => setCollapsed(true))}
         </aside>
       ) : null}

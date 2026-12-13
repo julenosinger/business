@@ -5,10 +5,10 @@ services:
     name: estockmerge-bun-staging
     runtime: docker
     repo: https://github.com/julenosinger/business
-    branch: work/erp-2.3e.1-backend-staging-recovery
+    branch: work/erp-2.3e.2-hosted-enterprise-staging
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    dockerCommand: bun server/index.ts
+    dockerCommand: bun server/staging-host.ts serve
     autoDeployTrigger: "off"
     numInstances: 1
     plan: 0.5c-512mb
