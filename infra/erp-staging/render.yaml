@@ -5,7 +5,7 @@ services:
     name: estockmerge-bun-staging
     runtime: docker
     repo: https://github.com/julenosinger/business
-    branch: work/erp-2.3e.2-hosted-enterprise-staging
+    branch: work/erp-2.3e.2.1-hybrid-staging-activation
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: bun server/staging-host.ts serve

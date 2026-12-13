@@ -1,3 +1,4 @@
+import { verifyRoutes } from '../infra/erp-staging/verify.ts'
 // Local only. A real Bun child and workerd + D1. All worker egress goes
 // through the loopback adapter, including the release/realm probe.
 import assert from 'node:assert/strict'
@@ -165,6 +166,7 @@ try {
     }
   const monitor = await readFile('infra/erp-staging/observe.sql', 'utf8')
   assert.equal(await db.prepare(monitor).first('alarm'), 0)
+  console.log('Local workerd contracts', (await verifyRoutes(release, api)).evidence)
   assert.equal((await (await api('health')).json()).release, release)
   assert.equal((await api('ledger')).status, 401)
   assert.equal((await api('operations/status')).status, 401)

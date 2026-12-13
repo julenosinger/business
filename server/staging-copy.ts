@@ -10,7 +10,7 @@ import { stagingOrganization } from '../src/lib/staging-realm'
 import { snapshot } from './snapshot'
 import { verifyVolume } from './staging'
 
-async function hash(path: string) {
+export async function hash(path: string) {
   const h = createHash('sha256')
   for await (const data of createReadStream(path)) h.update(data)
   return h.digest('hex')

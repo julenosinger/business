@@ -1,8 +1,8 @@
 // The staging volume is claimed explicitly and only when empty. A missing mount,
 // foreign file or future migration must fail before LedgerDb can write to it.
 import { Database } from 'bun:sqlite'
-import { closeSync, lstatSync, openSync, realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { closeSync, readdirSync, lstatSync, openSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { stagingOrganization, stagingOrigin } from '../src/lib/staging-realm'
 import { LedgerDb } from './db'
@@ -48,6 +48,12 @@ export function verifyVolume(path: string) {
     lstatSync(path).nlink !== 1
   )
     throw Error('invalid_staging_volume')
+  for (const file of readdirSync(dirname(path))) {
+    if (['staging.sqlite', 'staging.sqlite-wal', 'staging.sqlite-shm', 'staging.sqlite-journal'].includes(file)) {
+      const stat = lstatSync(join(dirname(path), file))
+      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077)) throw Error('unsafe_staging_file')
+    }
+  }
   const db = new Database(path, { readonly: true })
   try {
     const versions = db.query('SELECT version FROM schema_migrations ORDER BY version').values().flat()
@@ -112,5 +118,7 @@ export function trustedBridge(request: Request) {
 
 if (import.meta.main) {
   if (process.argv[2] !== 'init' || process.env.GBOS_DEPLOYMENT !== 'staging') throw Error('staging_only')
+  if (process.env.RENDER || process.env.RENDER_GIT_COMMIT || process.env.GBOS_DB_PATH?.startsWith('/data/'))
+    throw Error('use_staging_host_commissioning')
   initializeStaging(process.env.GBOS_DB_PATH ?? '')
 }
