@@ -38,3 +38,12 @@ export function parseProposal(text: string): AssistedAction | null {
 }
 export const requiredCapability = (a: AssistedAction) =>
   a.kind === 'map_sheet' ? 'inventory' : a.kind === 'customer' || a.kind === 'sale' ? 'sales' : 'purchasing'
+
+// Scope can narrow, never replace, the member capability and D1 action grant.
+export function permitsProposal(agent:string, action?:AssistedAction) {
+  if(agent==='general')return true
+  const kinds=agent==='template:inventory'?['map_sheet']:
+    agent==='template:sales'?['customer','sale']:
+    agent==='template:procurement'?['supplier','purchase']:[]
+  return action ? kinds.includes(action.kind) : kinds.length>0
+}

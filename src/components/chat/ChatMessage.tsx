@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Copy } from 'lucide-react'
-import { validReport, validInput } from '@/lib/business-tools'
+import { restoredReport, validInput } from '@/lib/business-tools'
 import { ResultView } from './BusinessToolsPanel'
 import { Markdown } from './Markdown'
 import { clsx } from 'clsx'
@@ -11,6 +11,9 @@ import type { ChatMessage as Msg } from '@/lib/chat'
 /** Mensagem do chat. `system` é um aviso do app (ex.: indisponibilidade), não uma resposta de IA. */
 export function ChatMessage({ message, onRetry, now }: { message: Msg; onRetry?: () => void; now?: number }) {
   const [copied, setCopied] = useState(false)
+  const original=message.receipt?.verifiedReport
+  const server=original && validInput(original.input) && restoredReport(original,original.input,'server_verified')
+  const browser=message.report && validInput(message.report.input) && restoredReport(message.report,message.report.input,'browser_snapshot')
   const isUser = message.role === 'user'
   const isSystem = message.role === 'system'
   const responding = message.status === 'responding'
@@ -52,8 +55,8 @@ export function ChatMessage({ message, onRetry, now }: { message: Msg; onRetry?:
         </div>
         {message.status==='done' && message.receipt?.provider==='june' && <div className="min-w-0 break-words text-xs text-muted">
           June · {message.receipt.model} · {message.receipt.id}
-          {message.receipt.verifiedReport && validInput(message.receipt.verifiedReport.input) && validReport(message.receipt.verifiedReport,message.receipt.verifiedReport.input,'server_verified') && <details><summary>{t('Evidências consultadas no servidor','Evidence read from server')}</summary><ResultView r={message.receipt.verifiedReport} now={now??Date.parse(message.at)}/></details>}
-          {message.report && validInput(message.report.input) && validReport(message.report,message.report.input,'browser_snapshot') && <details className="mt-2"><summary>{t('Fontes e evidências do navegador','Browser sources and evidence')}</summary><ResultView r={message.report} now={now??Date.parse(message.at)}/></details>}
+          {server && <details><summary>{t('Evidências consultadas no servidor','Evidence read from server')}</summary><ResultView r={server} now={now??Date.parse(message.at)}/></details>}
+          {browser && <details className="mt-2"><summary>{t('Fontes e evidências do navegador','Browser sources and evidence')}</summary><ResultView r={browser} now={now??Date.parse(message.at)}/></details>}
         </div>}
         {message.role === 'assistant' && message.status === 'done' && (
           <button

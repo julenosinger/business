@@ -1,6 +1,7 @@
 import type { CommittedState } from '../erp-persistence'
 import type { AppData } from '../types'
-import type { Store } from '../store'
+import { impact } from './impact'
+import { storeCommands, type Store } from '../store'
 import { activeJournal } from '../accounting/obligations'
 import { can } from '../accounting/auth'
 import { currentScope } from '../ai-profile'
@@ -81,7 +82,7 @@ export function stageAction(store:Store,a:EnterpriseAction,id:string):string[]{
   const purchase=store.snapshot().purchases.find(p=>p.intentId===id)
   if(!purchase)throw Error('action');return [purchase.id]
 }
-export interface Plan {provider?:{request:string;conversation:string};id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
+export interface Plan {effects:string;provider?:{request:string;conversation:string};id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
 export async function sha(input:Uint8Array<ArrayBuffer>|string){
   const hash=await crypto.subtle.digest('SHA-256',typeof input==='string'?new TextEncoder().encode(input):input)
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
@@ -92,7 +93,12 @@ export async function review(base:CommittedState,scope:string,action:EnterpriseA
   checkAction(base.data,action)
   const serialized=JSON.stringify(action)
   const id=provider?'june-'+await sha(JSON.stringify([scope,provider.conversation,provider.request])):crypto.randomUUID()
-  const plan=Object.freeze({id,...(provider?{provider:Object.freeze({...provider})}:{}),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest:await sha(serialized)})
+  const preview={current:structuredClone(base.data)}
+  const commands=storeCommands(preview.current,preview,d=>{preview.current=d},
+    ()=>Promise.reject(Error('denied')),()=>{throw Error('denied')})
+  stageAction(commands,JSON.parse(serialized) as EnterpriseAction,id)
+  const effects=JSON.stringify(impact(base.data,preview.current,action))
+  const plan=Object.freeze({effects,id,...(provider?{provider:Object.freeze({...provider})}:{}),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest:await sha(serialized)})
   issued.add(plan);return plan
 }
 export function verifyPlan(base:CommittedState,p:Plan){

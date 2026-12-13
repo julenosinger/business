@@ -1,3 +1,4 @@
+import { ActionImpact } from './ActionImpact'
 import { useState } from 'react'
 import { record } from '../../lib/ai-contract'
 import { confirmEnterprise, useCommittedStore } from '../../lib/committed-store'
@@ -66,7 +67,7 @@ export function ProviderAction({action,request,conversation,scope,org}:{
   }
 
   return <section className="my-2 min-w-0 space-y-2 rounded border border-line p-2 text-sm">
-    {plan && <><p>{t('Revise a proposta da June','Review the June proposal')} · {org} · {plan.currency} · {t('Revisão','Revision')} {plan.revision}</p><pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all">{plan.serialized}</pre></>}
+    {plan && <><p>{t('Revise a proposta da June','Review the June proposal')} · {org} · {plan.currency} · {t('Revisão','Revision')} {plan.revision}</p><ActionImpact plan={plan}/><pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all">{plan.serialized}</pre></>}
     {sheet && action.kind==='map_sheet' && !plan
       ? <Grid sheet={sheet} data={data} source={sheet.digest} suggested={action.mapping} submit={a=>{if(!busy)void handle(a)}}/>
       : <button className="rounded border border-line px-3 py-2" disabled={busy} onClick={()=>void handle()}>{plan?t('Confirmar gravação no ERP','Confirm ERP entry'):t('Revisar proposta','Review proposal')}</button>}

@@ -1,3 +1,4 @@
+import { ActionImpact } from './ActionImpact'
 import { useEffect, useRef, useState } from 'react'
 import { Paperclip } from 'lucide-react'
 import { Modal } from '../ui'
@@ -55,7 +56,7 @@ function BusinessForm({data,submit}:{data:AppData;submit:Submit}){
     {kind!=='inventory'&&<button className={button} onClick={()=>submit(contact?{kind:kind,name,email}:{kind:kind as 'sale'|'purchase',product,party,quantity:qty,unitPrice:price,due})}>{t('Preparar operação','Prepare operation')}</button>}
   </section>
 }
-export function EnterpriseDesk({scope,thread,onExcerpt}:{scope:string;thread:string;onExcerpt?:(text:string)=>void}){
+export function EnterpriseDesk({scope,thread,onExcerpt,documentsOnly=false}:{documentsOnly?:boolean;scope:string;thread:string;onExcerpt?:(text:string)=>void}){
   const {data}=useCommittedStore(),[open,setOpen]=useState(false),[docs,setDocs]=useState<Attachment[]>([]),[selected,setSelected]=useState(''),[sheet,setSheet]=useState(0),[query,setQuery]=useState('')
   const [tab,setTab]=useState('docs'),[plan,setPlan]=useState<Plan|null>(null),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false)
   const alive=useRef(true),inFlight=useRef(false)
@@ -126,17 +127,17 @@ export function EnterpriseDesk({scope,thread,onExcerpt}:{scope:string;thread:str
   const doc=docs.find(d=>d.id===selected)??docs[0]
   const close=()=>{if(!inFlight.current&&!working){forget(scope,thread);setOpen(false);setPlan(null);setFeedback('')}}
   return <div className="shrink-0 px-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!unavailable&&!plan){setOpen(true);setTab('docs');void upload(Array.from(e.dataTransfer.files))}}}>
-    <button className={button+' inline-flex items-center gap-2'} onClick={()=>{setOpen(true);void task(async()=>{const saved=await resume(await readState(),scope,thread);if(saved?.plan){remember(scope,thread,saved.plan);setPlan(saved.plan)}else if(saved?.receipt){setFeedback(t('Gravado','Committed')+' · '+saved.receipt.id);forget(scope,thread)}})}}><Paperclip size={16}/>{t('Documentos e operações','Documents and operations')}</button>
+    <button className={button+' inline-flex items-center gap-2'} onClick={()=>{setOpen(true);void task(async()=>{if(documentsOnly)return;const saved=await resume(await readState(),scope,thread);if(saved?.plan){remember(scope,thread,saved.plan);setPlan(saved.plan)}else if(saved?.receipt){setFeedback(t('Gravado','Committed')+' · '+saved.receipt.id);forget(scope,thread)}})}}><Paperclip size={16}/>{t('Documentos e operações','Documents and operations')}</button>
     <Modal open={open} onClose={close} size="form" title={t('Documentos e operações','Documents and operations')}>
     <div className="space-y-3 text-sm" data-attachment-state={state.phase} data-attachment-operation={state.id}>
     {feedback&&<p role="status">{feedback}</p>}
     {busy&&<progress aria-label={t('Processando','Processing')}/>}
     {plan ? <section className="space-y-3"><h3>{t('Aguardando confirmação','Awaiting confirmation')}</h3><p>{plan.actor} · {plan.scope} · {plan.currency} · {t('Revisão','Revision')} {plan.revision}</p>
     <p>{t('Confira os dados. Produtos novos podem gerar estoque inicial e escrituração. Vendas a prazo geram recebíveis e baixam o estoque. Compras aguardam recebimento.','Review the data. New products can post opening stock and a journal entry. Credit sales create receivables and deduct stock. Purchases await receipt.')}</p>
-    <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded border border-line p-2">{JSON.stringify(JSON.parse(plan.serialized),null,2)}</pre>
+    <ActionImpact plan={plan}/><pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all rounded border border-line p-2">{JSON.stringify(JSON.parse(plan.serialized),null,2)}</pre>
     <button className={button} disabled={busy} onClick={()=>{forget(scope,thread);setPlan(null)}}>{t('Cancelar','Cancel')}</button>{' '}
     <button className={button} disabled={busy} onClick={()=>void task(async()=>{const receipt=await confirmEnterprise(plan);forget(scope,thread);setPlan(null);setFeedback(t('Gravado','Committed')+' · '+receipt.id)})}>{t('Confirmar gravação','Confirm and save')}</button></section>:<>
-    <div className="flex flex-wrap gap-2">{[['docs',t('Documentos','Documents')],['ops',t('Operações','Operations')],['audit',t('Histórico','History')]].map(([k,v])=><button key={k} aria-pressed={k===tab} disabled={unavailable} className={button} onClick={()=>setTab(k)}>{v}</button>)}</div>
+    <div className="flex flex-wrap gap-2">{[['docs',t('Documentos','Documents')],['ops',t('Operações','Operations')],['audit',t('Histórico','History')]].filter(([k])=>!documentsOnly||k==='docs').map(([k,v])=><button key={k} aria-pressed={k===tab} disabled={unavailable} className={button} onClick={()=>setTab(k)}>{v}</button>)}</div>
     {tab==='ops'?<BusinessForm data={data} submit={prepare}/>:tab==='audit'?<ul>{(data.enterpriseReceipts??[]).filter(r=>r.scope===scope).slice(-30).reverse().map(r=><li className="break-all" key={r.id}>{r.date} · {r.action.kind} · {r.actor} · {r.id} · {r.records.join(', ')}</li>)}</ul>:<>
     <label className="block rounded border border-dashed border-line p-3">{t('Selecionar ou soltar documentos','Select or drop documents')} · PDF, DOCX, TXT, CSV, XLSX · 2 MB
     <input className="block max-w-full disabled:opacity-50 disabled:cursor-not-allowed" type="file" multiple disabled={unavailable} accept=".txt,.csv,.docx,.pdf,.xlsx" onChange={e=>{if(!e.currentTarget.disabled)void upload(Array.from(e.target.files??[]));e.target.value=''}}/></label>
@@ -148,21 +149,31 @@ export function EnterpriseDesk({scope,thread,onExcerpt}:{scope:string;thread:str
     {onExcerpt && <Excerpt key={doc.id+':'+sheet} doc={doc} sheet={sheet} share={text=>{close();onExcerpt(text)}}/>}
     {!doc.sheets.length?<><label>{t('Buscar trechos no documento','Find passages in the document')} <input className={input} value={query} onChange={e=>setQuery(e.target.value)}/></label><pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words">{doc.text.split(/\n|(?<=[.!?])\s+/).filter(s=>s.trim()&&s.toLowerCase().includes(query.toLowerCase().trim())).slice(0,10).join('\n').slice(0,4000)||t('Nenhum trecho encontrado','No matching passage')}</pre></>:<>
     <select aria-label={t('Planilha','Worksheet')} className={input} value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{doc.sheets.map((s,i)=><option key={i} value={i}>{s.name}</option>)}</select>
-    {doc.sheets[sheet]&&<Grid key={doc.id+sheet} sheet={doc.sheets[sheet]} data={data} submit={prepare} source={doc.id}/>}</>}</section>}
+    {documentsOnly && <pre className="max-h-60 overflow-auto">{JSON.stringify(doc.sheets[sheet]?.rows.slice(0,15),null,2)}</pre>}
+    {!documentsOnly&&doc.sheets[sheet]&&<Grid key={doc.id+sheet} sheet={doc.sheets[sheet]} data={data} submit={prepare} source={doc.id}/>}</>}</section>}
     </>}</>}
     </div></Modal></div>
 }
 
 function Excerpt({doc,sheet,share}:{doc:Attachment;sheet:number;share:(value:string)=>void}){
   const [text,setText]=useState('')
+  const [purpose,setPurpose]=useState(0)
+  const prompts=[
+    t('Analise este trecho autorizado.','Analyze this authorized excerpt.'),
+    t('Resuma com citações.','Summarize with quotations.'),
+    t('Extraia campos da fatura ou recibo. Indique lacunas.','Extract invoice or receipt fields and flag gaps.'),
+    t('Compare valores e períodos da demonstração. Indique inconsistências.','Compare statement amounts and periods. Flag inconsistencies.'),
+    t('Identifique obrigações, prazos e pontos do contrato para revisão.','Identify contractual obligations, deadlines and points for review.')
+  ]
   const source=doc.sheets.length ? JSON.stringify(doc.sheets[sheet]?.rows[0]??[]) : doc.text
   return <section className="grid gap-1">
+    {!doc.sheets.length&&<label>{t('Objetivo','Purpose')} <select className={input} value={purpose} onChange={e=>setPurpose(Number(e.target.value))}>{prompts.map((x,i)=><option key={x} value={i}>{x}</option>)}</select></label>}
     <label>{t('Trecho para análise externa pela June','Excerpt for external analysis by June')}
       <textarea className={input+' block w-full'} maxLength={1200} value={text} onChange={e=>setText(e.target.value)}/>
     </label>
     {doc.sheets.length>0 && source.length<=1200 && <button className={button} onClick={()=>setText(source)}>{t('Usar apenas os cabeçalhos','Use column headers only')}</button>}
     <p>{t('Copie apenas o trecho necessário ou o cabeçalho. Confira os dados antes de enviar a mensagem à June.','Copy only the required excerpt or header. Review the data before sending the message to June.')}</p>
-    <button className={button} disabled={!text.trim()||!source.includes(text)} onClick={()=>share((doc.sheets.length?t('Sugira o mapeamento das colunas para revisão.','Suggest column mapping for review.'):t('Analise este trecho autorizado.','Analyze this authorized excerpt.'))+' '+JSON.stringify({source:doc.id.slice(0,24),...(doc.sheets.length?{sheetIndex:sheet}:{}),excerpt:text}))}>
+    <button className={button} disabled={!text.trim()||!source.includes(text)} onClick={()=>share((doc.sheets.length?t('Sugira o mapeamento das colunas para revisão.','Suggest column mapping for review.'):prompts[purpose])+' '+JSON.stringify({source:doc.id.slice(0,24),...(doc.sheets.length?{sheetIndex:sheet}:{}),excerpt:text}))}>
       {t('Autorizar trecho e revisar mensagem','Authorize excerpt and review message')}</button>
   </section>
 }

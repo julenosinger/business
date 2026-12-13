@@ -1,3 +1,4 @@
+import { impact } from './enterprise/impact'
 import { activeJournal } from './accounting/obligations'
 import { exportBackup } from './backup'
 import { uiAction } from './ui-action'
@@ -253,7 +254,6 @@ export async function confirmEnterprise(plan: import('./enterprise/actions').Pla
   const { stageAction, verifyPlan } = await import('./enterprise/actions')
   const run = async () => {
     const base = await readState()
-    const providerActor = plan.provider ? await authorizeProvider!() : undefined
     const prior = verifyPlan(base, plan)
     if (prior) return prior
     const draft = { current: base.data }
@@ -263,6 +263,8 @@ export async function confirmEnterprise(plan: import('./enterprise/actions').Pla
       () => Promise.reject(Error('denied')), () => { throw Error('denied') })
     const action = JSON.parse(plan.serialized) as import('./enterprise/actions').EnterpriseAction
     const records = stageAction(commands, action, plan.id)
+    if (JSON.stringify(impact(base.data,draft.current,action))!==plan.effects) throw Error('stale')
+    const providerActor = plan.provider ? await authorizeProvider!() : undefined
     const receipt: import('./enterprise/actions').EnterpriseReceipt = {
       ...(plan.provider?{providerActor,providerRequest:plan.provider.request}:{}),id:plan.id,scope:plan.scope,actor:plan.actor,environment:'mainnet',revision:base.revision+1,
       generation:base.generation,date:new Date().toISOString(),permission:'copilot.execute',digest:plan.digest,records,action,

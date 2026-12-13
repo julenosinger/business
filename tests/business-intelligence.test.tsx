@@ -472,3 +472,77 @@ test('modern chat denies a same-name generic ledger without its server-bound wor
     else process.env.GBOS_AI_WORKSPACE_ID = previous
   }
 })
+
+test('aging is based on outstanding amounts and forecast uses today through day 29 only',()=>{
+  const d=fixture()
+  const a=d.accounts[0]
+  d.accounts=[
+    {...a,id:'r1',source:'sale',kind:'receivable',contactId:'c1',amount:0.12,dueDate:'2026-10-31'},
+    {...a,id:'r2',source:'sale',kind:'receivable',contactId:'c1',amount:0.13,dueDate:'2026-12-01'},
+    {...a,id:'r3',source:'sale',kind:'receivable',amount:0.05,dueDate:date},
+    {...a,id:'p1',amount:0.03,dueDate:'2026-12-31'},
+    {...a,id:'p2',amount:0.06,dueDate:'2027-01-01'},
+    {...a,id:'p3',amount:0.8,status:'paid',dueDate:date},
+  ]
+  const r=run(d,'finance')
+  expect(row(r,'openCustomers').value).toBe('1')
+  expect(row(r,'overdueAR').value).toBe('250000')
+  expect(row(r,'lateAR30').value).toBe('120000')
+  expect(row(r,'expectedCash').value).toBe('20000')
+  expect(JSON.stringify(r)).not.toContain('private contact')
+  d.accounts[3].currency=undefined
+  expect(row(run(d,'finance'),'expectedCash').value).toBeNull()
+  d.accounts[4].dueDate='invalid'
+  expect(row(run(d,'finance'),'overdueAR').quality).toBe('incomplete')
+})
+test('balance sheet closes by currency and turnover uses both posted inventory positions',()=>{
+  const d=fixture()
+  const book=(id:string,day:string,debit:string,credit:string,amountMinor:string):AppData['ledger']['journal'][number]=>({
+    id,eventId:id,idempotencyKey:id,orgId:'sample',environment:'mainnet',currency:'USDC',accountingDate:day,postedAt:timestamp,
+    memo:'',links:{},postedBy:{kind:'user',role:'owner',id:'fixture'},
+    lines:[{accountCode:debit,side:'debit',amountMinor},{accountCode:credit,side:'credit',amountMinor}]
+  })
+  const open=book('opening','2026-11-30','1200','3900','10000000')
+  const cogs=book('sale',date,'5000','1200','200000')
+  d.ledger.journal=[open,cogs,{...open,id:'brl',currency:'BRL'},{...open,id:'other',orgId:'other'}]
+  const r=run(d,'accounting')
+  expect(row(r,'assets').value).toBe('9800000')
+  expect(row(r,'equity').value).toBe('9800000')
+  expect(row(r,'statementGap').value).toBe('0')
+  expect(row(r,'turnover').value).toBe('0.0202')
+  expect(row(r,'foreignBooks').value).toBe('1')
+  expect(row(r,'turnover').refs).toContain('opening')
+  d.sales[0].cogsStatus='pending_review'
+  expect(row(run(d,'accounting'),'turnover').value).toBeNull()
+  cogs.lines[1].amountMinor='400000'
+  expect(row(run(d,'accounting'),'assets').value).toBeNull()
+})
+test('old stored report widths reopen without admitting truncated wire reports',async()=>{
+  const {restoredReport}=await import('../src/lib/business-tools')
+  const d=fixture()
+  for(const [name,width] of Object.entries({finance:7,accounting:6,sales:9,procurement:7,intelligence:9,executive:10})){
+    const r=run(d,name as ToolInput['tool'])
+    r.rows=r.rows.slice(0,width)
+    expect(validReport(r,r.input,r.source)).toBe(false)
+    expect(restoredReport(r,r.input,r.source)?.rows[width].quality).toBe('unavailable')
+    expect(restoredReport({...r,rows:r.rows.slice(1)},r.input,r.source)).toBeNull()
+  }
+})
+test('general conversation sends no implicit dataset, evidence is scoped to the requested report',async()=>{
+  const {dataScope,questionTool}=await import('../src/lib/enterprise/intelligence')
+  const {analysisContext,reportForCopilot}=await import('../src/lib/agent-context')
+  const {validAnalysis}=await import('../src/lib/ai-contract')
+  expect(questionTool('Quais contas estão vencidas?')).toBe('finance')
+  expect(questionTool('What is inventory turnover?')).toBe('accounting')
+  expect(dataScope(questionTool('Hi'),scopes.sales)).toEqual([])
+  expect(dataScope('accounting',scopes.sales)).toEqual([])
+  const d=fixture()
+  const selection={agent:'general',mode:'general',provider:'default',model:'',instructions:''} as const
+  const ctx=analysisContext(d,selection,dataScope('finance',scopes.finance),new Date(timestamp))
+  expect(reportForCopilot(d,ctx,'finance')?.input.tool).toBe('finance')
+  expect(reportForCopilot(d,ctx,'tax')).toBeUndefined()
+  d.products[0].costCurrency=null
+  const unresolved=analysisContext(d,selection,scopes.inventory,new Date(timestamp))
+  expect(validAnalysis(unresolved)).toBe(true)
+  expect(unresolved.data.inventory).toBeUndefined()
+})

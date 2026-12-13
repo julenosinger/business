@@ -32,7 +32,7 @@ function sqlite() {
   } as unknown as AiDatabase
   return { db, adapter }
 }
-function pilot(requests=4,perNetwork=3) {
+function pilot(requests=4,perNetwork=3,reply='Fixture reply') {
   const {db,adapter}=sqlite()
   db.exec(readFileSync(new URL('../infra/ai-preview/002-proposals.sql',import.meta.url),'utf8'))
   const window={opens:Date.now()-10000,expires:Date.now()+60000,previousRequests:0,previousMicroUsd:0,requests,perNetwork}
@@ -47,7 +47,7 @@ function pilot(requests=4,perNetwork=3) {
     if(u===juneOrigin+'/models')return Response.json({data:[{id:pilotModel}]})
     if(u!==juneOrigin+'/chat/completions')throw Error('unexpected destination')
     calls.push(String(init.body))
-    return Response.json({choices:[{finish_reason:'stop',message:{content:'Fixture reply'}}]})
+    return Response.json({choices:[{finish_reason:'stop',message:{content:reply}}]})
   }) as unknown as typeof fetch
   const workspace='~'+crypto.randomUUID()
   const ctx={version:2,org:'local',workspace,source:'browser_snapshot',environment:'mainnet',currency:'USDC',
@@ -156,4 +156,76 @@ test('all twelve existing specialist templates can converse without granting ERP
     expect(await r.json()).toMatchObject({receipt:{agent:'template:'+mode,model:pilotModel,capabilities:[]}})
   }
   expect(calls).toHaveLength(12)
+})
+
+test('enterprise alias supports the same trial, revocation and safe policy suggestions',async()=>{
+  const {client,env,window,calls,turn}=pilot()
+  env.CF_PAGES_BRANCH='work/ai-intelligence-2.3d.3-enterprise-integration'
+  env.JUNE_TASK_POLICY=JSON.stringify({finance:pilotModel,audit:'unapproved/model'})
+  const c=client()
+  await c.start()
+  const state=await (await c.request('status')).json()
+  expect(state.windowEnds).toBe(new Date(window.expires).toISOString())
+  expect(state.recommendations).toEqual({finance:pilotModel})
+  env.AI_PILOT_WINDOW=undefined
+  expect((await c.request('chat',turn())).status).toBe(403)
+  expect(calls).toHaveLength(0)
+})
+test('deployment redirect is pinned to the dedicated preview, never production or another site',async()=>{
+  const {canonicalPreview}=await import('../src/lib/june-contract')
+  expect(canonicalPreview(new URL('https://9abcdef0.estockmerge-ai-preview.pages.dev/chatbot?mode=tools'))).toBe(previewOrigin+'/chatbot?mode=tools')
+  for(const domain of ['estockmerge.com','example.pages.dev','9abcdef0.estockmerge-ai-preview.pages.dev.invalid'])expect(canonicalPreview(new URL('https://'+domain))).toBeNull()
+})
+test('an API secret spanning SSE frames is never emitted',async()=>{
+  const {env}=pilot()
+  const {completion}=await import('../server/edge/june')
+  env.JUNE_STREAMING='1'
+  const key=env.JUNE_API_KEY!
+  const stream=['hello ',key.slice(0,13),key.slice(13)].map(content=>'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n').join('')
+  const sent:string[]=[]
+  await expect(completion(env,pilotModel,[],new AbortController().signal,s=>sent.push(s),(async()=>new Response(stream,{headers:{'content-type':'text/event-stream'}})) as unknown as typeof fetch)).rejects.toThrow()
+  expect(sent.join('')).toBe('hello ')
+})
+test('each template narrows action scope independently of local owner labels',async()=>{
+  const {permitsProposal}=await import('../src/lib/enterprise/june-proposal')
+  for(const mode of specialties){
+    const agent='template:'+mode
+    expect(permitsProposal(agent,{kind:'customer',name:'Fixture',email:''})).toBe(mode==='sales')
+    expect(permitsProposal(agent,{kind:'supplier',name:'Fixture',email:''})).toBe(mode==='procurement')
+    expect(permitsProposal(agent,{kind:'map_sheet',sheetIndex:0,mapping:['sku'],source:'x'})).toBe(mode==='inventory')
+  }
+  expect(permitsProposal('unknown')).toBe(false)
+})
+
+test('sales proposal is scoped to the session and action grant, revocation blocks final confirmation',async()=>{
+  const {sha}=await import('../server/edge/june')
+  const action={kind:'customer',name:'Sample',email:''}
+  const response=JSON.stringify({version:1,action})
+  for(const mode of ['sales','inventory']){
+    const {db,client,turn,ctx}=pilot(3,3,response)
+    const c=client()
+    await c.start()
+    const point={revision:3,generation:1}
+    const body={...turn(),context:{...ctx,mode,agent:'template:'+mode},reviewPoint:point}
+    expect((await c.request('chat',body)).status).toBe(200)
+    const digest=await sha(JSON.stringify(action))
+    const authorization={workspace:ctx.workspace,org:ctx.org,id:body.id,conversation:body.conversation,environment:'mainnet',digest,point}
+    expect((await c.request('authorize',authorization)).status).toBe(mode==='sales'?200:403)
+    expect((await c.request('authorize',{...authorization,point:{revision:4,generation:1}})).status).toBe(403)
+    db.exec("DELETE FROM ai_action_grants WHERE kind='customer'")
+    expect((await c.request('authorize',{...authorization,commitDigest:digest})).status).toBe(403)
+  }
+})
+test('expired trial automatically accepts a fresh isolated session and never replays old memory',async()=>{
+  const {db,client,turn,calls}=pilot()
+  const c=client()
+  await c.start()
+  expect((await c.request('chat',{...turn(),message:'First isolated message'})).status).toBe(200)
+  db.exec('UPDATE ai_sessions SET expires=0')
+  expect((await c.request('chat',turn())).status).toBe(401)
+  expect(await (await c.request('status')).json()).toMatchObject({automaticSession:true})
+  await c.start()
+  expect((await c.request('chat',turn())).status).toBe(200)
+  expect(calls).toHaveLength(2)
+  expect(calls[1]).not.toContain('First isolated message')
 })

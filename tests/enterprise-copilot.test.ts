@@ -71,3 +71,22 @@ test('contact, credit sale and purchase use existing domain records; input text 
   expect(ref.current.accounts.map(a=>a.status)).toEqual(['open','open'])
   expect(ref.current.treasuryOps).toHaveLength(0)
 })
+
+test('effect preview stages real Store commands on a copy and binds the reviewed journal and counterparty',async()=>{
+  const {store,ref}=fixture()
+  const [customer]=stageAction(store,{kind:'customer',name:'Local fixture',email:''},'actor')
+  const [id]=stageAction(store,product([{line:1,target:null,raw:{name:'Sample',sku:'C',stock:'10',cost:'0.10',costCurrency:'USDC',document:'Opening basis'}}]),'open')
+  const action={kind:'sale',product:id,party:customer,quantity:'2',unitPrice:'0.20',due:'2027-01-01'} as const
+  const base={data:ref.current,revision:2,generation:1,legacy:null}
+  const snapshot=JSON.stringify(base.data)
+  const plan=await review(base,currentScope(base.data),action)
+  const effects=JSON.parse(plan.effects)
+  expect(JSON.stringify(base.data)).toBe(snapshot)
+  expect(effects.changes[0]).toMatchObject({from:{stock:10},to:{stock:8}})
+  expect(effects.order.party).toBe('Local fixture')
+  expect(effects.obligations[0]).toMatchObject({amount:0.4,currency:'USDC'})
+  expect(effects.journal).toHaveLength(4)
+  stageAction(store,action,plan.id)
+  const {impact}=await import('../src/lib/enterprise/impact')
+  expect(JSON.stringify(impact(base.data,ref.current,action))).toBe(plan.effects)
+})
