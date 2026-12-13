@@ -10,8 +10,10 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     status, headers: { 'cache-control': 'no-store' },
   })
   const incoming = new URL(request.url)
+  const enterprise=env.CF_PAGES_BRANCH==='main' && incoming.origin==='https://estockmerge.com' && env.AI_ENTERPRISE_ORIGIN===incoming.origin
+  if (incoming.pathname==='/api/ai/principal') return fail(404,'not_found')
   if (incoming.pathname.startsWith('/api/copilot/')) return nativeCopilot(request,env,send, async q=>{
-    if(!env.GBOS_AI22_PREVIEW_ORIGIN||!request.headers.get('cookie')?.split(';').some(c=>c.trim().startsWith('gbos_session=')))return null
+    if((!enterprise&&!env.GBOS_AI22_PREVIEW_ORIGIN)||!request.headers.get('cookie')?.split(';').some(c=>c.trim().startsWith('gbos_session=')))return null
     const headers=new Headers({'content-type':'application/json','origin':incoming.origin,'x-gbos-csrf':'1','cookie':request.headers.get('cookie')??''})
     const upstream=await forwardApi({env,request:new Request(new URL('/api/ai/tools/run',incoming),{method:'POST',headers,body:JSON.stringify(q)})},send)
     return upstream.ok ? await upstream.json() : null
@@ -49,6 +51,12 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
   for (const name of ['accept', 'content-type', 'authorization', 'x-gbos-csrf']) {
     const value = request.headers.get(name)
     if (value) headers.set(name, value)
+  }
+  if (incoming.pathname==='/api/ai/approve-local' && !enterprise) return fail(403,'forbidden')
+  if (enterprise && (incoming.pathname==='/api/auth/renew' || incoming.pathname==='/api/ai/approve-local')) {
+    if(origin!==incoming.origin) return fail(403,'origin_mismatch')
+    headers.set('origin',origin)
+    headers.set('x-gbos-expected-deployment','production')
   }
   const session = request.headers.get('cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith('gbos_session='))
   if (session) headers.set('cookie', session)

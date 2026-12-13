@@ -1,3 +1,4 @@
+import { actionKeys } from './edge/enterprise'
 import { capabilityKeys } from '../src/lib/ai-contract'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
@@ -21,7 +22,7 @@ export function loginUsers(ownerSecret?: string, membersJson?: string): LoginUse
     if (!member || typeof member.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(member.id) ||
         member.id === 'owner' || typeof member.secret !== 'string' || member.secret.length < 16 ||
         !Array.isArray(member.permissions) || !member.permissions.length ||
-        !member.permissions.every((p: unknown) => typeof p === 'string' && (privileges.includes(p) || capabilityKeys.some(cap=>p==='ai:read:'+cap))) ||
+        !member.permissions.every((p: unknown) => typeof p === 'string' && (privileges.includes(p) || actionKeys.some(k=>p==='ai:propose:'+k) || ['products','sale','purchase','customer','supplier'].some(k=>p==='ai:approve:'+k) || capabilityKeys.some(cap=>p==='ai:read:'+cap))) ||
         users.some(u => u.id === member.id || u.secret === member.secret)) throw Error('invalid_login_users')
     users.push({ id: member.id, secret: member.secret, permissions: [...new Set<string>(member.permissions)].sort() })
   }

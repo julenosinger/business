@@ -1,3 +1,4 @@
+import { historyScope } from '@/lib/june-contract'
 import {dataScope,questionTool} from '@/lib/enterprise/intelligence'
 import { readState } from '@/lib/erp-persistence'
 import { parseProposal, permitsProposal } from '@/lib/enterprise/june-proposal'
@@ -43,7 +44,9 @@ function Copilot() {
   const { data } = useStore()
   const org = data.ledger.orgId
   const scope = currentScope(data)
-  const chat = useChat(scope, org)
+  const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
+  const history = historyScope(scope,status.june)
+  const chat = useChat(history, org)
   const { agents, error } = useAgentWorkspace(scope)
   const [auto, setAuto] = useRoutingPreference(scope)
   const [draft, setDraft] = useState(() => new URLSearchParams(window.location.search).get('agent') || 'general')
@@ -82,7 +85,6 @@ function Copilot() {
   useWorkspaceDialog(drawerOpen)
   const [collapsed, setCollapsed] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
-  const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const [choice,setChoice]=useState<{id:string|null;model:string}|null>(null)
@@ -96,6 +98,7 @@ function Copilot() {
   const responding = chat.responding
   const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
   const caps = agent?.capabilities ?? (status.kind === 'ready' ? status.capabilities : allowedScopes('general'))
+  const [probed,setProbed]=useState(false)
   const [checkedAt, setCheckedAt] = useState(Date.now)
   const [contextError, setContextError] = useState(false)
   const [connectionError, setConnectionError] = useState('')
@@ -106,6 +109,7 @@ function Copilot() {
     const id = ++epoch.current
     const result = await fetchChatStatus(scope)
     if (id !== epoch.current) return null
+    setProbed(true)
     setStatus(result)
     setCheckedAt(Date.now)
     if(result.kind==='ready')setConnectionError('')
@@ -158,6 +162,10 @@ function Copilot() {
             'Chat unavailable. Check connectivity and permissions. Your draft was kept.'))
         return
       }
+      if (history!==historyScope(scope,current.june) && (chat.activeId || status.june?.authenticated)) {
+        setConnectionError(t('Sessão alterada. Revise a conversa antes de enviar.', 'Session changed. Review this conversation before sending.'))
+        return
+      }
       const sandbox = current.june?.synthetic
       const tool=agent?.specialty??questionTool(text)
       const grants=agent?.capabilities??current.capabilities
@@ -173,9 +181,10 @@ function Copilot() {
           sandbox ? [] : current.june ? dataScope(tool,grants) : grants,
         )
       const state = offerAction && current.june?.interactive && permitsProposal(selection) ? await readState() : undefined
-      if(state && (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
-      if (chatWorkspace(scope,org).snapshot().activeId!==chat.activeId) throw Error('stale')
-      chat.send(text, context, retryId, current.june && !sandbox ? tool ? reportForCopilot(data,context,tool) : undefined:undefined,
+      if(state && (chatWorkspace(history,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
+      if (chatWorkspace(history,org).snapshot().activeId!==chat.activeId) throw Error('stale')
+      const send = history===historyScope(scope,current.june) ? chat.send : chatWorkspace(historyScope(scope,current.june),org).actions.send
+      send(text, context, retryId, current.june && !sandbox ? tool ? reportForCopilot(data,context,tool) : undefined:undefined,
         state ? {revision:state.revision,generation:state.generation} : undefined)
       setOfferAction(false)
       setContextError(false)
@@ -195,7 +204,7 @@ function Copilot() {
 
   const authenticated = !status.june?.synthetic && (status.kind === 'ready' || status.kind === 'no_provider')
   const otherOrg = status.kind === 'ready' && (status.org !== org || (status.workspaceId && status.workspaceId !== scope))
-  const statusLabel = status.june&&!otherOrg ? juneLabels(status.june.state,status.june.pilotIssue) : otherOrg
+  const statusLabel = !probed && status.kind==='not_configured' ? juneLabels('connecting') : status.june&&!otherOrg ? juneLabels(status.june.state,status.june.pilotIssue) : otherOrg
     ? t('Outra empresa', 'Different company')
     : status.kind === 'ready'
       ? t('Conectado', 'Connected')
@@ -206,7 +215,7 @@ function Copilot() {
           : status.kind === 'unauthenticated'
             ? t('Não autenticado', 'Not authenticated')
             : t('Não configurado', 'Not configured')
-  const statusSub = status.june&&!otherOrg ? ('June · '+(status.june.defaultModel && status.kind==='ready'?selectedModel || status.june.defaultModel:juneLabels(status.june.state,status.june.pilotIssue))) : otherOrg
+  const statusSub = !probed && status.kind==='not_configured' ? juneLabels('connecting') : status.june&&!otherOrg ? ('June · '+(status.june.defaultModel && status.kind==='ready'?selectedModel || status.june.defaultModel:juneLabels(status.june.state,status.june.pilotIssue))) : otherOrg
     ? t('A sessão pertence a outra empresa', 'Session belongs to another company')
     : status.kind === 'ready'
       ? [status.provider, status.model].join(' · ')
