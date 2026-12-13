@@ -317,3 +317,174 @@ test('no new admission or renewed allowance after exhaustion, even after cookie 
   expect(db.query('SELECT COUNT(*) AS n FROM ai_sessions').get()).toEqual({n:1})
   expect(calls).toHaveLength(1)
 })
+
+// Synthetic ledger matching the audited count and aggregate, no hosted IDs.
+function continuous() {
+  const fixture=pilot(20,10)
+  const {window,env,db}=fixture
+  const now=Date.now()
+  const opens=now-30*86400000
+  Object.assign(window,{opens,expires:opens+6*3600000,previousRequests:1,previousMicroUsd:10000})
+  const grant={anchor:opens,asOf:now-10000,requests:6,reservedMicroUsd:60000,until:'until_revoked'}
+  Object.assign(env,{AI_PILOT_WINDOW:JSON.stringify(window),AI_PILOT_ACCESS:'continuous-v1',
+    AI_PILOT_SPEND:JSON.stringify(grant),CF_PAGES_BRANCH:'work/ai-intelligence-2.3d.3.1-continuous-copilot'})
+  const network='pilot:'+new Bun.CryptoHasher('sha256').update(opens+'|192.0.2.4').digest('hex').slice(0,32)+':'
+  for(let i=0;i<6;i++){
+    db.query("INSERT INTO ai_runs VALUES ('fixture',?,?,'fixture','hash','general','[]',?,?,10000,?,NULL,NULL,NULL,NULL,'old')")
+      .run(i?network+'prior':'enrolled','prior-'+i,pilotModel,opens+(i||-1),i===3?'uncertain':'complete')
+  }
+  const sums=()=>db.query('SELECT COUNT(*) n,SUM(reserved) micro FROM ai_runs').get()
+  return {...fixture,grant,sums,network}
+}
+test('continuous admission survives an old window and renews without resetting network or ledger',async()=>{
+  const {client,turn,db,ctx,sums,calls}=continuous()
+  const c=client()
+  expect((await (await c.request('status')).json()).automaticSession).toBe(true)
+  await c.start()
+  const before=await (await c.request('status')).json()
+  expect(before.remainingRequests).toBe(5)
+  expect(before.windowEnds).toBeUndefined()
+  expect((await c.request('chat',turn())).status).toBe(200)
+  db.query('UPDATE ai_sessions SET expires=?').run(Date.now()+60000)
+  expect((await (await c.request('status')).json()).renewSession).toBe(true)
+  expect((await c.request('session',{workspace:ctx.workspace})).status).toBe(200)
+  expect(await (await c.request('status')).json()).toMatchObject({remainingRequests:4,sessionView:before.sessionView})
+  const fresh=client()
+  await fresh.start()
+  const after=await (await fresh.request('status')).json()
+  expect(after.sessionView).not.toBe(before.sessionView)
+  expect(after.remainingRequests).toBe(4)
+  expect(sums()).toEqual({n:7,micro:70000})
+  expect(calls).toHaveLength(1)
+})
+test('access never grants spend, revocation and expiry block even an open cookie, no dispatch',async()=>{
+  const {client,env,grant,turn,calls,sums}=continuous()
+  const c=client()
+  env.AI_PILOT_SPEND=undefined
+  await c.start()
+  for(const [raw,issue] of [
+    [undefined,'spending_closed'],['revoked','spending_closed'],['{}','spending_invalid'],
+    [JSON.stringify({...grant,until:Date.now()-1}),'spending_expired'],
+    [JSON.stringify({...grant,anchor:grant.anchor+1}),'spending_invalid'],
+    [JSON.stringify({...grant,until:null}),'spending_invalid'],
+    [JSON.stringify({...grant,asOf:Date.now()+100000}),'spending_invalid'],
+  ]){
+    env.AI_PILOT_SPEND=raw
+    expect(await (await c.request('status')).json()).toMatchObject({authenticated:true,pilotIssue:issue})
+    expect((await c.request('chat',turn())).status).toBe(403)
+  }
+  env.AI_PILOT_SPEND=JSON.stringify(grant)
+  env.AI_PILOT_ACCESS='revoked'
+  expect((await (await c.request('status')).json()).pilotIssue).toBe('access_revoked')
+  expect((await c.request('chat',turn())).status).toBe(403)
+  expect((await c.request('logout',{})).ok).toBe(true)
+  env.AI_PILOT_ACCESS='continuous-v1'
+  expect((await c.request('chat',turn())).status).toBe(401)
+  expect(sums()).toEqual({n:6,micro:60000})
+  expect(calls).toHaveLength(0)
+})
+test('checkpoint is checked on each turn and atomically even after session creation',async()=>{
+  const {client,env,grant,turn,calls,sums,db}=continuous()
+  const c=client()
+  await c.start()
+  for(const patch of [{requests:5},{reservedMicroUsd:50000}]) {
+    env.AI_PILOT_SPEND=JSON.stringify({...grant,...patch})
+    expect((await (await c.request('status')).json()).pilotIssue).toBe('history_mismatch')
+    expect((await c.request('chat',turn())).status).toBe(409)
+  }
+  env.AI_PILOT_SPEND=JSON.stringify(grant)
+  const adapter=env.AI_DB!
+  const prepare=adapter.prepare.bind(adapter)
+  adapter.prepare=(sql:string)=>{
+    if(sql.startsWith('INSERT INTO ai_runs'))db.exec("UPDATE ai_runs SET reserved=9000 WHERE request_id='prior-3'")
+    return prepare(sql)
+  }
+  expect((await c.request('chat',turn())).status).toBe(409)
+  expect(sums()).toEqual({n:6,micro:59000})
+  expect(calls).toHaveLength(0)
+})
+test('last paid slot shared across concurrent cookies and retries, no refund of uncertain usage',async()=>{
+  const {client,env,turn,calls,sums}=continuous()
+  env.AI_PILOT_MAX_MICRO_USD='70000'
+  const a=client(),b=client()
+  await Promise.all([a.start(),b.start()])
+  const q=turn(),second=turn()
+  const results=await Promise.all([a.request('chat',q),b.request('chat',second)])
+  expect(results.map(r=>r.status).sort()).toEqual([200,429])
+  expect((await (results[0].ok?a.request('chat',q):b.request('chat',second))).ok).toBe(true)
+  const c=client('192.0.2.14')
+  await c.start()
+  expect((await c.request('chat',turn())).status).toBe(429)
+  expect((await (await c.request('status')).json()).state).toBe('budget_exhausted')
+  expect(sums()).toEqual({n:7,micro:70000})
+  expect(calls).toHaveLength(1)
+})
+test('old inactive memberships do not impose lifetime lockout, bursts remain capped',async()=>{
+  const {client,db,network,window,ctx}=continuous()
+  for(let i=0;i<65;i++){
+    db.query("INSERT INTO ai_members VALUES (?,?, 'local',?,'[]',0)").run('trial:'+window.opens+':v1:'+window.opens+':'+i,'old'+i,network+i)
+  }
+  const clock=Date.now
+  const fixed=clock()
+  try {
+    Date.now=()=>fixed
+    for(let i=0;i<4;i++)await client().start()
+    expect((await client().request('session',{workspace:ctx.workspace})).status).toBe(429)
+    expect(db.query('SELECT COUNT(*) n FROM ai_members').get()).toEqual({n:69})
+  } finally { Date.now=clock }
+})
+test('legacy configuration cannot opt itself into continuous spending, global ceiling is immutable',async()=>{
+  const {env,window,client,turn,calls}=continuous()
+  env.AI_PILOT_WINDOW=JSON.stringify({...window,continuous:true})
+  const c=client()
+  await c.start()
+  for(const over of [{AI_PILOT_MAX_MICRO_USD:'500001'},{AI_PILOT_MAX_REQUESTS:'51'}]){
+    const saved={...env}
+    Object.assign(env,over)
+    expect((await c.request('chat',turn())).ok).toBe(false)
+    Object.assign(env,saved)
+  }
+  delete env.AI_PILOT_ACCESS
+  delete env.AI_PILOT_SPEND
+  expect((await (await client().request('status')).json()).pilotIssue).toBe('window_expired')
+  expect(calls).toHaveLength(0)
+})
+test('a new network may bootstrap but cannot read or replay a different synthetic session',async()=>{
+  const {client,turn,ctx,calls}=continuous()
+  const c=client()
+  await c.start()
+  const q=turn()
+  expect((await c.request('chat',q)).ok).toBe(true)
+  const changed={'cf-connecting-ip':'192.0.2.29'}
+  expect((await c.request('chat',q,changed)).status).toBe(403)
+  const status=await (await c.request('status',undefined,changed)).json()
+  expect(status.automaticSession).toBe(true)
+  expect(status.sessionView).toBeUndefined()
+  expect((await c.request('session',{workspace:ctx.workspace},changed)).ok).toBe(true)
+  const other=client('192.0.2.29')
+  await other.start()
+  expect((await other.request('chat',q)).status).toBe(409)
+  expect(calls).toHaveLength(1)
+})
+test('session renewal cannot extend a finite financial approval, even by one millisecond',async()=>{
+  const {env,client,grant,calls,turn,ctx,db,sums}=continuous()
+  const clock=Date.now
+  const until=clock()+120000
+  env.AI_PILOT_SPEND=JSON.stringify({...grant,until})
+  try{
+    const c=client()
+    await c.start()
+    db.query('UPDATE ai_sessions SET expires=?').run(until+1000)
+    Date.now=()=>until-1
+    const before=await (await c.request('status')).json()
+    expect(before.windowEnds).toBe(new Date(until).toISOString())
+    expect(before.renewSession).toBe(true)
+    expect((await c.request('session',{workspace:ctx.workspace})).ok).toBe(true)
+    Date.now=()=>until
+    expect(await (await c.request('status')).json()).toMatchObject({
+      pilotIssue:'spending_expired',authenticated:true,sessionView:before.sessionView})
+    expect((await c.request('chat',turn())).status).toBe(403)
+    expect(sums()).toEqual({n:6,micro:60000})
+    expect(calls).toHaveLength(0)
+  } finally { Date.now=clock }
+})

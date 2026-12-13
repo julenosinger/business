@@ -12,6 +12,10 @@ const diagnostics: Record<PilotIssue,[string,string]> = {
   window_expired:['Janela do piloto encerrada','Pilot window expired'],
   catalogue_not_authorized:['Consulta do catálogo não autorizada','Catalogue access not authorized'],
   model_mismatch:['Modelo incompatível com o piloto','Model does not match the pilot'],
+  access_revoked:['Acesso automático suspenso','Automatic access suspended'],
+  spending_closed:['Chamadas pagas sem autorização ativa','Paid requests are not authorized'],
+  spending_invalid:['Autorização financeira inválida','Invalid spending authorization'],
+  spending_expired:['Autorização financeira expirada','Spending authorization expired'],
   reservation_mismatch:['Política de reserva incompatível','Reservation policy mismatch'],
   session_changed:['Sessão ou rede alterada','Session or network changed'],
   history_mismatch:['Histórico de reservas divergente','Reservation history mismatch'],
@@ -76,7 +80,7 @@ export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
   const status = await probeJune()
   const eligible = (s:JuneStatus|null) => !!s && (
     (s.automaticSession===true && !s.authenticated && s.state==='authentication_required') ||
-    (s.renewSession===true && s.synthetic===true && s.authenticated && s.state==='available' && s.workspace===scope))
+    (s.renewSession===true && s.synthetic===true && s.authenticated && s.workspace===scope))
   if (!scope || !/^~[a-f0-9-]{36}$/i.test(scope) || !eligible(status)) return status
   const pending = opening.get(scope)
   if (pending) return pending

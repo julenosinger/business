@@ -56,7 +56,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <MobileDrawer />
       <BottomNav />
 
-      <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col')} style={{ paddingLeft: width }}>
+      <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col max-md:!pl-0 max-md:transition-none')} style={{ paddingLeft: width }}>
         <header className="sticky top-0 z-30 flex shrink-0 items-center gap-1.5 border-b border-line bg-bg/80 px-2 py-3 backdrop-blur max-[479px]:flex-wrap sm:gap-3 sm:px-6">
           <button
             type="button"
