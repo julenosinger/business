@@ -105,7 +105,22 @@ def run(args):
             page.reload()
             page.get_by_text('Synthetic follow-up received.',exact=True).wait_for()
             shoot('fixture-desktop-en-light')
+            # Capture layout during resize, before React processes matchMedia.
+            # Waiting for the history panel to unmount would miss a transient overlap.
+            page.evaluate('''() => {
+                window.addEventListener('resize', () => {
+                    if (innerWidth !== 390) return
+                    const send = document.querySelector('main button[aria-label="Send"]').getBoundingClientRect()
+                    const nav = document.querySelector('nav[aria-label="Bottom navigation"]').getBoundingClientRect()
+                    const history = document.querySelector('main aside')
+                    window.copilotResize = { bottom: send.bottom, top: nav.top, historyWidth: history?.offsetWidth ?? 0 }
+                }, { capture: true, once: true })
+            }''')
             page.set_viewport_size({'width':390,'height':844})
+            page.wait_for_function('window.copilotResize !== undefined')
+            resize = page.evaluate('window.copilotResize')
+            assert resize['historyWidth'] == 0 and 0 < resize['bottom'] <= resize['top'], resize
+            print('Mobile first frame', resize)
             shoot('fixture-mobile-en-light')
             def check_send():
                 go=page.get_by_role('button',name='Send',exact=True)
