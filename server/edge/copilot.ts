@@ -1,3 +1,4 @@
+import { enterpriseAccess, enterpriseGuard, officialOrigin, type Enterprise, type EnterpriseEnv } from './enterprise'
 import { managed, snapshotArgs, snapshotSql, spendingDecision, verifyHistory } from './continuous'
 import { routingOptions } from '../../src/lib/enterprise/intelligence'
 import { activationEnabled, diagnosePilot, sessionAge, trialPrefix, previewOrigin, pilotModel, pilotNetwork, startPilot, trialConstraint, windowPolicy } from './pilot'
@@ -38,7 +39,7 @@ export interface AiDatabase {
   prepare(sql: string): Statement
   batch(statements: Statement[]): Promise<unknown>
 }
-export interface CopilotEnv extends JuneEnv {
+export interface CopilotEnv extends JuneEnv, EnterpriseEnv {
   JUNE_TASK_POLICY?: string
   AI_PILOT_ACCESS?: string
   AI_PILOT_SPEND?: string
@@ -124,9 +125,10 @@ function spendingLimit(env: CopilotEnv) {
   return activationEnabled(env) ? pilotLimit(env.AI_PILOT_MAX_MICRO_USD, maxPilot) : maxPilot
 }
 
-export const reservationSql = `INSERT INTO ai_runs(tenant,user_id,request_id,conversation,fingerprint,agent,grants,model,created,reserved,state,session_digest)
+const previewGuard = 'EXISTS(SELECT 1 FROM ai_sessions JOIN ai_members USING(login_digest) WHERE digest=?11 AND expires>?9 AND tenant=?1 AND user_id=?2 AND capabilities=?7)'
+const reservation = (guard:string) => `INSERT INTO ai_runs(tenant,user_id,request_id,conversation,fingerprint,agent,grants,model,created,reserved,state,session_digest)
  SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'running',?11
- WHERE EXISTS(SELECT 1 FROM ai_sessions JOIN ai_members USING(login_digest) WHERE digest=?11 AND expires>?9 AND tenant=?1 AND user_id=?2 AND capabilities=?7)
+ WHERE ${guard}
  AND EXISTS(SELECT 1 FROM ai_policy WHERE tenant=?1 AND daily>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?12),0)
  AND monthly>=?10+COALESCE((SELECT SUM(reserved) FROM ai_runs WHERE tenant=?1 AND created>=?13),0))
  AND ?10+COALESCE((SELECT SUM(reserved) FROM ai_runs),0)<=?14
@@ -136,6 +138,8 @@ export const reservationSql = `INSERT INTO ai_runs(tenant,user_id,request_id,con
  AND (SELECT COUNT(*) FROM ai_runs WHERE tenant=?1 AND state='running' AND created>?9-120000)<3
  AND NOT EXISTS(SELECT 1 FROM ai_runs WHERE tenant=?1 AND user_id=?2 AND conversation=?4 AND state='running' AND created>?9-120000)
  ON CONFLICT(tenant,user_id,request_id) DO NOTHING`
+
+export const reservationSql = reservation(previewGuard)
 
 // No full records, arbitrary tool calls or credentials leave this handler.
 const sensitive =
@@ -149,6 +153,7 @@ async function chat(
   req: Request,
   send: typeof fetch,
   readVerified?: ReadVerified,
+  enterprise?: Enterprise,
 ) {
   const { context: ctx, conversation, id, message } = b
   if (
@@ -178,9 +183,9 @@ async function chat(
   )
     fail(422, 'sensitive_input')
   const now = Date.now()
-  const activation = activationEnabled(env)
-  const bound = spendingLimit(env)
-  const requestLimit = activation ? pilotLimit(env.AI_PILOT_MAX_REQUESTS, 1000) : null
+  const activation = !!enterprise || activationEnabled(env)
+  const bound = enterprise?.ceiling ?? spendingLimit(env)
+  const requestLimit = activation && !enterprise ? pilotLimit(env.AI_PILOT_MAX_REQUESTS, 1000) : null
   const point = b.reviewPoint
   if (point !== undefined && (!activation || !validReviewPoint(point))) fail(422,'invalid_review')
   const report = b.report
@@ -287,6 +292,8 @@ async function chat(
     fail(409, 'request_already_submitted')
   }
   const policy = await readPolicy(db, env, member.tenant)
+  if (enterprise && (!env.JUNE_API_KEY || env.GBOS_AI_PROVIDER!=='june' || env.JUNE_API_BASE_URL!==juneOrigin || !policy.daily || policy.routing!=='default' || policy.model!==pilotModel ||
+    env.JUNE_DEFAULT_MODEL!==pilotModel || env.AI_CATALOGUE_FREE!=='1')) fail(403,'policy_required')
   if (!bound || requestLimit === 0) fail(429,'budget_exhausted')
   // Replays above may return an existing receipt, but never dispatch again.
   // All callers on a managed deployment, including enrolled operators, need the grant.
@@ -296,6 +303,7 @@ async function chat(
   if (grant && epoch && !(await verifyHistory(db,epoch,grant))) fail(409,'policy_required')
   const limits = approvedModels(env)
   const ids = (await catalogue(env, send)).ids
+  if (enterprise && (limits.size!==1 || !limits.has(pilotModel))) fail(403,'policy_required')
   const model = chooseModel(
     ids,
     limits,
@@ -369,9 +377,17 @@ async function chat(
   const inputBound = () => messages.reduce((sum, m) => sum + encodedSize(m.content) + 32, 256)
   while (inputBound() > 12000 && messages.length > 3) messages.splice(2, 2)
   if (inputBound() > 12000) fail(413, 'context_too_large')
+  const recheck = async () => {
+    if (!enterprise) return
+    const live = await enterprise.verify()
+    if (live.digest!==member.digest || live.tenant!==member.tenant || live.user_id!==member.user_id ||
+        live.capabilities!==member.capabilities || JSON.stringify(live.actions)!==JSON.stringify(enterprise.principal.actions))
+      fail(403,'forbidden')
+  }
+  await recheck()
   const dispatchAt=Date.now(),p=period(dispatchAt)
-  const deadline = grant ? (grant.until==='until_revoked' ? null : grant.until) : window?.expires
-  if (deadline!=null && dispatchAt>=deadline) fail(403,grant?'spending_expired':'preview_unavailable')
+  const deadline = grant ? (grant.until==='until_revoked' ? null : grant.until) : enterprise?.until ?? window?.expires
+  if (deadline!=null && dispatchAt>=deadline) fail(403,grant||enterprise?'spending_expired':'preview_unavailable')
   // Numbered parameters continue after the common (15) or trial (20) parameters.
   let guard = window ? trialConstraint : ''
   const args:(number|string|null)[] = window
@@ -386,7 +402,7 @@ async function chat(
   }
   if(req.signal.aborted)fail(408,'response_interrupted')
   const reserved = await db
-    .prepare(reservationSql.replace(' ON CONFLICT',guard+' ON CONFLICT'))
+    .prepare((enterprise ? reservation(enterpriseGuard) : reservationSql).replace(' ON CONFLICT',guard+' ON CONFLICT'))
     .bind(
       ...key,
       conversation,
@@ -414,6 +430,11 @@ async function chat(
       if (await db.prepare("SELECT 1 FROM ai_runs WHERE request_id=? AND user_id LIKE 'pilot:%'").bind(id).first())
         fail(409,'request_already_submitted')
     }
+    if (enterprise) {
+      const user=await db.prepare('SELECT COALESCE(SUM(reserved),0) AS spent FROM ai_runs WHERE tenant=? AND user_id=? AND created>=?')
+        .bind(member.tenant,member.user_id,p.day).first<{spent:number}>()
+      if (!user || user.spent + ceiling > enterprise.userDaily) fail(429,'budget_exhausted')
+    }
     const usage = await db
       .prepare(
         'SELECT COALESCE(SUM(reserved),0) AS total,COALESCE(SUM(CASE WHEN tenant=? AND created>=? THEN reserved ELSE 0 END),0) AS day,COALESCE(SUM(CASE WHEN tenant=? AND created>=? THEN reserved ELSE 0 END),0) AS month FROM ai_runs',
@@ -439,14 +460,14 @@ async function chat(
     try {
       // In streaming mode the adapter also checks secrets across chunk boundaries.
       let received=''
-      if (grant && deadline!=null && Date.now()>=deadline) fail(403,'spending_expired')
+      if ((grant||enterprise) && deadline!=null && Date.now()>=deadline) fail(403,'spending_expired')
       const result = await completion(env, model, messages, abort.signal, chunk=>{
         received+=chunk
         if(sensitive.test(received))fail(502,'sensitive_output')
         delta(chunk)
       }, send)
       if(result.text.includes(env.JUNE_API_KEY ?? '\u0000') || sensitive.test(result.text)) fail(502,'sensitive_output')
-      const live = await readSession(db, req)
+      const live = enterprise ? await enterprise.verify() : await readSession(db, req)
       if (
         !live ||
         live.digest !== member.digest ||
@@ -520,39 +541,59 @@ export async function nativeCopilot(
 ): Promise<Response> {
   const url = new URL(req.url),
     action = url.pathname.slice('/api/copilot/'.length)
+  const production = env.CF_PAGES_BRANCH==='main' && url.origin===officialOrigin && env.AI_ENTERPRISE_ORIGIN===officialOrigin
   const activation = activationEnabled(env)
   const isolated = url.hostname.endsWith(isolatedProject)
-  const bound = spendingLimit(env)
+  let bound = spendingLimit(env)
   const bindings = {
     key: !!env.JUNE_API_KEY,
-    database: !!env.AI_DB,
+    database: production ? !!env.AI_ENTERPRISE_DB : !!env.AI_DB,
     provider: env.GBOS_AI_PROVIDER === 'june',
     baseUrl: env.JUNE_API_BASE_URL === juneOrigin,
     defaultModel: !!env.JUNE_DEFAULT_MODEL,
   }
   const status = (state: JuneStatus['state'], extra: Partial<JuneStatus> = {}) =>
     json(
-      { runtime: 'june-edge', state, bindings, ...(activation ? {localCapabilities:['reports','documents','reviewed_internal_actions']} : {}), authenticated: false, ...extra },
+      { runtime: 'june-edge', state, bindings, ...(production ? {enterprise:true}:{}), ...(activation ? {localCapabilities:['reports','documents','reviewed_internal_actions']} : {}), authenticated: false, ...extra },
       200,
       env.CF_PAGES_COMMIT_SHA ? { 'x-gbos-pages-release': env.CF_PAGES_COMMIT_SHA } : {},
     )
   try {
-    if (
+    if (!production && (
       url.protocol !== 'https:' ||
       !(url.hostname.endsWith('.global-business-os-746.pages.dev') || (activation && isolated)) ||
-      !env.CF_PAGES_BRANCH?.startsWith('work/ai-intelligence-')
+      !env.CF_PAGES_BRANCH?.startsWith('work/ai-intelligence-'))
     )
       return json({ error: 'route_unavailable' }, 404)
-    if (!(activation && (action === 'authorize' || action === 'session')) && !['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
+    if (production && !['status','chat','authorize'].includes(action)) return json({error:'not_found'},404)
+    if (!(production || activation && (action === 'authorize' || action === 'session')) && !['status', 'login', 'logout', 'chat', 'settings'].includes(action)) return json({ error: 'not_found' }, 404)
     if (req.method !== (action === 'status' ? 'GET' : 'POST')) return json({ error: 'method_not_allowed' }, 405)
     if (req.method === 'POST' && (req.headers.get('origin') !== url.origin || req.headers.get('x-gbos-csrf') !== '1'))
       return json({ error: 'forbidden_origin' }, 403)
     if (env.CF_PAGES_BRANCH === 'work/ai-intelligence-2.3c-enterprise-copilot')
       return action === 'status' ? status('local_reports_only', { localCapabilities: ['reports','documents','reviewed_internal_actions'] }) : json({ error: 'runtime_not_configured' }, 503)
-    if ((activation && !isolated) || !env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH))
+    let enterprise: Enterprise | undefined
+    if (production) {
+      if (env.AI_DB || env.AI_PREVIEW_ORIGIN || env.AI_PILOT_WINDOW || managed(env) ||
+          env.AI_PILOT_MAX_MICRO_USD || env.AI_PILOT_MAX_REQUESTS || !env.AI_ENTERPRISE_DB)
+        return action==='status' ? status('policy_required') : json({error:'policy_required'},403)
+      try {
+        enterprise=await enterpriseAccess(req,env,send)
+        bound=enterprise.ceiling
+        // Enterprise evidence can leave the server only after rechecking ERP
+        // membership. Preview retains its separately validated streaming policy.
+        env={...env,JUNE_STREAMING:'0'}
+      } catch(error) {
+        if (action!=='status') throw error
+        if (error instanceof EdgeError && error.status===401) return status('authentication_required')
+        if (error instanceof EdgeError && error.status===403) return status(error.code==='policy_required'?'policy_required':'access_denied')
+        return status('identity_unavailable')
+      }
+    }
+    if (!enterprise && ((activation && !isolated) || !env.AI_DB || env.AI_PREVIEW_ORIGIN !== url.origin || ['work/ai-intelligence-2.3a-integration','work/ai-intelligence-2.3b-financial-integrity'].includes(env.CF_PAGES_BRANCH!)))
       return action === 'status' ? status('local_reports_only', activation && isolated ?
         {pilotIssue:env.AI_PREVIEW_ORIGIN !== url.origin?'origin_mismatch':'runtime_missing'} : {}) : json({ error: 'runtime_not_configured' }, 503)
-    const db = env.AI_DB
+    const db = enterprise?.db ?? env.AI_DB!
     const body = async () => {
       if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
         fail(415, 'invalid_content_type')
@@ -593,7 +634,7 @@ export async function nativeCopilot(
       ])
       return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, 3600) })
     }
-    let member = await readSession(db, req)
+    let member: Member | null = enterprise?.principal ?? await readSession(db, req)
     const {policy:pilot,issue} = diagnosePilot(env,url.origin)
     const requestCeiling = pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)
     // A separately approved new window can issue a fresh isolated sandbox.
@@ -685,7 +726,10 @@ export async function nativeCopilot(
         .first<{answer:string;agent:string}>()
       const proposed = row && parseProposal(row.answer)
       if (!row || !proposed || !permitsProposal(row.agent,proposed) || !grants(member).includes(requiredCapability(proposed))) return json({error:'proposal_unavailable'},403)
-      const grant = await db.prepare(`SELECT 1 AS allowed FROM ai_action_grants g JOIN ai_sessions s USING(login_digest)
+      const live = enterprise ? await enterprise.verify() : undefined
+      if (live && (live.user_id!==member.user_id || live.tenant!==member.tenant || live.capabilities!==member.capabilities || live.digest!==member.digest))
+        return json({error:'forbidden'},403)
+      const grant = live ? live.actions.includes(proposed.kind) : await db.prepare(`SELECT 1 AS allowed FROM ai_action_grants g JOIN ai_sessions s USING(login_digest)
         JOIN ai_members m USING(login_digest) WHERE s.digest=? AND s.expires>? AND m.tenant=? AND m.user_id=? AND m.org=? AND g.kind=?`)
         .bind(member.digest, Date.now(),member.tenant,member.user_id,member.org,proposed.kind).first()
       if (!grant) return json({error:'forbidden'},403)
@@ -698,10 +742,12 @@ export async function nativeCopilot(
       }
       return json({ok:true, actor:trial(member) ? 'pilot:'+member.tenant.slice(1) : member.user_id, workspace:localScope(member), digest:b.digest})
     }
-    if (action === 'chat') return await chat(db, env, member, await body(), req, send, readVerified)
+    if (action === 'chat') return await chat(db, env, member, await body(), req, send, readVerified, enterprise)
     const extra: Partial<JuneStatus> = {
       authenticated: true,
       ...(activation ? {interactive:true,pilot:{maxMicroUsd:bound,maxRequests:pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)}} : {}),
+      ...(enterprise ? {enterprise:true,historyKey:enterprise.principal.history,interactive:true,
+        renewSession:member.expires-now<300000,windowEnds:new Date(enterprise.until).toISOString()} : {}),
       administrator: member.admin === 1,
       agents: enabledAgents(member.org, member.tenant, env.GBOS_AI_AGENT_BINDINGS),
       org: member.org,
@@ -722,6 +768,20 @@ export async function nativeCopilot(
     }
     if (activation && (action !== 'status' || env.AI_CATALOGUE_FREE !== '1') && (!bound || !pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000))) return action === 'status' ? status('budget_exhausted',extra) : json({error:'budget_exhausted'},429)
     const policy = await readPolicy(db, env, member.tenant)
+    if (enterprise) {
+      if (!Object.values(bindings).every(Boolean)) return status('provider_not_configured',extra)
+      if (env.AI_CATALOGUE_FREE!=='1' || policy.routing!=='default' || policy.model!==pilotModel || env.JUNE_DEFAULT_MODEL!==pilotModel ||
+        approvedModels(env).size!==1 || !approvedModels(env).has(pilotModel)) return status('policy_required',extra)
+      const cost = approvedModels(env).get(pilotModel)!
+      const totals = await db.prepare(`SELECT COALESCE(SUM(reserved),0) AS cumulative,
+        COALESCE(SUM(CASE WHEN tenant=?1 AND created>=?3 THEN reserved END),0) AS daily,
+        COALESCE(SUM(CASE WHEN tenant=?1 AND created>=?4 THEN reserved END),0) AS monthly,
+        COALESCE(SUM(CASE WHEN tenant=?1 AND user_id=?2 AND created>=?3 THEN reserved END),0) AS personal FROM ai_runs`)
+        .bind(member.tenant,member.user_id,period(now).day,period(now).month)
+        .first<{cumulative:number;daily:number;monthly:number;personal:number}>()
+      if (!totals || totals.personal+cost>enterprise.userDaily || totals.daily+cost>policy.daily ||
+        totals.monthly+cost>policy.monthly || totals.cumulative+cost>bound) return status('budget_exhausted',extra)
+    }
     if (action === 'settings' && !member.admin) fail(403, 'forbidden')
     try {
       const catalog = await catalogue(env, send),

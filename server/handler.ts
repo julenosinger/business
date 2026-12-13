@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { capabilityKeys, record, validId } from '../src/lib/ai-contract'
+import { actionKeys, officialOrigin } from './edge/enterprise'
 /**
  * Handler HTTP do backend (fase UI 2.4.2) — testável, separado do bootstrap do servidor.
  *
@@ -84,6 +87,38 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         const sid = sessionId(req)
         if (sid) cfg.sessions.revoke(sid)
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': clearSessionCookieHeader(cfg.cookieSecure) })
+      }
+
+      if (url.pathname === '/api/ai/principal' || url.pathname==='/api/ai/approve-local' || url.pathname === '/api/auth/renew') {
+        if (method !== 'POST') return json({error:'method_not_allowed'},405)
+        if (deployment !== 'production' || !cfg.cookieSecure || cfg.allowedOrigin !== officialOrigin ||
+            origin !== officialOrigin || req.headers.get(CSRF_HEADER) !== '1' ||
+            req.headers.get('content-type')?.split(';')[0] !== 'application/json') throw new ForbiddenError()
+        const sid=sessionId(req)
+        const s=cfg.sessions.validate(sid)
+        if (!s) throw new UnauthorizedError()
+        const user=users.find(u=>u.id===s.userId)
+        if (!user || !validId(s.organizationId) || s.organizationId==='local' || s.organizationId!==cfg.api.cfg.orgId ||
+            !s.permissions.includes('chat:write') || !user.permissions.includes('chat:write')) throw new ForbiddenError()
+        if (url.pathname === '/api/auth/renew') {
+          const live=cfg.sessions.renew(sid)
+          if (!live) throw new UnauthorizedError()
+          return json({ok:true},200,{'set-cookie':sessionCookieHeader(live.id,true,Math.floor((live.expiresAt-Date.now())/1000))})
+        }
+        const both=(permission:string)=>s.permissions.includes(permission)&&user.permissions.includes(permission)
+        if (url.pathname==='/api/ai/approve-local') {
+          const payload:unknown=await req.json()
+          if(!record(payload)||Object.keys(payload).length!==3 || payload.scope!==s.organizationId ||
+            typeof payload.kind!=='string'||!['products','sale','purchase','customer','supplier'].includes(payload.kind)||
+            typeof payload.digest!=='string'||!/^[a-f0-9]{64}$/.test(payload.digest))throw new ForbiddenError()
+          const capability=payload.kind==='products'?'inventory':['customer','sale'].includes(payload.kind)?'sales':'purchasing'
+          if(!both('ai:approve:'+payload.kind)||!both('ai:read:'+capability) || !cfg.sessions.validate(sid))throw new ForbiddenError()
+          return json({scope:s.organizationId,kind:payload.kind,digest:payload.digest,actor:s.userId,
+            sessionView:createHash('sha256').update('approval:'+s.id).digest('hex').slice(0,24)})
+        }
+        return json({deployment,org:s.organizationId,workspace:s.organizationId,user:s.userId,expires:s.expiresAt,
+          capabilities:capabilityKeys.filter(c=>s.userId==='owner'||both('ai:read:'+c)),
+          actions:actionKeys.filter(k=>both('ai:propose:'+k))})
       }
 
       if (url.pathname === '/api/ai/tools/run') {

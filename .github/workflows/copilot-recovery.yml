@@ -1,14 +1,14 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
+    branches: ['work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
   pull_request:
-    branches: ['work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches: ['work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
+    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -27,6 +27,7 @@ jobs:
       - run: bun run lint && git diff --exit-code
       - run: bun run build
       - run: node scripts/validate-june-runtime.ts
+      - run: node scripts/validate-enterprise-runtime.ts
       - name: Chromium with disposable D1 and synthetic provider
         run: |
           python3 -m venv "$RUNNER_TEMP/qa"
@@ -41,3 +42,6 @@ jobs:
           PILOT_TEST_CONTINUOUS=1 python tests/browser/enterprise/seamless.py --lifecycle renew
           python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM"
           python tests/browser/persistence/pos_ui.py --dist dist --chromium "$CHROMIUM" --shots "$RUNNER_TEMP/screens"
+          python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM" --localized --lang pt --theme dark --width 390
+          bun run vite build --config tests/browser/persistence/vite.config.ts --outDir "$RUNNER_TEMP/register"
+          python tests/browser/persistence/register_stress.py --dist "$RUNNER_TEMP/register" --chromium "$CHROMIUM"

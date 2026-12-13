@@ -1,3 +1,4 @@
+import { erpApproval } from './enterprise/erp-approval'
 import { impact } from './enterprise/impact'
 import { activeJournal } from './accounting/obligations'
 import { exportBackup } from './backup'
@@ -264,8 +265,11 @@ export async function confirmEnterprise(plan: import('./enterprise/actions').Pla
     const action = JSON.parse(plan.serialized) as import('./enterprise/actions').EnterpriseAction
     const records = stageAction(commands, action, plan.id)
     if (JSON.stringify(impact(base.data,draft.current,action))!==plan.effects) throw Error('stale')
+    const live = plan.provider ? undefined : await erpApproval(plan.scope,action.kind,plan.digest)
+    if (plan.approval?.actor!==live?.actor || plan.approval?.sessionView!==live?.sessionView) throw Error('denied')
     const providerActor = plan.provider ? await authorizeProvider!() : undefined
     const receipt: import('./enterprise/actions').EnterpriseReceipt = {
+      ...(live?{enterpriseActor:live.actor}:{}),
       ...(plan.provider?{providerActor,providerRequest:plan.provider.request}:{}),id:plan.id,scope:plan.scope,actor:plan.actor,environment:'mainnet',revision:base.revision+1,
       generation:base.generation,date:new Date().toISOString(),permission:'copilot.execute',digest:plan.digest,records,action,
     }

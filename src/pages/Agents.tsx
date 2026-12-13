@@ -1,3 +1,4 @@
+import { historyScope } from '@/lib/june-contract'
 import { currentScope, canAdopt, adoptPrevious } from '@/lib/ai-profile'
 import { readRuns } from '@/lib/business-runs'
 import { subscribeWorkspace } from '@/lib/ai-storage'
@@ -61,10 +62,11 @@ function Center() {
   const org = data.ledger.orgId
   const scope = currentScope(data)
   const { agents, error } = useAgentWorkspace(scope)
-  const chat = useChat(scope, org)
+  const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
+  const history = historyScope(scope,status.june)
+  const chat = useChat(history, org)
   const { go } = useNav()
   const [tab, setTab] = useState<Tab>('overview')
-  const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
   const [view, setView] = useState<AgentConfig | null>(null)
   const [editor, setEditor] = useState<{ value: AgentConfig; original?: AgentConfig } | null>(null)
   const [remove, setRemove] = useState<AgentConfig | null>(null)
@@ -151,14 +153,14 @@ function Center() {
   useWorkspaceDialog(!!selected || !!editor || !!remove)
   const configured = !!selected && agents.some((a) => a.id === selected.id)
   const openChat = (a: AgentConfig, run = false, tools = false) => {
-    const store = chatWorkspace(scope, org)
+    const store = chatWorkspace(history, org)
     const existing = store.snapshot().conversations.find((c) => c.agent === a.id)
     if (existing) store.actions.select(existing.id)
     else store.actions.newConversation()
     if (run && verified && canAnalyze(status, org, a, scope) && !store.responding())
     {
-      const ctx=analysisContext(data,{mode:a.specialty,agent:a.id,instructions:a.instructions,provider:a.provider,model:a.model},a.capabilities)
-      store.actions.send(t('Resuma os indicadores disponíveis e identifique os itens que exigem revisão.','Summarize the available indicators and identify items requiring review.'),ctx,undefined,status.june ? reportForCopilot(data,ctx):undefined)
+      const ctx=analysisContext(data,{mode:a.specialty,agent:a.id,instructions:status.june?.synthetic?'':a.instructions,provider:a.provider,model:a.model},status.june?.synthetic?[]:a.capabilities)
+      store.actions.send(t('Resuma os indicadores disponíveis e identifique os itens que exigem revisão.','Summarize the available indicators and identify items requiring review.'),ctx,undefined,status.june && !status.june.synthetic ? reportForCopilot(data,ctx):undefined)
     }
     go('chatbot')
     window.history.replaceState(null, '', '/chatbot?agent=' + encodeURIComponent(a.id) + (tools ? '&mode=tools' : ''))

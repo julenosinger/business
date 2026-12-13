@@ -7,7 +7,7 @@
  * A autenticação é por sessão: o dono faz login com `GBOS_LOGIN_SECRET` (servidor) via `login()`, e o
  * servidor define um cookie HttpOnly de sessão. O transporte usa `credentials: 'include'`.
  */
-import { juneChat, resolveJune, junePreview } from './june-client'
+import { juneChat, resolveJune, junePreview, enterpriseHost } from './june-client'
 import { canonicalPreview, type JuneStatus } from './june-contract'
 import { capabilityKeys, type Capability } from './ai-contract'
 import { createChatTransport, CSRF_HEADER } from './chat-client'
@@ -71,7 +71,10 @@ export async function fetchChatStatus(scope?: string): Promise<AiStatus> {
   const base = baseUrl()
   if (!base) return { kind: 'not_configured' }
   try {
-    const june = await resolveJune(scope)
+    const june = await resolveJune(scope).catch((error:unknown):JuneStatus=>{
+      if (enterpriseHost()) return {runtime:'june-edge',enterprise:true,state:'identity_unavailable',authenticated:false}
+      throw error
+    })
     if (!june && origin?.endsWith('.estockmerge-ai-preview.pages.dev')) return {kind:'unavailable'}
     native = !!june
     if (june) {
@@ -132,7 +135,7 @@ export async function login(secret: string): Promise<boolean> {
   const base = baseUrl()
   if (!base) return false
   try {
-    const res = await fetch(native ? '/api/copilot/login' : `${base}/api/auth/login`, {
+    const res = await fetch(native && !enterpriseHost() ? '/api/copilot/login' : `${base}/api/auth/login`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', [CSRF_HEADER]:'1' },
@@ -149,7 +152,7 @@ export async function logout(): Promise<void> {
   const base = baseUrl()
   if (!base) return
   try {
-    await fetch(native ? '/api/copilot/logout' : `${base}/api/auth/logout`, {
+    await fetch(native && !enterpriseHost() ? '/api/copilot/logout' : `${base}/api/auth/logout`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json', [CSRF_HEADER]: '1' },

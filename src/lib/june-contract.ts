@@ -14,6 +14,8 @@ export type JuneState =
   | 'pilot_closed'
   | 'available'
   | 'authentication_required'
+  | 'identity_unavailable'
+  | 'access_denied'
   | 'provider_not_configured'
   | 'insufficient_credits'
   | 'rate_limited'
@@ -31,6 +33,8 @@ export type PilotIssue = 'origin_mismatch' | 'runtime_missing' | 'window_missing
   | 'access_revoked' | 'spending_closed' | 'spending_invalid' | 'spending_expired'
   | 'reservation_mismatch' | 'session_changed' | 'history_mismatch' | 'cookie_unavailable'
 export interface JuneStatus {
+  enterprise?: boolean
+  historyKey?: string
   pilotIssue?: PilotIssue
   renewSession?: boolean
   recommendations?:Partial<Record<import('./enterprise/intelligence').Workload,string>>
@@ -70,3 +74,9 @@ export interface TurnOptions {
   onDelta?: (text: string) => void
 }
 export type JuneFrame = { delta: string } | { error: string } | { receipt: ExecutionReceipt }
+
+export function historyScope(scope:string, status?:JuneStatus) {
+  if (!status?.enterprise) return scope
+  return status.authenticated && status.workspace===scope && /^[a-f0-9]{64}$/.test(status.historyKey??'')
+    ? JSON.stringify(['erp',scope,status.historyKey]) : JSON.stringify(['pending',scope])
+}

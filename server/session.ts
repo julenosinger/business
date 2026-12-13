@@ -47,6 +47,19 @@ export class SessionStore {
       createdAt: row.created_at, expiresAt: row.expires_at }
   }
 
+  // Sliding ERP expiry with an absolute lifetime. Never recreate a deleted row.
+  renew(id: string | undefined): SessionRecord | null {
+    const current = this.validate(id)
+    if (!current) return null
+    const now = Date.now()
+    const until = Math.min(current.createdAt + 86400000, now + this.ttlMs)
+    if (current.expiresAt - now < 300000 && until > current.expiresAt)
+      this.database.db.query(`UPDATE web_sessions SET expires_at=?
+        WHERE scope=? AND token_hash=? AND expires_at=? AND expires_at>?`)
+        .run(until, this.scope, this.hash(current.id), current.expiresAt, now)
+    return this.validate(id)
+  }
+
   revoke(id: string): void {
     this.database.db.query('DELETE FROM web_sessions WHERE scope=? AND token_hash=?').run(this.scope, this.hash(id))
   }

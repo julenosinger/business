@@ -26,6 +26,8 @@ export const juneLabels = (state: JuneStatus['state'] | 'connecting',issue?:Pilo
     pilot_closed: t('Piloto indisponível neste ambiente', 'Pilot unavailable in this environment'),
     available: t('Catálogo conectado', 'Catalogue connected'),
     connecting: t('Conectando…', 'Connecting…'),
+    identity_unavailable: t('Serviço de identidade do ERP indisponível','ERP identity service unavailable'),
+    access_denied: t('Sem permissão nesta empresa','Access denied for this company'),
     authentication_required: t('Sessão da aplicação indisponível', 'App session unavailable'),
     provider_not_configured: t('Provedor não configurado', 'Provider not configured'),
     insufficient_credits: t('Créditos insuficientes', 'Insufficient credits'),
@@ -35,18 +37,28 @@ export const juneLabels = (state: JuneStatus['state'] | 'connecting',issue?:Pilo
     budget_exhausted: t('Orçamento esgotado', 'Budget exhausted'),
     policy_required: t('Aguardando política de uso', 'Usage policy required'),
   })[state]
+export function enterpriseHost() {
+  return typeof location !== 'undefined' && location.origin === 'https://estockmerge.com'
+}
 export function junePreview() {
   return typeof location !== 'undefined' && (location.hostname.endsWith('.global-business-os-746.pages.dev') || location.hostname.endsWith('.estockmerge-ai-preview.pages.dev'))
 }
 export async function probeJune(): Promise<JuneStatus | null> {
-  if (!junePreview()) return null
+  if (!junePreview() && !enterpriseHost()) return null
   const r = await fetch('/api/copilot/status', {
     credentials: 'same-origin',
     cache: 'no-store',
     signal: AbortSignal.timeout(8000),
   })
-  if (!r.headers.get('content-type')?.includes('application/json')) return null
+  if (enterpriseHost() && r.status!==404 && !r.ok) throw Error('identity_unavailable')
+  if (!r.headers.get('content-type')?.includes('application/json')) {
+    if(enterpriseHost()) throw Error('identity_unavailable')
+    return null
+  }
   const b: unknown = await r.json()
+  if(enterpriseHost() && r.status===404 && record(b) && b.error==='route_unavailable') return null
+  if(enterpriseHost() && (!record(b) || b.enterprise!==true || b.runtime!=='june-edge'))
+    throw Error('identity_unavailable')
   if (
     !record(b) ||
     b.runtime !== 'june-edge' ||
@@ -54,7 +66,7 @@ export async function probeJune(): Promise<JuneStatus | null> {
     ![
       'pilot_closed',
       'available',
-      'authentication_required',
+      'authentication_required','identity_unavailable','access_denied',
       'provider_not_configured',
       'insufficient_credits',
       'rate_limited',
@@ -78,6 +90,11 @@ export async function probeJune(): Promise<JuneStatus | null> {
 const opening = new Map<string, Promise<JuneStatus | null>>()
 export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
   const status = await probeJune()
+  if (status?.enterprise && status.authenticated && status.renewSession && enterpriseHost() && document.visibilityState==='visible') {
+    const renewed=await fetch('/api/auth/renew',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'content-type':'application/json','x-gbos-csrf':'1'},body:'{}',signal:AbortSignal.timeout(5000)})
+    if (!renewed.ok) return probeJune()
+  }
   const eligible = (s:JuneStatus|null) => !!s && (
     (s.automaticSession===true && !s.authenticated && s.state==='authentication_required') ||
     (s.renewSession===true && s.synthetic===true && s.authenticated && s.workspace===scope))

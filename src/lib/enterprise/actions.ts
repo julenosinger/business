@@ -1,3 +1,4 @@
+import { erpApproval } from './erp-approval'
 import type { CommittedState } from '../erp-persistence'
 import type { AppData } from '../types'
 import { impact } from './impact'
@@ -16,7 +17,7 @@ export type EnterpriseAction =
 
 export interface EnterpriseReceipt {
   id: string; scope: string; actor: string; environment: 'mainnet'; revision: number; generation: number
-  providerActor?: string; providerRequest?: string; date: string; permission: 'copilot.execute'; digest: string; records: string[]; action: EnterpriseAction
+  enterpriseActor?: string; providerActor?: string; providerRequest?: string; date: string; permission: 'copilot.execute'; digest: string; records: string[]; action: EnterpriseAction
 }
 export const enterpriseTools = {
   reports: { level: 1 }, documents: { level: 2 }, inventoryProposal: { level: 2 },
@@ -82,7 +83,7 @@ export function stageAction(store:Store,a:EnterpriseAction,id:string):string[]{
   const purchase=store.snapshot().purchases.find(p=>p.intentId===id)
   if(!purchase)throw Error('action');return [purchase.id]
 }
-export interface Plan {effects:string;provider?:{request:string;conversation:string};id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
+export interface Plan { approval?: {actor:string; sessionView:string};effects:string;provider?:{request:string;conversation:string};id:string; scope:string; actor:string; generation:number; revision:number; currency:string; serialized:string; digest:string}
 export async function sha(input:Uint8Array<ArrayBuffer>|string){
   const hash=await crypto.subtle.digest('SHA-256',typeof input==='string'?new TextEncoder().encode(input):input)
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
@@ -98,7 +99,9 @@ export async function review(base:CommittedState,scope:string,action:EnterpriseA
     ()=>Promise.reject(Error('denied')),()=>{throw Error('denied')})
   stageAction(commands,JSON.parse(serialized) as EnterpriseAction,id)
   const effects=JSON.stringify(impact(base.data,preview.current,action))
-  const plan=Object.freeze({effects,id,...(provider?{provider:Object.freeze({...provider})}:{}),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest:await sha(serialized)})
+  const digest=await sha(serialized)
+  const approval=provider ? undefined : await erpApproval(scope,action.kind,digest)
+  const plan=Object.freeze({...(approval?{approval:Object.freeze(approval)}:{}),effects,id,...(provider?{provider:Object.freeze({...provider})}:{}),scope,actor:base.data.settings.owner,generation:base.generation,revision:base.revision,currency:base.data.settings.currency,serialized,digest})
   issued.add(plan);return plan
 }
 export function verifyPlan(base:CommittedState,p:Plan){
