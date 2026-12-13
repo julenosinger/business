@@ -28,6 +28,7 @@ export interface JuneModel {
 }
 export type PilotIssue = 'origin_mismatch' | 'runtime_missing' | 'window_missing' | 'window_invalid'
   | 'window_pending' | 'window_expired' | 'catalogue_not_authorized' | 'model_mismatch'
+  | 'access_revoked' | 'spending_closed' | 'spending_invalid' | 'spending_expired'
   | 'reservation_mismatch' | 'session_changed' | 'history_mismatch' | 'cookie_unavailable'
 export interface JuneStatus {
   pilotIssue?: PilotIssue

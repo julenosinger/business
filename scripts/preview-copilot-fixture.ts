@@ -9,6 +9,8 @@ const {Miniflare}=await import(process.env.MINIFLARE_MODULE || 'miniflare') as {
 const pilot=process.env.PILOT_TEST==='1'
 const origin='https://work-ai-intelligence-2-3d-ju.estockmerge-ai-preview.pages.dev'
 const lifecycle = pilot ? process.env.PILOT_TEST_LIFECYCLE : undefined
+const continuous=pilot && process.env.PILOT_TEST_CONTINUOUS==='1'
+const anchor=Date.now()-30*86400000
 let shortSession = lifecycle === 'renew'
 const model=pilot?'openai/gpt-6-luna':'fixture/browser'
 const secret=randomUUID()
@@ -18,6 +20,11 @@ const worker=new Miniflare({modules:true,script:bundle.outputFiles[0].text,compa
   d1Databases:['AI_DB'],bindings:{CF_PAGES_BRANCH:pilot?'work/ai-intelligence-2.3d.3.1-preview-recovery':'work/ai-intelligence-2.3d-june-cloudflare',AI_PREVIEW_ORIGIN:origin,
     ...(pilot?{AI_PILOT_WINDOW:JSON.stringify({opens:Date.now()-10000,expires:Date.now()+(lifecycle==='expired'?-1000:3600000),previousRequests:0,previousMicroUsd:0,requests:20,perNetwork:5}),
       CF_PAGES_COMMIT_SHA:'local-only',AI_CATALOGUE_FREE:'1'}:{}),
+    ...(continuous?{
+      AI_PILOT_ACCESS:'continuous-v1',
+      AI_PILOT_WINDOW:JSON.stringify({opens:anchor,expires:anchor+21600000,previousRequests:0,previousMicroUsd:0,requests:20,perNetwork:5}),
+      AI_PILOT_SPEND:JSON.stringify({anchor,asOf:Date.now()-60000,requests:0,reservedMicroUsd:0,until:'until_revoked'}),
+    }:{}),
     AI_PILOT_MAX_MICRO_USD:pilot?'200000':'4000',AI_PILOT_MAX_REQUESTS:pilot?'20':'4',JUNE_API_KEY:'fixture-only',GBOS_AI_PROVIDER:'june',
     JUNE_API_BASE_URL:'https://api.blockchain.info/ai/api/v1',JUNE_DEFAULT_MODEL:model,JUNE_MODEL_POLICY:JSON.stringify({[model]:pilot?10000:1000})},
   outboundService:async(r:Request)=>{

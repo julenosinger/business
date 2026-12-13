@@ -122,7 +122,7 @@ def run(args):
             page.get_by_text('Synthetic excerpt received.',exact=True).wait_for()
             check_send()
             page.set_viewport_size({'width':1440,'height':900})
-            page.get_by_role('button',name='Reports',exact=True).click()
+            page.get_by_role('main').get_by_role('button',name='Reports',exact=True).click()
             page.get_by_role('button',name='Run report',exact=True).click()
             expect(page.get_by_label('Report result')).to_be_visible()
             shoot('fixture-stock-evidence')

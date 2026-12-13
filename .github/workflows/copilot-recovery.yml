@@ -1,14 +1,14 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches: ['work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
   pull_request:
-    branches: ['work/ai-intelligence-2.3d.3-enterprise-integration']
+    branches: ['work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery'
+    if: github.event_name == 'push' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -37,5 +37,7 @@ jobs:
           python tests/browser/enterprise/seamless.py
           python tests/browser/enterprise/seamless.py --lifecycle renew
           python tests/browser/enterprise/seamless.py --lifecycle expired
+          PILOT_TEST_CONTINUOUS=1 python tests/browser/enterprise/seamless.py
+          PILOT_TEST_CONTINUOUS=1 python tests/browser/enterprise/seamless.py --lifecycle renew
           python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM"
           python tests/browser/persistence/pos_ui.py --dist dist --chromium "$CHROMIUM" --shots "$RUNNER_TEMP/screens"

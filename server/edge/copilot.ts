@@ -1,5 +1,6 @@
+import { managed, snapshotArgs, snapshotSql, spendingDecision, verifyHistory } from './continuous'
 import { routingOptions } from '../../src/lib/enterprise/intelligence'
-import { activationEnabled, diagnosePilot, previewOrigin, pilotModel, pilotNetwork, startPilot, trialConstraint, windowPolicy } from './pilot'
+import { activationEnabled, diagnosePilot, sessionAge, trialPrefix, previewOrigin, pilotModel, pilotNetwork, startPilot, trialConstraint, windowPolicy } from './pilot'
 import { isolatedProject, permitsProposal, parseProposal, proposalInstructions, requiredCapability, validReviewPoint } from '../../src/lib/enterprise/june-proposal'
 import {
   capabilityKeys,
@@ -39,6 +40,8 @@ export interface AiDatabase {
 }
 export interface CopilotEnv extends JuneEnv {
   JUNE_TASK_POLICY?: string
+  AI_PILOT_ACCESS?: string
+  AI_PILOT_SPEND?: string
   AI_PILOT_WINDOW?: string
   GBOS_AI_AGENT_BINDINGS?: string
   AI_CATALOGUE_FREE?: string
@@ -160,7 +163,8 @@ async function chat(
   const caps = grants(member),
     selected = Object.keys(ctx.data) as Capability[]
   const sandbox = trial(member)
-  const window = sandbox ? windowPolicy(env,new URL(req.url).origin) : null
+  const epoch = sandbox || managed(env) ? windowPolicy(env,new URL(req.url).origin) : null
+  const window = sandbox ? epoch : null
   if (sandbox && (!window || b.report !== undefined || selected.length || ctx.instructions ||
       !['default','june'].includes(ctx.provider) || (ctx.model && ctx.model !== pilotModel) ||
       (ctx.agent !== 'general' && !ctx.agent.startsWith('template:')))) fail(403,'forbidden')
@@ -284,6 +288,12 @@ async function chat(
   }
   const policy = await readPolicy(db, env, member.tenant)
   if (!bound || requestLimit === 0) fail(429,'budget_exhausted')
+  // Replays above may return an existing receipt, but never dispatch again.
+  // All callers on a managed deployment, including enrolled operators, need the grant.
+  const decision = managed(env) ? spendingDecision(env,epoch?.opens ?? -1,Date.now()) : null
+  if (decision && (!epoch?.continuous || !decision.approved)) throw new EdgeError(403,decision.issue ?? 'spending_closed')
+  const grant = decision?.approved
+  if (grant && epoch && !(await verifyHistory(db,epoch,grant))) fail(409,'policy_required')
   const limits = approvedModels(env)
   const ids = (await catalogue(env, send)).ids
   const model = chooseModel(
@@ -297,6 +307,7 @@ async function chat(
   if (ctx.provider !== 'default' && ctx.provider !== 'june' && !model.startsWith(ctx.provider + '/'))
     fail(409, 'provider_mismatch')
   const ceiling = limits.get(model)!
+  if (grant && (model!==pilotModel || ceiling!==10000)) fail(403,'provider_mismatch')
   // Keep turns local to the member, tenant, capability set, agent, model, and this conversation.
   const history = await db
     .prepare(
@@ -359,10 +370,23 @@ async function chat(
   while (inputBound() > 12000 && messages.length > 3) messages.splice(2, 2)
   if (inputBound() > 12000) fail(413, 'context_too_large')
   const dispatchAt=Date.now(),p=period(dispatchAt)
-  if(window && dispatchAt>=window.expires)fail(403,'preview_unavailable')
+  const deadline = grant ? (grant.until==='until_revoked' ? null : grant.until) : window?.expires
+  if (deadline!=null && dispatchAt>=deadline) fail(403,grant?'spending_expired':'preview_unavailable')
+  // Numbered parameters continue after the common (15) or trial (20) parameters.
+  let guard = window ? trialConstraint : ''
+  const args:(number|string|null)[] = window
+    ? [window.opens,deadline??null,window.requests,member.user_id.slice(0,-36)+'%',window.perNetwork] : []
+  if (grant && epoch) {
+    guard += ' AND '+snapshotSql(16+args.length)
+    args.push(...snapshotArgs(epoch,grant))
+    if (!window) {
+      guard += ' AND (SELECT COUNT(*) FROM ai_runs WHERE created>=?16)<?22'
+      args.push(epoch.requests)
+    }
+  }
   if(req.signal.aborted)fail(408,'response_interrupted')
   const reserved = await db
-    .prepare(window ? reservationSql.replace(' ON CONFLICT',trialConstraint+' ON CONFLICT') : reservationSql)
+    .prepare(reservationSql.replace(' ON CONFLICT',guard+' ON CONFLICT'))
     .bind(
       ...key,
       conversation,
@@ -377,10 +401,11 @@ async function chat(
       p.month,
       bound,
       requestLimit,
-      ...(window ? [window.opens,window.expires,window.requests,member.user_id.slice(0,-36)+'%',window.perNetwork] : []),
+      ...args,
     )
     .run()
   if (reserved.meta.changes !== 1) {
+    if (grant && epoch && !(await verifyHistory(db,epoch,grant))) fail(409,'policy_required')
     if (window) {
       const totals = await db.prepare(`SELECT COUNT(*) AS n,
         COUNT(CASE WHEN user_id LIKE ? THEN 1 END) AS network FROM ai_runs WHERE created>=?`)
@@ -414,6 +439,7 @@ async function chat(
     try {
       // In streaming mode the adapter also checks secrets across chunk boundaries.
       let received=''
+      if (grant && deadline!=null && Date.now()>=deadline) fail(403,'spending_expired')
       const result = await completion(env, model, messages, abort.signal, chunk=>{
         received+=chunk
         if(sensitive.test(received))fail(502,'sensitive_output')
@@ -572,15 +598,18 @@ export async function nativeCopilot(
     const requestCeiling = pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000)
     // A separately approved new window can issue a fresh isolated sandbox.
     // Never inherit its predecessor's tenant, permissions, memory or receipts.
-    if (member && trial(member) && pilot && !member.login_digest?.startsWith('trial:'+pilot.opens+':') &&
-        (action==='status' || action==='session')) member=null
+    if (member && trial(member) && pilot && (action==='status' || action==='session')) {
+      // A network change can open a new anonymous sandbox, never transplant a cookie.
+      if (!member.login_digest?.startsWith(trialPrefix(pilot)) ||
+          (pilot.continuous && !member.user_id.startsWith(await pilotNetwork(req,pilot)))) member=null
+    }
     if (!member && action==='status' && !pilot && activation && isolated && (env.AI_PILOT_WINDOW || url.origin===previewOrigin))
       return status(env.AI_PILOT_WINDOW?'pilot_closed':'authentication_required',{pilotIssue:issue})
     const now = Date.now()
     const renew = !!(member && trial(member) && pilot && member.expires-now < 300000 &&
-      member.expires+1000 < pilot.expires)
+      (pilot.continuous || member.expires+1000 < pilot.expires))
     if (member && trial(member) && action !== 'logout') {
-      if (!pilot || !member.login_digest?.startsWith('trial:'+pilot.opens+':') || member.admin || member.org !== 'local' ||
+      if (!pilot || !member.login_digest?.startsWith(trialPrefix(pilot)) || member.admin || member.org !== 'local' ||
           !(member.user_id.startsWith(await pilotNetwork(req,pilot))))
         return action==='status' ? status('pilot_closed',{pilotIssue:issue??'session_changed'}) : json({error:'preview_unavailable'},403)
       // No model switching or fallback in synthetic mode.
@@ -589,7 +618,7 @@ export async function nativeCopilot(
     }
     // Read-only admission diagnostics. The transactional INSERT below remains
     // the enforcement boundary, even when several clients see available funds.
-    if (pilot && (!member || trial(member)) && Object.values(bindings).every(Boolean) &&
+    if (pilot && !pilot.continuous && (!member || trial(member)) && Object.values(bindings).every(Boolean) &&
         (action==='session' || (action==='status' && !member))) {
       const network=await pilotNetwork(req,pilot)
       const usage=await db.prepare(`SELECT COUNT(*) AS n,COALESCE(SUM(reserved),0) AS cost,
@@ -609,13 +638,13 @@ export async function nativeCopilot(
       const input = await body()
       if (Object.keys(input).length!==1) fail(400,'invalid_request')
       const cost = approvedModels(env).get(pilotModel)!
-      if (!requestCeiling || bound < cost) fail(429,'budget_exhausted')
+      if (!pilot!.continuous && (!requestCeiling || bound < cost)) fail(429,'budget_exhausted')
       if (member) {
         if (!trial(member) || input.workspace!==localScope(member)) fail(403,'forbidden')
         if (!renew) return json({ok:true})
         // Same cookie digest and membership. Never resurrect a revoked session,
         // create new spending capacity, or outlive the signed-off window.
-        const age = Math.min(3600,Math.floor((pilot!.expires-now)/1000))
+        const age = sessionAge(pilot!,now)
         if (age<=0) fail(403,'preview_unavailable')
         const updated = await db.prepare(`UPDATE ai_sessions SET expires=?
           WHERE digest=? AND login_digest=? AND origin=? AND expires=? AND expires>?`)
@@ -630,7 +659,7 @@ export async function nativeCopilot(
       if (action !== 'status') return json({error:'unauthorized'},401)
       if (pilot && !Object.values(bindings).every(Boolean)) return status('provider_not_configured')
       if (pilot && Object.values(bindings).every(Boolean)) {
-        if (bound < 10000 || !requestCeiling) return status('budget_exhausted')
+        if (!pilot.continuous && (bound < 10000 || !requestCeiling)) return status('budget_exhausted')
         return status('authentication_required',{automaticSession:true})
       }
       return status('authentication_required')
@@ -680,6 +709,16 @@ export async function nativeCopilot(
       ...(trial(member) ? {synthetic:true} : {}),
       sessionView: member.digest.slice(0, 20),
       capabilities: grants(member),
+    }
+    if (managed(env) && action==='status') {
+      if (!pilot?.continuous) return status('pilot_closed',{...extra,pilotIssue:issue??'access_revoked'})
+      if (renew) extra.renewSession=true
+      const financial=spendingDecision(env,pilot.opens,Date.now())
+      if (!financial.approved) return status('policy_required',{...extra,pilotIssue:financial.issue})
+      if (!(await verifyHistory(db,pilot,financial.approved)))
+        return status('policy_required',{...extra,pilotIssue:'history_mismatch'})
+      if (financial.approved.until!=='until_revoked') extra.windowEnds=new Date(financial.approved.until).toISOString()
+      if (!requestCeiling || bound<10000) return status('budget_exhausted',extra)
     }
     if (activation && (action !== 'status' || env.AI_CATALOGUE_FREE !== '1') && (!bound || !pilotLimit(env.AI_PILOT_MAX_REQUESTS,1000))) return action === 'status' ? status('budget_exhausted',extra) : json({error:'budget_exhausted'},429)
     const policy = await readPolicy(db, env, member.tenant)
@@ -732,7 +771,7 @@ export async function nativeCopilot(
       Object.assign(extra, totals, {
         defaultModel: policy.model,
         recommendations:routingOptions(env.JUNE_TASK_POLICY,catalog.ids,caps),
-        ...(trial(member)&&pilot?{windowEnds:new Date(pilot.expires).toISOString()}:{}),
+        ...(trial(member)&&pilot&&!pilot.continuous?{windowEnds:new Date(pilot.expires).toISOString()}:{}),
         routing: policy.routing,
         daily: policy.daily,
         monthly: policy.monthly,

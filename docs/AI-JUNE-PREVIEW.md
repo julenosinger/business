@@ -96,3 +96,42 @@ SELECT state, COUNT(*) AS requests, SUM(reserved) AS held FROM ai_runs GROUP BY 
 Only typed text, approved excerpts, bounded conversation memory and minimal nonfinancial context reach the pilot model. No ERP snapshot, server tool read or account lookup is authorized. Local reports stay available. A proposal needs user opt-in, review, confirmation and valid server grants plus the current Store revision. The model cannot commit. Session expiry preserves local history but a new synthetic tenant cannot retrieve the old server memory or authorize a stale proposal.
 
 To close new pilot admissions, remove the window from Preview and redeploy the reviewed Preview build with that binding absent. Verify automaticSession is absent and trial calls are refused. In an emergency revoke trial sessions on the dedicated D1 under operator control. Roll back by restoring the previously recorded dedicated Preview deployment after checking its limits. Keep all usage, reservations, history, local data, migrations and the rest of Cloudflare untouched.
+
+## Continuous access on the isolated Preview (2.3D.3.1)
+
+This change ships disabled. A code push or a renewed cookie confers no new
+spending authority. Keep the previous deployment and its configuration until
+the operator approves a Preview cutover. Never use these settings in production.
+
+1. Retain the existing AI_PILOT_WINDOW verbatim as the immutable accounting
+   epoch. Its opening time anchors network keys and all post-opening counts.
+   With no new bindings the original window and expiry remain enforced.
+2. Only on the exact approved origin, AI_PILOT_ACCESS set to continuous-v1
+   permits a one-hour renewable synthetic session independently of the old
+   end time. Set it to revoked to suspend continuous access. A changed network
+   or expired session starts a fresh sandbox without inheriting server memory.
+   Renewal checks the current cookie, scope, network, origin, CSRF and D1
+   session. Logout deletes that session. A new anonymous session cannot
+   reinstate its predecessor's privileges. Admission still has minute,
+   rolling 24-hour and active-session limits. Enterprise data requires
+   separate verified ERP identity. Reviewed actions retain their grants.
+3. Without AI_PILOT_SPEND, or with its value set to revoked, no paid turns
+   are permitted in continuous mode. Keep it closed until invoice, pricing,
+   worst-case request cost and D1 exposure have been reconciled and approved.
+   If either new setting is present, inconsistent opt-in fails closed.
+4. The server-only spending grant is JSON with exactly five fields.
+   anchor is the original opening instant, asOf is a reviewed UTC millisecond
+   cutoff, requests and reservedMicroUsd are the exact count and sum of
+   **all** ai_runs before that cutoff, and until is either an exclusive UTC
+   millisecond deadline or the explicit string until_revoked. Only approve
+   indefinite duration by separate decision. This never lifts financial
+   limits. Keep the original global budget, request count, model policy,
+   per-network and epoch caps. Do not change the anchor to recover capacity.
+5. Both history snapshots are checked again inside the atomic reservation.
+   All outcomes count, including uncertain dispatches. Never automatically
+   retry a paid request. Checkpoint drift requires review. Reservation totals
+   do not substitute for provider billing. Do not release historical holds.
+6. If verification fails, suspend spending, verify denial and preserve the
+   ledger. Republish the verified previous complete Preview package and its
+   original configuration only under separate approval. Do not restore D1
+   from a snapshot. Do not rely on a native Pages Preview rollback.
