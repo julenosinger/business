@@ -45,3 +45,25 @@ for(const status of ['paid','refunded']){
 assert.equal((await (await call()).json()).status,'refunded')
 assert.equal((await getStore().list({limit:10})).length,1)
 console.log('PASS 4C: lost response, single session, signed payment and refund')
+
+const { local, salesGateway } = await import('../server/checkoutarc/sales.ts')
+const gateway = salesGateway(token, app)
+const saleRequest = (path = '') => gateway(new Request(local+'/api/checkoutarc/sales'+path,{
+  method:'POST',headers:{origin:local,'content-type':'application/json'},
+  body:JSON.stringify({id:'d'.repeat(32),cart:{mode:'wholesale',quantities:[1,1,0]},amount_cents:1})
+}))
+lost = true
+assert.equal((await saleRequest()).status,503)
+const sale = await (await saleRequest()).json()
+assert.equal(sale.status,'open')
+const saleId = new URL(sale.checkout_url).searchParams.get('session')
+assert.equal((await getStore().get(saleId)).amountCents,4200)
+assert.equal((await (await saleRequest()).json()).checkout_url,sale.checkout_url)
+await getStore().update(saleId,o=>{o.status='paid'})
+await notifyMerchant(saleId)
+const result = await (await saleRequest('/status')).json()
+assert.equal(result.status,'paid')
+assert.equal(result.checkout_url,null)
+assert.deepEqual(result.history.map(change=>change.state),['pending','open','paid'])
+assert.equal((await getStore().list({limit:10})).length,2)
+console.log('PASS 4D: sales gateway, wholesale pricing, retry and confirmation')

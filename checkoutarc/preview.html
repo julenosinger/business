@@ -4,33 +4,66 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>eStockMerge · Homologação CheckoutArc</title>
+<title>Vendas · eStockMerge</title>
 <style>
-:root{color-scheme:light dark;font:100%/1.55 system-ui,sans-serif;color:light-dark(#15283e,#ebf3ff);background:light-dark(#f3f6fa,#101c2d)}
-body{min-height:100svh;display:grid;place-items:center;margin:0}
-main{width:min(90%,38rem);padding:2rem 0}
-header{display:flex;align-items:center;gap:.65rem;font-weight:700}
-small{margin-left:auto;color:light-dark(#805000,#ffce78);font-weight:600}
-h1{font-size:clamp(1.7rem,5vw,2.3rem);line-height:1.15;margin:2rem 0 .7rem;letter-spacing:-.035em}
-dl{background:light-dark(white,#192b42);border-radius:1rem;padding:.5rem 1.3rem;margin:1.7rem 0}
-div{display:flex;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.8rem 0}
-div+div{border-top:1px solid #8898ac44}
-dd{margin:0;font-weight:600}
-footer{font-size:.9rem}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fa;color:#17283e;font:16px/1.5 system-ui,sans-serif}
+main{width:min(94%,970px);margin:auto;padding:24px 0}
+header,.row,.item,.tabs,nav{display:flex;align-items:center;gap:10px}
+header{font-weight:700;border-bottom:1px solid #dce3ec;padding-bottom:18px}
+small,footer,p{color:#51657a}
+header small{margin-left:auto;background:#fff2cc;color:#754809;padding:5px 12px;border-radius:20px}
+h1{letter-spacing:-.04em;font-size:2.2rem;margin:36px 0 0}
+h2{font-size:1.2rem;margin:0}
+p{margin:6px 0 18px}
+article{display:grid;grid-template-columns:1.2fr 1fr;gap:18px;align-items:start}
+section{background:white;padding:24px;border:1px solid #dce3ec;border-radius:18px;min-width:0}
+.row,.item{justify-content:space-between;flex-wrap:wrap}
+.item{border-top:1px solid #e8edf3;padding:18px 0}
+.item small{display:block}
+.tabs{margin:18px 0;background:#edf2f7;border-radius:12px;padding:4px}
+button,a{font:inherit;font-weight:600;color:#193758;border:0;background:#edf2f7;border-radius:9px;cursor:pointer;padding:11px 14px;text-align:center}
+button:hover,a:hover{filter:brightness(.93)}
+button:disabled{cursor:default;opacity:.55}
+.tabs button,nav>*{flex:1}
+button[aria-pressed=true],#submit{color:white;background:#163658}
+nav{flex-wrap:wrap}
+nav button{min-width:44px}
+#submit{width:100%;margin-top:18px}
+strong{font-size:1.55rem;letter-spacing:-.03em}
+#summary{padding:14px 0;border-bottom:1px solid #dce3ec;margin-bottom:18px}
+#message,footer,ol{font-size:.9rem}
+#message{background:#eef5fa;border-radius:10px;padding:12px;margin:14px 0}
+footer{margin-top:22px}
+[hidden]{display:none!important}
+@media(max-width:760px){article{grid-template-columns:1fr}section{padding:16px}header small{font-size:.72rem}.item{padding:12px 0}h1{margin-top:16px}}
 </style>
 </head>
 <body>
 <main>
 <header><img src="/estockmerge.svg" width="34" height="34" alt="">eStockMerge <small>Homologação</small></header>
-<h1>CheckoutArc em ambiente isolado</h1>
-<p>Os pagamentos estão desativados. Esta prévia não conecta carteiras nem altera vendas, estoque ou saldos do eStockMerge.</p>
-<dl>
-<div><dt>Rede prevista</dt><dd>Arc Testnet · 5042002</dd></div>
-<div><dt>Token de teste</dt><dd>USDB</dd></div>
-<div><dt>API de produção</dt><dd>Bloqueada</dd></div>
-<div><dt>Movimentação financeira</dt><dd>Desativada</dd></div>
-</dl>
-<footer>A criação de cobranças ficará disponível após a integração do servidor de testes.</footer>
+<h1>Vendas</h1>
+<p>Experimente o CheckoutArc com itens de teste. O estoque e o saldo da empresa permanecem intactos.</p>
+<article>
+<section>
+<h2>Produtos e serviços</h2>
+<div class="tabs"><button id="retail" aria-pressed="true">Varejo</button><button id="wholesale" aria-pressed="false">Atacado</button></div>
+<div id="items"></div>
+</section>
+<section>
+<h2>Resumo da venda</h2>
+<div id="summary"></div>
+<div class="row"><span>Total em USD</span><strong id="amount">US$ 0,00</strong></div>
+<small>CheckoutArc · Recebimento em USDB de teste</small>
+<button id="submit" disabled>Gerar link de teste</button>
+<div id="message" role="status">A criação de links está desativada nesta prévia.</div>
+<nav><a hidden id="open" target="_blank" rel="noopener noreferrer">Abrir link</a><button hidden id="copy">Copiar link</button></nav>
+<ol id="history"></ol>
+<button id="reset" hidden>Nova venda de teste</button>
+</section>
+</article>
+<footer>Arc Testnet · 5042002 · Sem conexão com a carteira ou a contabilidade de produção.</footer>
 </main>
+<script type="module" src="/checkoutarc/sales.ts"></script>
 </body>
 </html>

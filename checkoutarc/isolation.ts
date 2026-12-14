@@ -26,7 +26,7 @@ export default {
     const asset = await env.ASSETS.fetch(new Request(url, { method: request.method }))
     const response = new Response(asset.body, asset)
     response.headers.set('cache-control', 'no-store')
-    response.headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    response.headers.set('content-security-policy', "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     return response
   },
 }
