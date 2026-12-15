@@ -6,7 +6,7 @@
 
 1. Record the authorized Render workspace ID, region, repository access scoped to julenosinger/business, quote including tax, card verification and allowed monthly extras. Confirm reservation of the exact hostname, disk, service plan and build capacity. If any differ, stop. The SHA in the release package must be the branch tip and must match the provider commit. Disable Blueprint auto-sync as well as automatic deploys. Do not attach custom domains.
 2. Confirm Cloudflare account ID, Free quotas, existing pilot and production identity and absence of both proposed resource names by complete pagination. Confirm the exact rc alias is available. Require explicit approval for the exact scope even at zero cost. Never give the app administrative tokens. Record binding and secret names only.
-3. Have the owner approve an independent, access-controlled offline backup vault under estockmerge-erp-staging-backups/RELEASE/UTC, retention, cost, recovery targets and a verified public age X25519 recipient. Keep the private identity offline. Verify a recovery drill before accepting any records. Plan for at least two independent verified backups. Block on insufficient space for WAL, vacuum, private temporary storage, ciphertext or rollback.
+3. Have the owner approve an independent, access-controlled offline backup vault under estockmerge-erp-staging-backups/RELEASE/UTC, retention, cost, recovery targets and a verified native age1pq1 hybrid recipient. Keep the private identity offline. Verify a recovery drill before accepting any records. Plan for at least two independent verified backups. Block on insufficient space for WAL, vacuum, private temporary storage, ciphertext or rollback.
 4. [Render pricing](https://render.com/pricing) lists USD 7/month for one 0.5 CPU 512 MB service and USD 0.25/GB-month for the 1 GB SSD. USD 7.25/month is a base estimate only. Review [billing](https://render.com/docs/billing), [outbound](https://render.com/docs/outbound-bandwidth) and [builds](https://render.com/docs/build-pipeline) against the actual workspace. No extra spend or provider policy is authorized. [Disk](https://render.com/docs/disks) prevents zero downtime deploys. Schedule an outage. Do not use raw disk restore for a transactional database.
 
 ## Operator sequence after approval
@@ -21,11 +21,7 @@
 
 ## Encrypted recovery
 
-Prepare the pinned tools outside the checkout with `bash infra/erp-staging/age-tools.sh /absolute/new-tools` on a trusted Linux amd64 operator host. Transfer only the verified age executable to a private operator directory on the server. No private keys go to Render. Run `bun infra/erp-staging/check-archive.ts /absolute/new-tools` in disposable Linux storage first. Do not use shell tracing.
-
-On the live host use private local temporary storage and run `bun server/staging-archive.ts seal /absolute/tools/age /absolute/new-output PUBLIC_RECIPIENT`. Verify the recipient out of band. Export only staging.sqlite.age over a protected channel. Keep the resulting release, plaintext sha256, ciphertext digest, schema and logical evidence in an independent authenticated manifest. Quarantine interrupted copies. Never transfer plaintext or raw SQLite sidecars.
-
-On a separate trusted recovery host use the verified release, GBOS_DEPLOYMENT=staging and a private mode-0600 identity file. Run `bun server/staging-archive.ts recover /absolute/tools/age /absolute/new-quarantine /absolute/offline-identity /absolute/staging.sqlite.age CIPHERTEXT_SHA256 PLAINTEXT_SHA256`. Reconcile recovered logical hashes and all intervening commits before any promotion. Restored sessions are deliberately invalidated. Check ongoing WAL, integrity, schema, ownership and secure ERP reauthentication.
+Use the [mandatory PQ archive and recovery runbook](BACKUP-PQ-2.3E.2.3.md) for all new generations. Never run a seal command from an earlier ERP package. Require authenticated downloads, independent offline recovery, one native ML-KEM-768 + X25519 recipient and preservation of every existing original. Use the separate read-only legacy recovery path for older archives. No change to the bucket, no Object Lock activation or automated uploads.
 
 ## Rollback
 

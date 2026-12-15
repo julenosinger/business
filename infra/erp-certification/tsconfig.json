@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.server.json",
+  "include": [
+    "*.ts",
+    "../erp-staging/check-archive.ts",
+    "../../tests/erp-pq-archive.test.ts",
+    "../../tests/erp-recovery-evidence.test.ts"
+  ]
+}
