@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.server.json",
+  "include": ["*.ts", "../../tests/erp-recovery-evidence.test.ts"]
+}
