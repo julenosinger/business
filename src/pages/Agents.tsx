@@ -1,4 +1,5 @@
-import { historyScope } from '@/lib/june-contract'
+import { useErpView } from '@/components/ErpSession'
+import { conversationOrg, historyScope } from '@/lib/june-contract'
 import { currentScope, canAdopt, adoptPrevious } from '@/lib/ai-profile'
 import { readRuns } from '@/lib/business-runs'
 import { subscribeWorkspace } from '@/lib/ai-storage'
@@ -48,6 +49,7 @@ const recentVerification = (s: AiStatus) =>
   s.kind === 'ready' && !!s.verifiedAt && Date.now() - Date.parse(s.verifiedAt) < 300_000
 
 export function Agents() {
+  const view = useErpView()
   const { data } = useStore()
   if (data.ledger.orgId === 'local' && !data.settings.aiWorkspaceId)
     return (
@@ -55,15 +57,16 @@ export function Agents() {
         {t('Abra uma conexão segura para identificar a empresa.', 'Open a secure connection to identify the company.')}
       </p>
     )
-  return <Center key={currentScope(data)} />
+  return <Center key={JSON.stringify([currentScope(data),view])} />
 }
 function Center() {
   const { data, snapshot } = useStore()
-  const org = data.ledger.orgId
   const scope = currentScope(data)
   const { agents, error } = useAgentWorkspace(scope)
   const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
-  const history = historyScope(scope,status.june)
+  const account = useErpView()
+  const history = historyScope(scope, status.june, account !== null)
+  const org = conversationOrg(data.ledger.orgId, scope, status.june)
   const chat = useChat(history, org)
   const { go } = useNav()
   const [tab, setTab] = useState<Tab>('overview')
@@ -159,8 +162,8 @@ function Center() {
     else store.actions.newConversation()
     if (run && verified && canAnalyze(status, org, a, scope) && !store.responding())
     {
-      const ctx=analysisContext(data,{mode:a.specialty,agent:a.id,instructions:status.june?.synthetic?'':a.instructions,provider:a.provider,model:a.model},status.june?.synthetic?[]:a.capabilities)
-      store.actions.send(t('Resuma os indicadores disponíveis e identifique os itens que exigem revisão.','Summarize the available indicators and identify items requiring review.'),ctx,undefined,status.june && !status.june.synthetic ? reportForCopilot(data,ctx):undefined)
+      const ctx=analysisContext(data,{mode:a.specialty,agent:a.id,instructions:status.june?.synthetic?'':a.instructions,provider:a.provider,model:a.model},status.june?.synthetic?[]:a.capabilities,undefined,org)
+      store.actions.send(t('Resuma os indicadores disponíveis e identifique os itens que exigem revisão.','Summarize the available indicators and identify items requiring review.'),ctx,undefined,org===data.ledger.orgId && status.june && !status.june.synthetic ? reportForCopilot(data,ctx):undefined)
     }
     go('chatbot')
     window.history.replaceState(null, '', '/chatbot?agent=' + encodeURIComponent(a.id) + (tools ? '&mode=tools' : ''))

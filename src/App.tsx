@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { EnterpriseShell } from '@/components/ErpSession'
 import { Layout } from '@/components/Layout'
 import { NavContext, type Intent, type Nav, type PageId, type ProfileIntent } from '@/lib/nav'
 import { DEFAULT_PAGE, pageFromPath, routeFor } from '@/lib/router'
@@ -86,7 +87,7 @@ export default function App() {
   if (link.present) {
     return <I18nProvider>{link.invoice ? <PayPage invoice={link.invoice} /> : <InvalidInvoice />}</I18nProvider>
   }
-  return <Workspace />
+  return <EnterpriseShell><Workspace /></EnterpriseShell>
 }
 
 function Workspace() {

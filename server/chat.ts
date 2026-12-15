@@ -39,6 +39,7 @@ export interface ChatStatus {
     organizationId: string
     workspaceId?: string
     sessionView?: string
+    renewSession?: boolean
     capabilities: Capability[]
     model: string | null
     verifiedAt: string | null
@@ -163,6 +164,7 @@ export function createChatApi(cfg: ChatConfig): ChatApi {
             organizationId: session.organizationId,
             workspaceId: session.organizationId === 'local' ? process.env.GBOS_AI_WORKSPACE_ID : session.organizationId,
             sessionView: verificationKey(session.id).slice(0, 24),
+            ...(session.expiresAt - Date.now() < 300000 ? { renewSession: true } : {}),
             capabilities: grants(session),
             model: cfg.provider?.model ?? null,
             features: {

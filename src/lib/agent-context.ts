@@ -26,7 +26,17 @@ export function analysisContext(
   selection: Selection,
   capabilities: readonly Capability[],
   now = new Date(),
+  conversationOrg = data.ledger.orgId,
 ): AnalysisRequest {
+  if (conversationOrg !== data.ledger.orgId) {
+    if (data.ledger.orgId !== 'local') throw Error('organization_changed')
+    // Only display preferences apply. No profile ID, local facts, agent prompts,
+    // documents, receipts or approval rights are inherited from a browser.
+    const to = businessDate(now.toISOString(), data.settings.accountingTimeZone)
+    return { ...selection, instructions: '', version: 2, org: conversationOrg, source: 'browser_snapshot',
+      environment: 'mainnet', currency: data.settings.currency, asOf: now.toISOString(),
+      period: { from: to.slice(0, 7) + '-01', to }, data: {} }
+  }
   data=appDataForEnvironment(data,'mainnet')
   const orgId=data.ledger.orgId
   data={...data,ledger:{...data.ledger,journal:data.ledger.journal.filter(j=>j.orgId===orgId),

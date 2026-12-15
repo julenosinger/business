@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { ConnectKitButton } from 'connectkit'
 import { clsx } from 'clsx'
 import { Menu, Moon, Sun, Wallet } from 'lucide-react'
+import { ErpAccountButton } from './ErpSession'
 import { Brand } from '@/components/Brand'
 import { MobileDrawer, Sidebar, useSidebarWidth } from '@/components/sidebar/Sidebar'
 import { BottomNav } from '@/components/BottomNav'
@@ -69,14 +70,17 @@ export function Layout({ children }: { children: ReactNode }) {
           >
             <Menu size={18} />
           </button>
-          <div className="min-w-0 flex-1 max-[479px]:order-last max-[479px]:basis-full max-[479px]:px-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Brand compact className="md:hidden [&_img]:size-5" />
-              <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 max-[479px]:order-last max-[479px]:basis-full max-[479px]:px-1">
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Brand compact className="md:hidden [&_img]:size-5" />
+                <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+              </div>
+              <div className="truncate text-xs text-subtle">
+                {data.settings.company} · {data.settings.branch} · {data.settings.currency}
+              </div>
             </div>
-            <div className="truncate text-xs text-subtle">
-              {data.settings.company} · {data.settings.branch} · {data.settings.currency}
-            </div>
+            <ErpAccountButton />
           </div>
           <NetworkSelector />
           <Toggles />

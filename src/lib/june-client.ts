@@ -92,9 +92,9 @@ const opening = new Map<string, Promise<JuneStatus | null>>()
 export async function resolveJune(scope?:string):Promise<JuneStatus|null> {
   const status = await probeJune()
   if (status?.enterprise && status.authenticated && status.renewSession && enterpriseHost() && document.visibilityState==='visible') {
-    const renewed=await fetch('/api/auth/renew',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+    await fetch('/api/auth/renew',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
       headers:{'content-type':'application/json','x-gbos-csrf':'1'},body:'{}',signal:AbortSignal.timeout(5000)})
-    if (!renewed.ok) return probeJune()
+    return probeJune()
   }
   const eligible = (s:JuneStatus|null) => !!s && (
     (s.automaticSession===true && !s.authenticated && s.state==='authentication_required') ||

@@ -10,7 +10,7 @@ export function prepare(render: string, pages: string, release: string) {
   const service = {
     type: 'web', name: 'estockmerge-bun-staging', runtime: 'docker',
     repo: 'https://github.com/julenosinger/business',
-    branch: 'work/erp-2.3e.2.1-hybrid-staging-activation',
+    branch: 'work/erp-2.3e.2.2-final-enterprise-readiness',
     dockerfilePath: './Dockerfile', dockerContext: '.', dockerCommand: 'bun server/staging-host.ts serve',
     autoDeployTrigger: 'off', numInstances: 1, plan: '0.5c-512mb', healthCheckPath: '/api/health',
     disk: { name: 'estockmerge-erp-staging-sqlite', mountPath: '/data', sizeGB: 1 },
@@ -51,7 +51,7 @@ export function prepare(render: string, pages: string, release: string) {
 if (import.meta.main) {
   const dir = process.argv[2]
   const read = (file: string) => readFileSync(join(dir, file), 'utf8')
-  const { commission, plan } = prepare(read('render.yaml'), read('pages.json'), read('../commit').trim())
-  writeFileSync(join(dir, 'render-commission.yaml'), commission, { flag: 'wx' })
+  const { plan } = prepare(read('render.yaml'), read('pages.json'), read('../commit').trim())
+  // Existing service. This release never ships a first-boot blueprint.
   writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n', { flag: 'wx' })
 }
