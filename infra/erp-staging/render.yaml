@@ -1,11 +1,10 @@
-# Proposal only. No auto-sync. Create the isolated disk and initialize it once
-# under operator control before using this normal, restart-safe command.
+# Existing commissioned service only. Preserve /data, all secrets and auto-deploy off.
 services:
   - type: web
     name: estockmerge-bun-staging
     runtime: docker
     repo: https://github.com/julenosinger/business
-    branch: work/erp-2.3e.2.1-hybrid-staging-activation
+    branch: work/erp-2.3e.2.2-final-enterprise-readiness
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: bun server/staging-host.ts serve

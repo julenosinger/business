@@ -49,6 +49,10 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
 
     const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
     const stage = deployment === 'staging'
+    const deployedErp = deployment === 'production' && cfg.allowedOrigin === officialOrigin
+    if (deployedErp && url.pathname.startsWith('/api/auth/') &&
+        (req.headers.get('origin') !== officialOrigin || req.headers.get(CSRF_HEADER) !== '1' || !cfg.cookieSecure))
+      return json({ error: 'forbidden' }, 403)
     if (stage && url.pathname !== '/api/health') {
       if (!trustedBridge(req) || cfg.api.cfg.orgId!==stagingOrganization || !cfg.cookieSecure ||
           cfg.allowedOrigin!==stagingOrigin || req.headers.get('origin')!==stagingOrigin)
@@ -89,12 +93,14 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         }
       }
       if (method === 'POST' && url.pathname === '/api/auth/login') {
-        const body = (await req.json()) as { secret?: string }
+        const body: unknown = await req.json().catch(() => null)
+        if (!record(body) || ((stage || deployedErp) && (Object.keys(body).length !== 1 || typeof body.secret !== 'string')))
+          return json({ error: 'invalid_input' }, 400, cors())
         if (!users.length) return json({ error: 'login_disabled' }, 403, cors())
         const user = authenticate(users, body?.secret)
         if (!user) return json({ error: 'unauthorized' }, 401, cors())
         const session = cfg.sessions.create(cfg.api.cfg.orgId, user.permissions, user.id)
-        if (stage && sessionId(req)) cfg.sessions.revoke(sessionId(req)!)
+        if ((stage || deployedErp) && sessionId(req)) cfg.sessions.revoke(sessionId(req)!)
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': sessionCookieHeader(session.id, cfg.cookieSecure, cfg.sessionMaxAge) })
       }
       if (method === 'POST' && url.pathname === '/api/auth/logout') {

@@ -26,8 +26,8 @@ const posts = [
 export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fetch): Promise<Response> {
   const url = new URL(req.url),
     path = url.pathname
-  const fail = (status: number, error: string) =>
-    Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } })
+  const security = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }
+  const fail = (status: number, error: string) => Response.json({ error }, { status, headers: security })
   const db = env.AI_ENTERPRISE_DB,
     key = env.GBOS_STAGING_KEY,
     release = env.CF_PAGES_COMMIT_SHA
@@ -69,7 +69,7 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
   if (cookies.length > 1 || (cookies.length && !/^gbos_session=[A-Za-z0-9_-]{43}$/.test(cookies[0])))
     return fail(401, 'unauthorized')
   const bridge = { 'x-gbos-expected-deployment': 'staging', 'x-gbos-release': release, 'x-gbos-staging-key': key }
-  const headers = { 'cache-control': 'no-store', 'x-gbos-pages-release': release, 'content-type': 'application/json' }
+  const headers = { ...security, 'x-gbos-pages-release': release, 'content-type': 'application/json' }
   try {
     const identity = await db
       .prepare(

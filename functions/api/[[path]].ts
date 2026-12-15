@@ -55,12 +55,15 @@ export async function forwardApi({ request, env }: ApiContext, send: typeof fetc
     if (value) headers.set(name, value)
   }
   if (incoming.pathname==='/api/ai/approve-local' && !enterprise) return fail(403,'forbidden')
-  if (enterprise && (incoming.pathname==='/api/auth/renew' || incoming.pathname==='/api/ai/approve-local')) {
+  if (enterprise && (incoming.pathname.startsWith('/api/auth/') || incoming.pathname==='/api/ai/approve-local')) {
+    if (request.method!=='POST' || headers.get('x-gbos-csrf')!=='1') return fail(403,'csrf')
     if(origin!==incoming.origin) return fail(403,'origin_mismatch')
     headers.set('origin',origin)
     headers.set('x-gbos-expected-deployment','production')
   }
-  const session = request.headers.get('cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith('gbos_session='))
+  const sessions = request.headers.get('cookie')?.split(';').map(s => s.trim()).filter(s => s.startsWith('gbos_session=')) ?? []
+  if (enterprise && sessions.length > 1) return fail(401,'invalid_session')
+  const session = sessions[0]
   if (session) headers.set('cookie', session)
   try {
     const signal = AbortSignal.timeout(25000)

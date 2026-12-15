@@ -1,4 +1,5 @@
-import { historyScope } from '@/lib/june-contract'
+import { useErpView } from '@/components/ErpSession'
+import { conversationOrg, historyScope } from '@/lib/june-contract'
 import {dataScope,questionTool} from '@/lib/enterprise/intelligence'
 import { readState } from '@/lib/erp-persistence'
 import { parseProposal, permitsProposal } from '@/lib/enterprise/june-proposal'
@@ -31,6 +32,7 @@ import { t } from '@/lib/i18n'
  * então tudo aqui usa flex com min-h-0/min-w-0: só a lista de mensagens rola; o composer fica sempre visível.
  */
 export function Chatbot() {
+  const view = useErpView()
   const { data } = useStore()
   if (data.ledger.orgId === 'local' && !data.settings.aiWorkspaceId)
     return (
@@ -38,15 +40,17 @@ export function Chatbot() {
         {t('Abra uma conexão segura para identificar a empresa.', 'Open a secure connection to identify the company.')}
       </p>
     )
-  return <Copilot key={currentScope(data)} />
+  return <Copilot key={JSON.stringify([currentScope(data),view])} />
 }
 function Copilot() {
   const { data } = useStore()
   const org = data.ledger.orgId
   const scope = currentScope(data)
   const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
-  const history = historyScope(scope,status.june)
-  const chat = useChat(history, org)
+  const view = useErpView()
+  const history = historyScope(scope, status.june, view !== null)
+  const chatOrg = conversationOrg(org, scope, status.june)
+  const chat = useChat(history, chatOrg)
   const { agents, error } = useAgentWorkspace(scope)
   const [auto, setAuto] = useRoutingPreference(scope)
   const [draft, setDraft] = useState(() => new URLSearchParams(window.location.search).get('agent') || 'general')
@@ -96,7 +100,7 @@ function Copilot() {
   const recommended=status.june?.recommendations?.[workload]
   const count = active?.messages.length ?? 0
   const responding = chat.responding
-  const permitted = !missing && !error && !chat.storageError && canAnalyze(status, org, agent, scope)
+  const permitted = !missing && !error && !chat.storageError && canAnalyze(status, chatOrg, agent, scope)
   const caps = agent?.capabilities ?? (status.kind === 'ready' ? status.capabilities : allowedScopes('general'))
   const [probed,setProbed]=useState(false)
   const [checkedAt, setCheckedAt] = useState(Date.now)
@@ -156,7 +160,8 @@ function Copilot() {
       // A first message may arrive before the initial status probe completes.
       // Refresh only the session. A paid chat is never retried automatically.
       const current = permitted && !status.june ? status : await refreshStatus()
-      if (!current || !canAnalyze(current,org,agent,scope) || current.kind!=='ready') {
+      const target = conversationOrg(org, scope, current?.june)
+      if (!current || !canAnalyze(current,target,agent,scope) || current.kind!=='ready') {
         setConnectionError(current?.june && current.kind!=='ready' ? juneLabels(current.june.state,current.june.pilotIssue) :
           t('Conversa indisponível. Verifique a conexão e as permissões. O rascunho foi mantido.',
             'Chat unavailable. Check connectivity and permissions. Your draft was kept.'))
@@ -166,7 +171,7 @@ function Copilot() {
         setConnectionError(t('Sessão alterada. Revise a conversa antes de enviar.', 'Session changed. Review this conversation before sending.'))
         return
       }
-      const sandbox = current.june?.synthetic
+      const sandbox = current.june?.synthetic || target !== org
       const tool=agent?.specialty??questionTool(text)
       const grants=agent?.capabilities??current.capabilities
       const context=analysisContext(
@@ -179,11 +184,12 @@ function Copilot() {
             model: current.june ? selectedModel : (agent?.model ?? ''),
           },
           sandbox ? [] : current.june ? dataScope(tool,grants) : grants,
+          undefined, target,
         )
-      const state = offerAction && current.june?.interactive && permitsProposal(selection) ? await readState() : undefined
-      if(state && (chatWorkspace(history,org).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
-      if (chatWorkspace(history,org).snapshot().activeId!==chat.activeId) throw Error('stale')
-      const send = history===historyScope(scope,current.june) ? chat.send : chatWorkspace(historyScope(scope,current.june),org).actions.send
+      const state = target === org && offerAction && current.june?.interactive && permitsProposal(selection) ? await readState() : undefined
+      if(state && (chatWorkspace(history,chatOrg).snapshot().activeId!==chat.activeId || currentScope(state.data)!==scope || JSON.stringify(data)!==JSON.stringify(state.data))) throw Error('stale')
+      if (chatWorkspace(history,chatOrg).snapshot().activeId!==chat.activeId) throw Error('stale')
+      const send = history===historyScope(scope,current.june) ? chat.send : chatWorkspace(historyScope(scope,current.june),target).actions.send
       send(text, context, retryId, current.june && !sandbox ? tool ? reportForCopilot(data,context,tool) : undefined:undefined,
         state ? {revision:state.revision,generation:state.generation} : undefined)
       setOfferAction(false)
@@ -203,7 +209,7 @@ function Copilot() {
   }
 
   const authenticated = !status.june?.synthetic && (status.kind === 'ready' || status.kind === 'no_provider')
-  const otherOrg = status.kind === 'ready' && (status.org !== org || (status.workspaceId && status.workspaceId !== scope))
+  const otherOrg = status.kind === 'ready' && (status.org !== chatOrg || (status.workspaceId && status.workspaceId !== (chatOrg === org ? scope : chatOrg)))
   const statusLabel = !probed && status.kind==='not_configured' ? juneLabels('connecting') : status.june&&!otherOrg ? juneLabels(status.june.state,status.june.pilotIssue) : otherOrg
     ? t('Outra empresa', 'Different company')
     : status.kind === 'ready'
@@ -286,7 +292,7 @@ function Copilot() {
           <span className="hidden sm:inline-flex">
             <Badge tone={status.kind === 'ready' && !otherOrg ? 'ok' : 'warn'}>{statusLabel}</Badge>
           </span>
-          {authenticated ? (
+          {authenticated && view === null ? (
             <button
               type="button"
               onClick={() => void doLogout()}
@@ -391,6 +397,7 @@ function Copilot() {
             {t('Revise os indicadores de origem e tente novamente.', 'Review the source indicators and try again.')}
           </p>
         )}
+        {chatOrg !== org && <p className="px-4 pt-1 text-xs text-muted">{t('Empresa da sessão', 'Session organization')} · {chatOrg}. {t('Os dados locais ficam neste dispositivo. Consulte o servidor em Relatórios.', 'Local records stay on this device. Use Reports for server data.')}</p>}
         {connectionError && <p role="alert" className="px-4 py-2 text-xs text-warn">{connectionError}</p>}
 
         {infoOpen ? (
@@ -507,7 +514,7 @@ function Copilot() {
             </div>
 
             {!missing && agent?.status!=='paused' && <EnterpriseDesk key={scope+':'+selection+':'+chat.activeId} documentsOnly={selection!=='general'} scope={scope} thread={chat.activeId??'draft'} onExcerpt={permitted && status.june?.interactive ? text=>{setOfferAction(false);setComposer(text);setFocusTick(n=>n+1)}:undefined}/>}
-            {permitsProposal(selection) && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
+            {chatOrg === org && permitsProposal(selection) && permitted && status.june?.interactive && <label className="px-3 text-xs"><input type="checkbox" checked={offerAction} onChange={e=>setOfferAction(e.target.checked)}/> {t('Permitir proposta para revisão nesta mensagem','Allow a proposal for review in this message')}</label>}
             <ChatComposer
               value={composer}
               onChange={setComposer}

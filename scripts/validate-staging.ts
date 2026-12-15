@@ -175,6 +175,9 @@ try {
   assert.equal((await fetch(local + '/api/chat/status')).status, 403)
   assert.equal((await api('auth/login', { secret }, '', { 'x-gbos-csrf': '' })).status, 403)
   assert.equal((await api('auth/login', { secret }, '', { origin: 'https://estockmerge.com' })).status, 403)
+  const forged = await api('auth/login', { secret, org: 'other', owner: true }, '', { 'cf-connecting-ip': '192.0.2.70' })
+  assert.equal(forged.status,400)
+  assert.equal(forged.headers.has('set-cookie'),false)
   const login = async (prev = '', credential = secret) => {
     const r = await api('auth/login', { secret: credential }, prev)
     assert.equal(r.status, 200)
@@ -267,6 +270,7 @@ try {
   assert.equal((await status(cookie)).authenticated, false)
   assert.equal((await status(revoked)).authenticated, false)
   console.log('Hard restart on same SQLite volume, permission rotation, session and receipt recovery passed.')
+  let browserClient = '192.0.2.60'
   http = createServer((req, res) => {
     void (async () => {
       try {
@@ -275,6 +279,7 @@ try {
         const headers: Record<string, string> = {}
         for (const k of ['origin', 'content-type', 'x-gbos-csrf', 'cookie'])
           if (typeof req.headers[k] === 'string') headers[k] = req.headers[k]
+        headers['cf-connecting-ip'] = browserClient
         const reply = await runtime.dispatchFetch(origin + req.url, {
           method: req.method,
           headers,
@@ -293,6 +298,10 @@ try {
   const browser = spawn('python', ['tests/browser/enterprise/staging.py'], { stdio: ['pipe', 'inherit', 'inherit'] })
   browser.stdin.end(JSON.stringify({ origin, port: (http.address() as import('node:net').AddressInfo).port, secret }))
   assert.equal((await once(browser, 'exit'))[0], 0)
+  browserClient = '192.0.2.61'
+  const interactive = spawn('python', ['tests/browser/enterprise/erp_login.py'], { stdio: ['pipe', 'inherit', 'inherit'] })
+  interactive.stdin.end(JSON.stringify({ origin, port: (http.address() as import('node:net').AddressInfo).port, secret }))
+  assert.equal((await once(interactive, 'exit'))[0], 0)
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM ai_runs').first('n'), 0)
   let limited = false
   for (let i = 0; i < 17; i++) {

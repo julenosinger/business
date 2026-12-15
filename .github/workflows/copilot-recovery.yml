@@ -1,14 +1,14 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/erp-2.3e.2.1-hybrid-staging-activation', 'work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
+    branches: ['work/erp-2.3e.2.2-final-enterprise-readiness', 'work/erp-2.3e.2.1-hybrid-staging-activation', 'work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
   pull_request:
-    branches: ['work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches: ['work/erp-2.3e.2.1-hybrid-staging-activation', 'work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' || github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
+    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.2.2-final-enterprise-readiness' || github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' || github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

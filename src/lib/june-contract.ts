@@ -75,8 +75,22 @@ export interface TurnOptions {
 }
 export type JuneFrame = { delta: string } | { error: string } | { receipt: ExecutionReceipt }
 
-export function historyScope(scope:string, status?:JuneStatus) {
-  if (!status?.enterprise) return scope
-  return status.authenticated && status.workspace===scope && /^[a-f0-9]{64}$/.test(status.historyKey??'')
-    ? JSON.stringify(['erp',scope,status.historyKey]) : JSON.stringify(['pending',scope])
+// Resolve only the conversational principal. Never attach a local ledger to it.
+export function conversationOrg(localOrg: string, scope: string, status?: JuneStatus) {
+  if (localOrg === 'local' && scope.startsWith('~') && status?.enterprise && !status.synthetic &&
+      status.authenticated && status.org && status.workspace === status.org && status.org !== 'local' &&
+      /^[a-f0-9]{64}$/.test(status.historyKey ?? '')) return status.org
+  return localOrg
+}
+
+export function historyScope(scope:string, status?:JuneStatus, enterpriseHost=false) {
+  if (!status?.enterprise && !enterpriseHost) return scope
+  // Do not briefly mount a browser profile's history before the server replies.
+  // A local profile stays local even when it displays the ERP's verified reports.
+  if (status?.enterprise && status.authenticated && status.workspace && status.workspace === status.org &&
+      /^[a-f0-9]{64}$/.test(status.historyKey??'')) {
+    if (status.workspace === scope) return JSON.stringify(['erp',scope,status.historyKey])
+    if (scope.startsWith('~')) return JSON.stringify(['erp',status.workspace,status.historyKey,scope])
+  }
+  return JSON.stringify(['pending',scope])
 }
