@@ -3,6 +3,8 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, lstatSync, readFileSync } from 'node:fs'
 
+import { hybrid, inspectEnvelope } from '../../server/staging-archive'
+
 const day = 86_400_000
 const releases = ['fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3', '8fb5301100a651fb42c7adc6683ae6d8d8d17a3b']
 const bucketName = 'estockmerge-erp-staging-vault-8fb5301'
@@ -18,12 +20,15 @@ type Backup = {
   ledgerHash: string
   sha256: string
   ciphertext: string
+  encryption?: string
+  recipientSha256?: string
+  ageVersion?: string
 }
 type Rules = {
   isClientAuthorizedToRead: boolean
   value: {
     isFileLockEnabled: boolean
-    defaultRetention: { mode: string; period: { duration: number; unit: string } }
+    defaultRetention: { mode: string | null; period: { duration: number; unit: string } | null }
   }
 }
 type Bucket = {
@@ -43,7 +48,10 @@ type Info = {
   action: string
   contentLength: number
   uploadTimestamp: number
-  fileRetention: { isClientAuthorizedToRead: boolean; value: { mode: string; retainUntilTimestamp: number } }
+  fileRetention: {
+    isClientAuthorizedToRead: boolean
+    value: { mode: string | null; retainUntilTimestamp: number | null }
+  }
 }
 type Pin = {
   accountId: string
@@ -70,7 +78,38 @@ export function verifyCapacity(
   check(b2FreeBytes >= size && renderFreeBytes >= size)
 }
 
+// Previous locked receipts remain independently verifiable. They cannot attest PQ readiness.
 export async function verifyReceipt(pin: Pin, bucket: Bucket, info: Info, download: string, now = Date.now()) {
+  check(pin.seal.encryption === undefined && pin.seal.recipientSha256 === undefined && !pin.seal.ageVersion)
+  return verifyObject(pin, bucket, info, download, now, false)
+}
+
+export function validatePQSeal(seal: Backup, trustedRecipientHash: string) {
+  check(
+    seal.ageVersion === '1.4.0' &&
+      seal.encryption === hybrid &&
+      typeof trustedRecipientHash === 'string' &&
+      digest.test(trustedRecipientHash) &&
+      seal.recipientSha256 === trustedRecipientHash,
+  )
+}
+
+export async function verifyPQReceipt(
+  pin: Pin,
+  bucket: Bucket,
+  info: Info,
+  download: string,
+  binary: string,
+  trustedRecipientHash: string,
+  now = Date.now(),
+) {
+  validatePQSeal(pin.seal, trustedRecipientHash)
+  const result = await verifyObject(pin, bucket, info, download, now, true)
+  await inspectEnvelope(binary, download)
+  return result
+}
+
+async function verifyObject(pin: Pin, bucket: Bucket, info: Info, download: string, now: number, pq: boolean) {
   const { seal, slot, utc } = pin
   check(['daily', 'weekly'].includes(slot) && releases.includes(seal.release))
   check(seal.mode === 'backup' && seal.schema === 9 && [seal.entries, seal.events, seal.receipts].every(count))
@@ -93,30 +132,46 @@ export async function verifyReceipt(pin: Pin, bucket: Bucket, info: Info, downlo
   )
   const lock = bucket.fileLockConfiguration
   const rule = lock.value.defaultRetention
-  check(
-    lock.isClientAuthorizedToRead === true &&
+  check(lock.isClientAuthorizedToRead === true)
+  if (pq) {
+    check(lock.value.isFileLockEnabled === false && rule.mode === null && rule.period === null)
+  } else {
+    check(
       lock.value.isFileLockEnabled === true &&
-      rule.mode === 'governance' &&
-      rule.period.duration === 7 &&
-      rule.period.unit === 'days',
-  )
+        rule.mode === 'governance' &&
+        rule.period?.duration === 7 &&
+        rule.period.unit === 'days',
+    )
+  }
   check(
     new Date(utc).toISOString() === utc &&
       count(info.uploadTimestamp) &&
       Date.parse(utc) <= info.uploadTimestamp &&
       info.uploadTimestamp <= now,
   )
-  const key = 'staging/sqlite/' + seal.release + '/' + utc + '/' + slot + '/staging.sqlite.age'
+  const key =
+    (pq ? 'staging/sqlite-pq-v1/' : 'staging/sqlite/') +
+    seal.release +
+    '/' +
+    utc +
+    '/' +
+    slot +
+    '/staging.sqlite.age'
   check(info.action === 'upload' && info.fileName === key)
   const r = info.fileRetention
   const until = r.value.retainUntilTimestamp
-  check(
-    r.isClientAuthorizedToRead === true &&
+  check(r.isClientAuthorizedToRead === true)
+  if (pq) {
+    check(r.value.mode === null && until === null)
+  } else {
+    check(
       r.value.mode === 'governance' &&
-      count(until) &&
-      until >= info.uploadTimestamp + (slot === 'weekly' ? 28 : 7) * day &&
-      until > now,
-  )
+        until !== null &&
+        count(until) &&
+        until >= info.uploadTimestamp + (slot === 'weekly' ? 28 : 7) * day &&
+        until > now,
+    )
+  }
   const st = lstatSync(download)
   check(st.isFile() && st.size === info.contentLength && st.size > 0 && st.size <= maxBytes)
   const sha = createHash('sha256')
@@ -128,10 +183,23 @@ export async function verifyReceipt(pin: Pin, bucket: Bucket, info: Info, downlo
   }
   check(bytes === st.size && sha.digest('hex') === seal.ciphertext)
   // This does not decrypt, verify financial state, or prove actual account ownership.
-  return { receipt: 'ciphertext-and-retention-match', slot, bytes, until }
+  return { receipt: pq ? 'pq-ciphertext-private-no-lock' : 'ciphertext-and-retention-match', slot, bytes, until }
 }
 
-export function verifyRestore(seal: Backup, recovered: Omit<Backup, 'ciphertext' | 'release'>) {
+export function verifyRestore(
+  seal: Backup,
+  recovered: Omit<Backup, 'ciphertext' | 'release'> & { sourceSha256?: string; sourceCiphertext?: string },
+) {
+  if (seal.encryption !== undefined || recovered.encryption === hybrid) {
+    validatePQSeal(seal, recovered.recipientSha256 ?? '')
+    check(
+      recovered.encryption === hybrid &&
+        digest.test(seal.sha256) &&
+        digest.test(seal.ciphertext) &&
+        recovered.sourceSha256 === seal.sha256 &&
+        recovered.sourceCiphertext === seal.ciphertext,
+    )
+  }
   check(
     seal.mode === 'backup' &&
       seal.schema === 9 &&
@@ -148,7 +216,11 @@ export function verifyRestore(seal: Backup, recovered: Omit<Backup, 'ciphertext'
 
 if (import.meta.main) {
   try {
-    const [, , pinPath, pinHash, bucketPath, infoPath, download, restorePath, ...extra] = process.argv
+    const [, , mode, ...args] = process.argv
+    check(mode === 'pq' || mode === 'legacy-locked')
+    const binary = mode === 'pq' ? args.shift() : undefined
+    const recipient = mode === 'pq' ? args.shift() : undefined
+    const [pinPath, pinHash, bucketPath, infoPath, download, restorePath, ...extra] = args
     check(extra.length === 0 && digest.test(pinHash))
     const read = (path: string) => {
       const st = lstatSync(path)
@@ -161,7 +233,9 @@ if (import.meta.main) {
     const json = (path: string) => JSON.parse(read(path).toString())
     console.log(
       JSON.stringify({
-        ...(await verifyReceipt(pin, json(bucketPath), json(infoPath), download)),
+        ...(mode === 'pq'
+          ? await verifyPQReceipt(pin, json(bucketPath), json(infoPath), download, binary ?? '', recipient ?? '')
+          : await verifyReceipt(pin, json(bucketPath), json(infoPath), download)),
         ...(restorePath ? verifyRestore(pin.seal, json(restorePath)) : { journal: 'pending' }),
       }),
     )

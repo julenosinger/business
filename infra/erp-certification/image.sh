@@ -6,7 +6,18 @@ baseline=fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3
 test "$(git rev-parse "$candidate^")" = "$baseline"
 test "$(git rev-parse "$candidate^{tree}")" = 75cd6e1aef2d3ae9862205d244b2ee1328dd5d28
 git merge-base --is-ancestor "$candidate" HEAD
-git diff --exit-code "$candidate" HEAD -- Dockerfile .dockerignore functions src server scripts infra/erp-staging infra/ai-enterprise infra/ai-preview package.json bun.lock public index.html vite.config.ts
+# Operator-only PQ tools are audited separately. Keep the two ERP release trees
+# immutable, reject any other runtime diff and pin the three exact exceptions.
+git diff --exit-code "$candidate" HEAD -- Dockerfile .dockerignore functions src server scripts infra/erp-staging infra/ai-enterprise infra/ai-preview package.json bun.lock public index.html vite.config.ts \
+  ':(exclude)infra/erp-staging/age-tools.sh' ':(exclude)infra/erp-staging/check-archive.ts' ':(exclude)server/staging-archive.ts'
+while read -r digest path; do
+  test "$(git ls-tree HEAD -- "$path" | cut -d' ' -f1)" = 100644
+  test "$(git show "HEAD:$path" | sha256sum | cut -d' ' -f1)" = "$digest"
+done <<'APPROVED'
+5a0174cdc0af400acb8dd18105f4f4a53fac9906a4796103b2b59401977f1379  infra/erp-staging/age-tools.sh
+e122411e483469b4e12225fe59da4e44a1f5485417f05192e6b5c0b18d115e50  infra/erp-staging/check-archive.ts
+5a6f0fe65aeb0dd950ed5382276aa0f14a703ba062920cff4258eaf49d6f6b0f  server/staging-archive.ts
+APPROVED
 git diff --exit-code "$baseline" "$candidate" -- Dockerfile bun.lock server/db.ts server/session.ts server/staging.ts 'infra/**/*.sql'
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
