@@ -7,9 +7,9 @@ import { readPreservationHead } from '../src/lib/erp-persistence'
 import { preparePreservation } from '../src/lib/preservation'
 import type { Submission } from '../src/lib/gateway-submission'
 GlobalRegistrator.register()
-const { emptyData } = await import('../src/lib/store')
+const { emptyData, hydrateStore } = await import('../src/lib/store')
 const { parseBackup } = await import('../src/lib/backup')
-const { postEvent, normalizeLedger } = await import('../src/lib/accounting/engine')
+const { postEvent } = await import('../src/lib/accounting/engine')
 const hash = (body: string) => createHash('sha256').update(body).digest('hex')
 const origin = 'https://preserve.invalid'
 
@@ -267,8 +267,12 @@ test('An omitted order history survives hydration and a genuinely empty list rem
   const { d } = fixture()
   delete d.ledger.purchaseOrders
   const before = JSON.stringify(d.ledger)
-  expect(normalizeLedger(d.ledger).purchaseOrders).toBeUndefined()
-  expect(JSON.stringify(normalizeLedger(d.ledger))).toBe(before)
-  expect(normalizeLedger({ ...d.ledger, purchaseOrders: [] }).purchaseOrders).toEqual([])
+  const hydrated = hydrateStore(JSON.stringify(d))
+  expect(hydrated.ledger.purchaseOrders).toBeUndefined()
+  expect(JSON.stringify(hydrated.ledger)).toBe(before)
+  const known = hydrateStore(JSON.stringify({ ...d, ledger: { ...d.ledger, purchaseOrders: [] } }))
+  expect(known.ledger.purchaseOrders).toEqual([])
+  const legacy = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: d }))
+  expect(legacy.ok && legacy.data.ledger.purchaseOrders).toEqual([])
   expect(JSON.stringify(d.ledger)).toBe(before)
 })

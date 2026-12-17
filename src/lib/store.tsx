@@ -469,7 +469,11 @@ export function hydrateStore(raw: string | null): AppData {
   const parsed = JSON.parse(raw) as Partial<AppData>
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('invalid_erp_snapshot')
   const base = emptyData()
-  const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...parsed.settings } }
+  const ledger = normalizeLedger(parsed.ledger)
+  // Hydration must distinguish omitted history from a recorded empty list. Only
+  // drop the synthetic default on this fresh copy. Explicit v1 restores keep it.
+  if (parsed.ledger?.purchaseOrders === undefined) delete ledger.purchaseOrders
+  const data: AppData = { ...base, ...parsed, ledger, settings: { ...base.settings, ...parsed.settings } }
   return withAiProfile(migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))))
 }
 function load(): AppData { return hydrateStore(localStorage.getItem(STORAGE_KEY)) }
