@@ -88,6 +88,11 @@ export const readState = async () => {
   if (localStorage.getItem(legacyKey) !== head.legacy) throw Error('legacy_writer_conflict')
   return head
 }
+// A preservation request can only use the open ERP. Never bootstrap an absent database.
+export function readPreservationHead() {
+  if (!connection) throw Error('erp_not_open')
+  return readState()
+}
 export const commitState = (base: CommittedState, data: AppData, archive = false) =>
   transaction(
     'readwrite',

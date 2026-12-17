@@ -101,7 +101,8 @@ export function normalizeLedger(raw: Partial<LedgerState> | undefined | null, or
     ...raw,
     orgId: typeof raw.orgId === 'string' && raw.orgId ? raw.orgId : base.orgId,
     version: 1,
-    purchaseOrders: Array.isArray(raw.purchaseOrders) ? raw.purchaseOrders : [],
+    // Optional in early backups. Absence must survive a round trip separately from a recorded empty list.
+    ...(raw.purchaseOrders === undefined ? {} : { purchaseOrders: Array.isArray(raw.purchaseOrders) ? raw.purchaseOrders : [] }),
     flags: { adapters: migrateSafeAdapters(flags.adapters, Array.isArray(raw.audit) ? raw.audit : undefined) },
     chart: migratedChart,
     // Migração aditiva e idempotente: os mapeamentos padrão (incluindo categorias novas) são mesclados com o que
