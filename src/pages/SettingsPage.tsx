@@ -1,3 +1,4 @@
+import { PreservationPanel } from '@/components/PreservationPanel'
 import { uiAction } from '@/lib/ui-action'
 import { JuneSettings } from '@/components/chat/JuneSettings'
 import { useRef, useState } from 'react'
@@ -96,7 +97,7 @@ export function SettingsPage() {
   const doExport = async () => {
     exportBackup(await snapshot())
     setLastBackup(lastBackupAt())
-    toast.success(t('Backup exportado. Guarde o arquivo em um lugar seguro.', 'Backup exported. Keep the file somewhere safe.'))
+    toast.success(t('Download solicitado. Confira o arquivo no destino protegido.', 'Download requested. Verify the file in protected storage.'))
   }
 
   const doImport = async (file: File) => {
@@ -172,7 +173,7 @@ export function SettingsPage() {
           label={t('Último backup', 'Last backup')}
           value={lastBackup ? new Date(lastBackup).toLocaleDateString(locale()) : t('Nunca', 'Never')}
           valueTone={lastBackup ? undefined : 'bad'}
-          sub={lastBackup ? t('Dados protegidos', 'Data protected') : t('Faça um backup', 'Make a backup')}
+          sub={lastBackup ? t('Exportação solicitada', 'Export requested') : t('Faça um backup', 'Make a backup')}
         />
       </div>
 
@@ -363,6 +364,7 @@ export function SettingsPage() {
                 </div>
               ))}
             </dl>
+            <PreservationPanel data={data} />
             <p className="mt-4 text-xs text-subtle">
               {lastBackup ? `${t('Último backup', 'Last backup')}: ${new Date(lastBackup).toLocaleString(locale())}` : t('Nenhum backup feito ainda.', 'No backup made yet.')}
             </p>
