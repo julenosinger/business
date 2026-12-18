@@ -34,6 +34,10 @@ archive.der
 private-manifest.json
 recovery-receipt.json
 verification.json
+legacy-partial.json
+staging-before.json
+staging-after.json
+b2-version.json
 records.json
 verified.json
 pending-evidence.json

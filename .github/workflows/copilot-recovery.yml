@@ -2,6 +2,7 @@ name: Copilot recovery validation
 on:
   push:
     branches:
+      - work/erp-2.3e.2.7-real-data-staging-certification
       - work/erp-2.3e.2.6-hosted-enterprise-certification
       - work/erp-2.3e.2.4-real-data-recovery
       - work/erp-2.3e.2.3-hosted-release-certification
@@ -14,6 +15,7 @@ on:
       - work/ai-intelligence-2.3d.3.1-continuous-copilot
   pull_request:
     branches:
+      - work/erp-2.3e.2.6-hosted-enterprise-certification
       - work/erp-2.3e.2.4-real-data-recovery
       - work/erp-2.3e.2.3-hosted-release-certification
       - work/erp-2.3e.2.2-final-enterprise-readiness
@@ -31,9 +33,10 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-        ((github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' && github.base_ref == 'work/erp-2.3e.2.4-real-data-recovery') ||
+        ((github.head_ref == 'work/erp-2.3e.2.7-real-data-staging-certification' && github.base_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification') ||
+         (github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' && github.base_ref == 'work/erp-2.3e.2.4-real-data-recovery') ||
          (github.head_ref == 'work/erp-2.3e.2.4-real-data-recovery' && github.base_ref == 'work/erp-2.3e.2.3-hosted-release-certification'))) ||
-      (!contains(fromJSON('["work/erp-2.3e.2.3-hosted-release-certification","work/erp-2.3e.2.4-real-data-recovery"]'), github.base_ref) &&
+      (!contains(fromJSON('["work/erp-2.3e.2.3-hosted-release-certification","work/erp-2.3e.2.4-real-data-recovery","work/erp-2.3e.2.6-hosted-enterprise-certification"]'), github.base_ref) &&
        (github.head_ref == 'work/erp-2.3e.2.3-hosted-release-certification' ||
         github.head_ref == 'work/erp-2.3e.2.2-final-enterprise-readiness' ||
         github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' ||
@@ -62,7 +65,9 @@ jobs:
           bun run tsc -p infra/erp-certification --noEmit
           bash infra/erp-certification/image.sh
       - name: Validate recovery tools and build the pinned PR 34 runtime twice
-        if: github.ref_name == 'work/erp-2.3e.2.6-hosted-enterprise-certification' || github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification'
+        if: >-
+          github.ref_name == 'work/erp-2.3e.2.6-hosted-enterprise-certification' || github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' ||
+          github.ref_name == 'work/erp-2.3e.2.7-real-data-staging-certification' || github.head_ref == 'work/erp-2.3e.2.7-real-data-staging-certification'
         run: |
           bun run tsc -p infra/erp-certification --noEmit
           bun run tsc -p infra/real-recovery --noEmit

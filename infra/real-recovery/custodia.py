@@ -1,4 +1,4 @@
-"""Offline CMS profile for complete browser files and detached schema-9 Staging snapshots.
+"""Offline CMS profile for browser preservation and detached schema-9 Staging snapshots.
 Only local files and local pinned programs. No cloud client, key generation, DB writer or import.
 An independently held receipt digest is mandatory: any holder of a public cert can encrypt.
 """
@@ -17,6 +17,8 @@ import subprocess
 import sys
 
 MAX = 100_000_000
+RECOVERED = {'browser': 'verification.json', 'staging': 'quarantine.sqlite',
+             'legacy-browser': 'legacy-partial.json'}
 OPENSSL = Path('/usr/bin/openssl')
 FORMAT = 'eStockMerge-CMS-v1'
 PROFILE = 'DER/AuthEnvelopedData/AES-256-GCM-128/RSA-OAEP-SHA256-MGF1-SHA256'
@@ -87,8 +89,8 @@ def publish(dest, files):
         dfd, pfd = directory(dest), directory(parent)
         ready = []
         for name, raw in files:
-            require(name in ('archive.der', 'private-manifest.json', 'verification.json',
-                             'quarantine.sqlite', 'recovery-receipt.json'))
+            require(name in ('archive.der', 'private-manifest.json', 'recovery-receipt.json')
+                    or name in RECOVERED.values())
             fd = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dfd)
             out = stack.enter_context(os.fdopen(fd, 'w+b'))
             require(out.write(raw) == len(raw))
@@ -184,8 +186,12 @@ def snapshot(raw):
 
 
 def prove(kind, raw):
-    require(kind in ('browser', 'staging'))
-    return evidence(kind, raw) if kind == 'browser' else snapshot(raw)
+    require(kind in RECOVERED)
+    proof = snapshot(raw) if kind == 'staging' else evidence(kind, raw)
+    if kind == 'legacy-browser':
+        require(proof['status'] == 'LEGACY_PARTIAL' and proof['review'] is True
+                and proof['counts']['pending'] is None and len(proof['counts']) == 36)
+    return proof
 
 
 def check_tool(pin):
@@ -269,13 +275,22 @@ def seal(kind, path, pin, pem, destination):
     return sha(manifest), proof['review']
 
 
+def observation(timestamp):
+    value = dt.datetime.fromisoformat(timestamp)
+    require(value.utcoffset() == dt.timedelta(0) and value.isoformat() == timestamp
+            and value <= dt.datetime.now(dt.timezone.utc))
+    return value
+
+
 def recover(kind, path, manifest_pin, source_pin, pem, private_fd, destination):
-    local(path)
+    require(kind in RECOVERED)
+    only(path, {'archive.der', 'private-manifest.json'})
     manifest = read(path / 'private-manifest.json', 65536)
     pinned(manifest, manifest_pin)
     m = json.loads(manifest, object_pairs_hook=single)
     require(manifest == pack(m) and m['format'] == FORMAT and m['profile'] == PROFILE and m['kind'] == kind
             and m['sourceSHA256'] == source_pin and 0 < m['sourceBytes'] <= MAX)
+    sealed_at = observation(m['sealedUTC'])
     pinned(openssl(['x509', '-outform', 'DER'], pem), m['recipientDER'])
     blob = read(path / 'archive.der')
     pinned(blob, m['cipherSHA256'])
@@ -286,27 +301,34 @@ def recover(kind, path, manifest_pin, source_pin, pem, private_fd, destination):
     proof = prove(kind, raw)
     require(len(raw) == m['sourceBytes'] and pack(proof) == pack(m['evidence']))
     # Never import a DB, activate recovered sessions, or replay a pending transaction.
-    name = 'quarantine.sqlite' if kind == 'staging' else 'verification.json'
+    name = RECOVERED[kind]
+    verified_at = dt.datetime.now(dt.timezone.utc)
+    require(sealed_at <= verified_at)
     receipt = pack({'format': 'eStockMerge-recovery-v1', 'kind': kind, 'manifestSHA256': manifest_pin,
                     'sourceSHA256': source_pin, 'cipherSHA256': m['cipherSHA256'], 'restoredSHA256': sha(raw),
-                    'evidenceSHA256': sha(pack(proof)), 'verifiedUTC': dt.datetime.now(dt.timezone.utc).isoformat(),
+                    'evidenceSHA256': sha(pack(proof)), 'verifiedUTC': verified_at.isoformat(),
                     'review': proof['review'], 'imported': False, 'sessionRestoreAllowed': False,
                     'replayAllowed': False})
+    only(path, {'archive.der', 'private-manifest.json'})
+    require(read(path / 'private-manifest.json', 65536) == manifest and read(path / 'archive.der') == blob)
     publish(destination, [(name, raw), ('recovery-receipt.json', receipt)])
     return sha(receipt), proof['review']
+
+
+def only(folder, names):
+    mode = local(folder).stat()
+    require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.geteuid() and not mode.st_mode & 0o077)
+    require(not folder.is_relative_to('/data') and {p.name for p in folder.iterdir()} == names)
 
 
 def audit(kind, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_pin, cert_pin):
     """Re-open a completed rehearsal without a private key, import or write.
     Compare with separate, owner-verified pins. A local digest is not a signature.
     """
-    require(kind in ('browser', 'staging') and re.fullmatch('[a-f0-9]{64}', scope_pin))
-    name = 'verification.json' if kind == 'browser' else 'quarantine.sqlite'
-    for folder, names in ((sealed, {'archive.der', 'private-manifest.json'}),
-                          (isolated, {name, 'recovery-receipt.json'})):
-        mode = local(folder).stat()
-        require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.geteuid() and not mode.st_mode & 0o077)
-        require(not folder.is_relative_to('/data') and {p.name for p in folder.iterdir()} == names)
+    require(kind in RECOVERED and re.fullmatch('[a-f0-9]{64}', scope_pin))
+    name = RECOVERED[kind]
+    only(sealed, {'archive.der', 'private-manifest.json'})
+    only(isolated, {name, 'recovery-receipt.json'})
 
     def pinned_record(path, pin):
         raw = read(path, 65536)
@@ -333,12 +355,60 @@ def audit(kind, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_p
         'sourceSHA256': source_pin, 'cipherSHA256': m['cipherSHA256'], 'restoredSHA256': sha(raw),
         'evidenceSHA256': sha(pack(proof)), 'verifiedUTC': receipt['verifiedUTC'],
         'review': proof['review'], 'imported': False, 'sessionRestoreAllowed': False, 'replayAllowed': False}))
-    for timestamp in (m['sealedUTC'], receipt['verifiedUTC']):
-        require(dt.datetime.fromisoformat(timestamp).utcoffset() == dt.timedelta(0))
+    require(observation(receipt['verifiedUTC']) >= observation(m['sealedUTC']))
+    only(sealed, {'archive.der', 'private-manifest.json'})
+    only(isolated, {name, 'recovery-receipt.json'})
     require(read(isolated / name) == raw and read(sealed / 'archive.der') == blob)
     require(pinned_record(sealed / 'private-manifest.json', manifest_pin) == m
             and pinned_record(isolated / 'recovery-receipt.json', receipt_pin) == receipt)
     return proof['review']
+
+
+def bind_staging_version(sealed, isolated, manifest_pin, receipt_pin, record, record_pin):
+    """Only after audit(). Compare an independent, pinned B2 observation.
+    This neither contacts the provider nor proves authorization or retention.
+    """
+    def load(path, pin):
+        raw = read(path, 65536)
+        pinned(raw, pin)
+        return json.loads(raw, object_pairs_hook=single)
+
+    data = load(record, record_pin)
+    require(set(data) == {'bucket', 'file', 'expected', 'observedUTC'})
+    b, f, expected = data['bucket'], data['file'], data['expected']
+    require(set(expected) == {'accountId', 'bucketId', 'fileId', 'release', 'slot'})
+    for key in ('accountId', 'bucketId', 'fileId'):
+        value = expected[key]
+        require(isinstance(value, str) and value.strip() and f[key] == value)
+        if key != 'fileId':
+            require(b[key] == value)
+    require(b['bucketName'] == 'estockmerge-erp-staging-vault-8fb5301' and b['bucketType'] == 'allPrivate'
+            and b['lifecycleRules'] == [] and b['corsRules'] == [])
+    lock = b['fileLockConfiguration']
+    retention = f['fileRetention']
+    require(lock['isClientAuthorizedToRead'] is True and lock['value']['isFileLockEnabled'] is False
+            and lock['value']['defaultRetention'] == {'mode': None, 'period': None}
+            and retention['isClientAuthorizedToRead'] is True
+            and retention['value'] == {'mode': None, 'retainUntilTimestamp': None})
+    m = load(sealed / 'private-manifest.json', manifest_pin)
+    r = load(isolated / 'recovery-receipt.json', receipt_pin)
+    require(m['kind'] == r['kind'] == 'staging' and r['manifestSHA256'] == manifest_pin)
+    release, slot = expected['release'], expected['slot']
+    require(release in ('fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3', 'e8b8b8c4c09af05e50b3aed28fa4756bc3879a70')
+            and slot in ('daily', 'weekly'))
+    digest = m['cipherSHA256']
+    require(f['action'] == 'upload' and f['fileName'] == f'staging/sqlite-cms-v1/{release}/{slot}/{digest}.der')
+    require(type(f['contentLength']) is int and f['contentLength'] == m['cipherBytes'] and f['contentLength'] <= MAX)
+    require(type(f['uploadTimestamp']) is int and f['uploadTimestamp'] > 0)
+    uploaded = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(milliseconds=f['uploadTimestamp'])
+    # B2 timestamps have millisecond precision. A recovery predating upload
+    # cannot be evidence of a downloaded backup.
+    sealed_at = observation(m['sealedUTC'])
+    require(sealed_at.replace(microsecond=sealed_at.microsecond // 1000 * 1000) <= uploaded
+            <= observation(data['observedUTC']) <= observation(r['verifiedUTC']))
+    blob = read(sealed / 'archive.der')
+    pinned(blob, digest)
+    require(len(blob) == f['contentLength'] and r['cipherSHA256'] == digest)
 
 
 def offline():
@@ -354,17 +424,21 @@ def offline():
 def main(args):
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode and sys.version_info >= (3, 11))
     require(sys.platform == 'linux' and not os.getenv('RENDER') and not os.getenv('GBOS_DB_PATH'))
-    require(len(args) in (8, 10, 12) and args[0] == '--offline-reviewed')
+    require(len(args) in (8, 10, 12, 14) and args[0] == '--offline-reviewed')
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    if args[1] == 'audit':
+    if args[1] in ('audit', 'audit-b2'):
         # Bind the reviewed binary and the certificate as for recovery. No identity is needed.
-        _, _, kind, binary_pin, cert_file, cert_pin, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_pin = args
+        _, action, kind, binary_pin, cert_file, cert_pin, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_pin, *extra = args
+        require((action == 'audit' and not extra) or (action == 'audit-b2' and kind == 'staging' and len(extra) == 2))
         check_tool(binary_pin)
         pem = read(Path(cert_file), 65536, private=False)
         require(recipient(pem, cert_pin, False) != TEST_SPKI)
         offline()
         review = audit(kind, Path(sealed), Path(isolated), source_pin, manifest_pin, receipt_pin, scope_pin, cert_pin)
+        if action == 'audit-b2':
+            bind_staging_version(Path(sealed), Path(isolated), manifest_pin, receipt_pin, Path(extra[0]), extra[1])
+            print('B2_METADATA_MATCH_OFFLINE_ONLY')
         print('AUDIT', 'REVIEW_REQUIRED' if review else 'MATCHED_OFFLINE_ONLY')
         return 2 if review else 0
     _, action, kind, binary_pin, cert_file, cert_pin, source, source_pin, *extra = args

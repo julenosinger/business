@@ -47,9 +47,23 @@ export function inspect(path: string, validate: (ledger: LedgerState, entry: Led
     const ledger: LedgerState | null = raw === undefined ? null : JSON.parse(raw)
     if (raw !== undefined && !ledger) throw Error('missing_ledger')
     if (ledger) {
-      requireCheck(ledger?.orgId === expectedOrg && Array.isArray(ledger.journal))
-      requireCheck(new Set(ledger.journal.map((e) => e.id)).size === ledger.journal.length)
-      for (const e of ledger.journal) requireCheck(e.orgId === expectedOrg && validate(ledger, e).length === 0)
+      requireCheck(ledger.orgId === expectedOrg && Array.isArray(ledger.journal) && Array.isArray(ledger.events))
+      const unique = (ids: string[]) =>
+        ids.every((id) => typeof id === 'string' && id.trim().length > 0) && new Set(ids).size === ids.length
+      requireCheck(unique(ledger.journal.map((e) => e.id)) && unique(ledger.journal.map((e) => e.eventId)))
+      requireCheck(unique(ledger.events.map((e) => e.id)) && unique(ledger.events.map((e) => e.idempotencyKey)))
+      const posted = new Map(ledger.events.filter((e) => e.status === 'posted').map((e) => [e.id, e]))
+      for (const entry of ledger.journal) {
+        const event = posted.get(entry.eventId)
+        requireCheck(
+          event && event.journalEntryId === entry.id && event.idempotencyKey === entry.idempotencyKey &&
+          event.orgId === expectedOrg && entry.orgId === expectedOrg && event.currency === entry.currency &&
+          event.accountingDate === entry.accountingDate && event.environment === entry.environment &&
+          validate(ledger, entry).length === 0,
+        )
+        posted.delete(entry.eventId)
+      }
+      requireCheck(posted.size === 0)
     }
     requireCheck(!db.query('SELECT 1 FROM web_sessions WHERE org_id IS NOT ? LIMIT 1').get(expectedOrg))
     // Existing receipts remain evidence only. Never repair or replay them from inspection.

@@ -247,6 +247,8 @@ export function verify(raw, pin) {
     data,
     pending,
     rows,
+    // Internal comparison only. Do not emit tenant names or identifiers.
+    head: legacy ? null : { origin: m.origin, scope: m.scope, generation: m.generation, revision: m.revision },
     sourceSHA256: hash(raw),
     summaryChecks: checks,
     exportedAt: m.exportedAt,
@@ -314,6 +316,26 @@ function drill(v, path) {
 // An equal display label is insufficient. Require overlapping journal and payment evidence.
 export function compare(previous, current) {
   must(Date.parse(previous.exportedAt) < Date.parse(current.exportedAt))
+  if (previous.head) {
+    must(current.head && previous.head.origin === current.head.origin && previous.head.scope === current.head.scope)
+    must(current.head.generation >= previous.head.generation && current.head.revision >= previous.head.revision)
+  }
+  // Check all 36 components including non-list state and ordering. Absent
+  // evidence is unknown even when the later collection happens to be empty.
+  const components = {}
+  const priorRows = index(previous.rows, 'path')
+  const nextRows = index(current.rows, 'path')
+  must(priorRows.size === 36 && nextRows.size === 36)
+  for (const [name, before] of priorRows) {
+    const after = nextRows.get(name)
+    must(after)
+    components[name] = {
+      before: before.count,
+      after: after.count,
+      changed: before.count === null || after.count === null ? null :
+        before.count !== after.count || before.sha256 !== after.sha256,
+    }
+  }
   const a = previous.data,
     b = current.data
   const left = a.settings.aiWorkspaceId,
@@ -372,6 +394,7 @@ export function compare(previous, current) {
     current: current.summary,
     trackedPayments: oldOps.length,
     alignedPaymentReferences: matches.length,
+    components,
     delta,
   }
 }

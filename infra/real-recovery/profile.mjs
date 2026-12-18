@@ -109,15 +109,38 @@ export function browserEvidence(raw, pin) {
   }
 }
 
+// A v1 Settings download has no proof of the browser origin or of pending
+// receipts. Only preserve the original bytes, never normalize it into v2.
+export function legacyEvidence(raw, pin) {
+  const v = verify(raw, pin)
+  const item = JSON.parse(raw.toString('utf8'))
+  check(v.summary.status === 'LEGACY_PARTIAL' && item.app === 'global-business-os' &&
+    Object.keys(item).sort().join(',') === 'app,data,exportedAt,version' && v.rows.length === 36)
+  const { company, aiWorkspaceId } = v.data.settings
+  check(company.trim() && (aiWorkspaceId === undefined ||
+    (typeof aiWorkspaceId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(aiWorkspaceId))))
+  check(v.summary.pendingReceipts === null && v.summary.unknownCollections.includes('pending'))
+  return {
+    status: 'LEGACY_PARTIAL',
+    origin: null, revision: null, generation: null, exportedAt: v.exportedAt,
+    scopeSHA256: digest(['legacy-browser', 'local', company, aiWorkspaceId ?? null]),
+    rowsSHA256: v.summary.rowsSHA256,
+    counts: Object.fromEntries(v.rows.map(({ path, count }) => [path, count])),
+    missing: v.summary.unknownCollections,
+    stock: inventoryEvidence(v.data.products),
+    ...ledgerProof(v.data.ledger, 'local'),
+    review: true,
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const raw = readFileSync(0)
     const mode = process.argv[2]
-    check(raw.length > 0 && raw.length <= 100000000 && ['browser', 'ledger'].includes(mode))
-    const proof =
-      mode === 'browser'
-        ? browserEvidence(raw, process.argv[3])
-        : ledgerProof(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), 'estockmerge-staging')
+    check(raw.length > 0 && raw.length <= 100000000 && ['browser', 'ledger', 'legacy-browser'].includes(mode))
+    const proof = mode === 'ledger'
+      ? ledgerProof(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), 'estockmerge-staging')
+      : (mode === 'browser' ? browserEvidence : legacyEvidence)(raw, process.argv[3])
     process.stdout.write(JSON.stringify(proof))
   } catch {
     process.exitCode = 1

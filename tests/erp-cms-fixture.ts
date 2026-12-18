@@ -55,6 +55,14 @@ if (process.argv[2] === 'fixture') {
     origin: 'https://synthetic.invalid',
   })
   writeFileSync(join(root, 'browser.json'), file, { mode: 0o600, flag: 'wx' })
+  const legacy = structuredClone(d)
+  delete legacy.enterpriseReceipts
+  delete legacy.ledger.purchaseOrders
+  writeFileSync(
+    join(root, 'legacy.json'),
+    JSON.stringify({ app: 'global-business-os', version: 1, exportedAt: '2026-12-15T10:00:00.000Z', data: legacy }, null, 2),
+    { mode: 0o600, flag: 'wx' },
+  )
   initializeStaging(path)
   const live = new LedgerDb(path)
   try {

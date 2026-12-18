@@ -101,7 +101,8 @@ def test(directory, work):
     check((collision/outputs[1][0]).read_bytes() == b'other' and not (collision/outputs[0][0]).exists())
 
     snap = work / 'snapshot/staging.sqlite'
-    for kind, source in [('browser', work / 'browser.json'), ('staging', snap)]:
+    for kind, source in [('browser', work / 'browser.json'), ('staging', snap),
+                         ('legacy-browser', work / 'legacy.json')]:
         raw = cms.read(source)
         plain_pin = cms.sha(raw)
         sealed, dst = work / (kind + '-sealed'), work / (kind + '-new')
@@ -124,12 +125,22 @@ def test(directory, work):
         refused(lambda: cms.seal(kind, source, '0' * 64, pem, sealed))
         check(not sealed.exists())
         manifest_pin, review = cms.seal(kind, source, plain_pin, pem, sealed)
-        check(review is (kind == 'staging'))
+        if kind == 'legacy-browser':
+            check(review is True)
+            refused(lambda: cms.prove('browser', raw))
+        else:
+            check(review is (kind == 'staging'))
         original_manifest = cms.read(sealed/'private-manifest.json')
         check(cms.sha(original_manifest) == manifest_pin)
         m = json.loads(original_manifest)
         if kind == 'browser':
             check(len(m['evidence']['counts']) == 36 and m['evidence']['stock']['unknown'] == 0)
+            refused(lambda: cms.prove('legacy-browser', raw))
+        elif kind == 'legacy-browser':
+            check(m['evidence']['status'] == 'LEGACY_PARTIAL')
+            check(m['evidence']['revision'] is None and m['evidence']['origin'] is None)
+            check(len(m['evidence']['counts']) == 36 and m['evidence']['counts']['pending'] is None)
+            check(m['evidence']['counts']['enterpriseReceipts'] is None)
         else:
             check(m['evidence']['schema'] == 9 and m['evidence']['ledger']['unassigned'] == 1
                   and m['evidence']['ledger']['entries'] == 1 and m['evidence']['counts']['events'] == 1)
@@ -153,6 +164,16 @@ def test(directory, work):
             return cms.recover(kind, sealed, mp, sp, pem, key, dst)
         refused(lambda: recover(sp='0'*64))
         refused(lambda: recover(mp='1'*64))
+        extra_path = sealed/'archive.der-wal'
+        extra_path.touch()
+        refused(recover)
+        extra_path.unlink()
+        for when in ['2999-01-01T00:00:00+00:00', '2020-01-01T00:00:00']:
+            changed = cms.pack({**m, 'sealedUTC': when})
+            (sealed/'private-manifest.json').write_bytes(changed)
+            refused(lambda: recover(mp=cms.sha(changed)))
+            check(not dst.exists())
+        (sealed/'private-manifest.json').write_bytes(original_manifest)
         (sealed/'archive.der').write_bytes(substituted)
         refused(recover)
         (sealed/'private-manifest.json').write_bytes(cms.pack({**m, 'cipherSHA256': cms.sha(substituted)}))
@@ -176,7 +197,8 @@ print(*c.recover(kind,c.Path(path),mp,sp,os.pread(int(pemfd),4096,0),int(keyfd),
         receipt = json.loads(cms.read(dst/'recovery-receipt.json'))
         check(not receipt['replayAllowed'] and not receipt['imported'] and not receipt['sessionRestoreAllowed'])
         check(receipt['sourceSHA256'] == receipt['restoredSHA256'] == plain_pin)
-        file = dst / ('verification.json' if kind == 'browser' else 'quarantine.sqlite')
+        file = dst / {'browser': 'verification.json', 'staging': 'quarantine.sqlite',
+                      'legacy-browser': 'legacy-partial.json'}[kind]
         check(cms.read(file) == raw == cms.read(source))
         refused(recover)
         check(cms.read(file) == raw)
@@ -190,6 +212,54 @@ print(*c.recover(kind,c.Path(path),mp,sp,os.pread(int(pemfd),4096,0),int(keyfd),
             return cms.audit(kind, sealed, dst, **options)
 
         check(audit() is review)
+        # Public fixture metadata only. No network request or claim about a real provider account.
+        if kind == 'staging':
+            when = cms.observation(m['sealedUTC'])
+            epoch = cms.dt.datetime(1970, 1, 1, tzinfo=cms.dt.timezone.utc)
+            ms = (when - epoch) // cms.dt.timedelta(milliseconds=1)
+            release = 'fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3'
+            ids = dict(accountId='example', bucketId='example-bucket')
+            expected = dict(**ids, fileId='example-version', release=release, slot='daily')
+            bucket = dict(**ids, bucketName='estockmerge-erp-staging-vault-8fb5301', bucketType='allPrivate',
+                          lifecycleRules=[], corsRules=[], fileLockConfiguration=dict(isClientAuthorizedToRead=True,
+                              value=dict(isFileLockEnabled=False, defaultRetention=dict(mode=None, period=None))))
+            meta = dict(**ids, fileId='example-version', action='upload', uploadTimestamp=ms, contentLength=len(blob),
+                        fileName=f"staging/sqlite-cms-v1/{release}/daily/{m['cipherSHA256']}.der",
+                        fileRetention=dict(isClientAuthorizedToRead=True, value=dict(mode=None, retainUntilTimestamp=None)))
+            path = work/'b2-version.json'
+
+            def version(bucket_patch=None, file_patch=None, bad_pin=False):
+                content = cms.pack(dict(expected=expected, bucket={**bucket, **(bucket_patch or {})},
+                                        file={**meta, **(file_patch or {})}, observedUTC=m['sealedUTC']))
+                path.write_bytes(content)
+                path.chmod(0o600)
+                cms.bind_staging_version(sealed, dst, manifest_pin, cms.sha(receipt_raw), path,
+                                         '0' * 64 if bad_pin else cms.sha(content))
+
+            check(version() is None)
+            refused(lambda: version(bad_pin=True))
+            for patch_b in [dict(bucketType='allPublic'), dict(bucketName='other'), dict(bucketId='different'),
+                            dict(lifecycleRules=[{}]), dict(corsRules=[{}]),
+                            dict(fileLockConfiguration=dict(isClientAuthorizedToRead=False))]:
+                refused(lambda: version(bucket_patch=patch_b))
+            for patch_f in [dict(contentLength=len(blob)-1), dict(uploadTimestamp=ms-1), dict(uploadTimestamp=ms+1),
+                            dict(accountId='other'), dict(fileId='other'), dict(fileName='staging/staging.sqlite'),
+                            dict(action='hide'), dict(fileRetention=dict(isClientAuthorizedToRead=False))]:
+                refused(lambda: version(file_patch=patch_f))
+        else:
+            # Never accept an owner browser export as a Staging database.
+            check(m['kind'] != 'staging')
+        early = cms.pack({**receipt, 'verifiedUTC': '2000-01-01T00:00:00+00:00'})
+        receipt_file.write_bytes(early)
+        refused(lambda: audit(receipt_pin=cms.sha(early)))
+        future = cms.pack({**receipt, 'verifiedUTC': '2999-01-01T00:00:00+00:00'})
+        receipt_file.write_bytes(future)
+        refused(lambda: audit(receipt_pin=cms.sha(future)))
+        receipt_file.write_bytes(receipt_raw)
+        extra = sealed/'unexpected'
+        extra.touch()
+        refused(audit)
+        extra.unlink()
         for field in ('scope_pin', 'source_pin', 'manifest_pin', 'receipt_pin', 'cert_pin'):
             refused(lambda: audit(**{field: '0' * 64}))
         forged = cms.pack({**receipt, 'replayAllowed': True})
@@ -223,4 +293,4 @@ if __name__ == '__main__':
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='erp-cms-test-') as temp:
         test(Path(sys.argv[1]).resolve(), Path(temp))
-    print(f'{checks} checks. Public vectors only. Browser, WAL, independent process, fresh SQLite, tamper and mismatch OK.')
+print(f'{checks} checks. Public vectors only. Browser, mandatory legacy quarantine, WAL, independent process, fresh SQLite, synthetic B2 metadata, tamper and mismatch OK.')
