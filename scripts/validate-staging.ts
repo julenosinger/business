@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { build } from 'esbuild'
@@ -34,6 +34,9 @@ const { Miniflare } = (await import(process.env.MINIFLARE_MODULE || 'miniflare')
 }
 const root = await mkdtemp(join(tmpdir(), 'erp-staging-'))
 const release = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+const paired = process.argv.includes('--preview-pair')
+const backendRelease = paired ? 'fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3' : release
+const cwd = paired ? join(root, 'backend') : process.cwd()
 const origin = 'https://rc.estockmerge-erp-staging.pages.dev'
 const backend = 'https://estockmerge-bun-staging.onrender.com'
 const org = 'estockmerge-staging'
@@ -59,7 +62,7 @@ const env = {
   GBOS_ALLOWED_ORIGIN: origin,
   GBOS_DEPLOYMENT: 'staging',
   GBOS_API_TOKEN: token,
-  GBOS_RELEASE: release,
+  GBOS_RELEASE: backendRelease,
   GBOS_ORG_ID: org,
   GBOS_COOKIE_SECURE: '1',
   GBOS_DB_PATH: join(root, 'staging.sqlite'),
@@ -71,7 +74,7 @@ let child: import('node:child_process').ChildProcess,
   worker: LocalRuntime | undefined,
   http: import('node:http').Server | undefined
 async function start() {
-  const service = spawn('bun', ['server/index.ts'], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  const service = spawn('bun', ['server/index.ts'], { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] })
   child = service
   const port = await new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(Error('Bun startup timeout')), 15000)
@@ -98,7 +101,17 @@ async function stop() {
 }
 let rejectedEgress = 0
 try {
-  execFileSync('bun', ['server/staging.ts', 'init'], { env })
+  if (paired) {
+    // Run the unmodified server from the live commit in a disposable directory.
+    assert.equal(execFileSync('git', ['rev-parse', backendRelease + '^{tree}'], {encoding:'utf8'}).trim(),
+      'd256a7385f342ab1519dfefa3d30ba0aa6386982')
+    await mkdir(cwd)
+    execFileSync('git', ['archive', '--output=' + join(root, 'source.tar'), backendRelease])
+    execFileSync('tar', ['-xf', join(root, 'source.tar'), '-C', cwd])
+    await symlink(join(process.cwd(), 'node_modules'), join(cwd, 'node_modules'), 'dir')
+    execFileSync('node', ['infra/erp-preview/compile.mjs', root])
+  }
+  execFileSync('bun', ['server/staging.ts', 'init'], { cwd, env })
   await start()
   const { outputFiles } = await build({
     stdin: {
@@ -113,7 +126,7 @@ try {
   })
   const runtime = new Miniflare({
     modules: true,
-    script: outputFiles[0].text,
+    script: paired ? await readFile(join(root, '_worker.js'), 'utf8') : outputFiles[0].text,
     compatibilityDate: '2025-04-01',
     d1Databases: ['AI_ENTERPRISE_DB'],
     d1Persist: join(root, 'd1'),
@@ -166,8 +179,8 @@ try {
     }
   const monitor = await readFile('infra/erp-staging/observe.sql', 'utf8')
   assert.equal(await db.prepare(monitor).first('alarm'), 0)
-  console.log('Local workerd contracts', (await verifyRoutes(release, api)).evidence)
-  assert.equal((await (await api('health')).json()).release, release)
+  console.log('Local workerd contracts', release, backendRelease, (await verifyRoutes(release, api, paired)).evidence)
+  assert.equal((await (await api('health')).json()).release, backendRelease)
   assert.equal((await api('ledger')).status, 401)
   assert.equal((await api('operations/status')).status, 401)
   assert.equal((await api('chat/status')).status, 200)
@@ -196,6 +209,7 @@ try {
   const chat = await (await api('chat/status', null, cookie)).json()
   assert.equal(chat.authenticated, true)
   assert.equal(chat.provider, null)
+  if (paired) assert.equal((chat.workspace as unknown as {renewSession: boolean}).renewSession, false)
   assert.equal((await api('ledger', null, cookie)).status, 403)
   assert.equal((await api('operations/status', null, cookie)).status, 403)
   assert.equal((await api('copilot/chat', { message: 'should never dispatch' }, cookie)).status, 403)

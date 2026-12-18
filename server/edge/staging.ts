@@ -1,4 +1,5 @@
 import { stagingBackend, stagingOrganization, stagingOrigin } from '../../src/lib/staging-realm'
+import { record } from '../../src/lib/ai-contract'
 import { verifiedPrincipal } from './enterprise'
 import type { CopilotEnv } from './copilot'
 import { EdgeError, readLimited, sha } from './june'
@@ -23,7 +24,10 @@ const posts = [
   '/api/ai/approve-local',
   '/api/copilot/chat',
 ]
-export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fetch): Promise<Response> {
+// Only the isolated rc worker passes its own build-time commit. The standard
+// Pages entry continues to require identical Bun and Pages releases.
+export const previewBunRelease = 'fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3'
+export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fetch, pairedBuild?: string): Promise<Response> {
   const url = new URL(req.url),
     path = url.pathname
   const security = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }
@@ -37,6 +41,7 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
     !/^[A-Za-z0-9_-]{43,128}$/.test(key) ||
     !release ||
     !/^[a-f0-9]{40}$/.test(release) ||
+    (pairedBuild !== undefined && pairedBuild !== release) ||
     env.AI_ENTERPRISE_ORIGIN !== stagingOrigin ||
     !db ||
     env.GBOS_STAGING_BACKEND_ORIGIN !== stagingBackend ||
@@ -68,8 +73,9 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
       .filter((s) => s.startsWith('gbos_session=')) ?? []
   if (cookies.length > 1 || (cookies.length && !/^gbos_session=[A-Za-z0-9_-]{43}$/.test(cookies[0])))
     return fail(401, 'unauthorized')
-  const bridge = { 'x-gbos-expected-deployment': 'staging', 'x-gbos-release': release, 'x-gbos-staging-key': key }
-  const headers = { ...security, 'x-gbos-pages-release': release, 'content-type': 'application/json' }
+  const bunRelease = pairedBuild === undefined ? release : previewBunRelease
+  const bridge = { 'x-gbos-expected-deployment': 'staging', 'x-gbos-release': bunRelease, 'x-gbos-staging-key': key }
+  const headers = { ...security, 'x-gbos-pages-release': release, 'x-gbos-backend-release': bunRelease, 'content-type': 'application/json' }
   try {
     const identity = await db
       .prepare(
@@ -92,7 +98,7 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
     }
     if (
       health.service !== 'gbos-bun' ||
-      health.release !== release ||
+      health.release !== bunRelease ||
       health.deployment !== 'staging' ||
       health.database !== 'file'
     )
@@ -121,7 +127,20 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
         throw err
       }
     }
+    // The live #31 handler predates the strict login schema. Forward exactly
+    // the ERP password, never browser-supplied permissions or identity.
+    let loginBody: string | undefined
     if (path === '/api/auth/login') {
+      let input: unknown
+      try {
+        input = JSON.parse(await readLimited(req.body, 8192))
+      } catch (error) {
+        if (error instanceof EdgeError) throw error
+        return fail(400, 'invalid_input')
+      }
+      if (!record(input) || Object.keys(input).length !== 1 || typeof input.secret !== 'string')
+        return fail(400, 'invalid_input')
+      loginBody = JSON.stringify({ secret: input.secret })
       const bucket = await sha('staging:' + (req.headers.get('cf-connecting-ip') || 'unknown'))
       const minute = Math.floor(Date.now() / 60000)
       const result = await db
@@ -150,7 +169,7 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
         ? undefined
         : path === '/api/auth/logout' && !req.body
           ? '{}'
-          : await readLimited(req.body, 8192)
+          : loginBody ?? await readLimited(req.body, 8192)
     const response = await send(stagingBackend + path + (path === '/api/chat/status' ? '?workspace=2' : ''), {
       method: req.method,
       headers: h,
@@ -171,7 +190,26 @@ export async function stagingApi(req: Request, env: CopilotEnv, send: typeof fet
         return fail(502, 'invalid_session_cookie')
       out.set('set-cookie', session)
     }
-    return Response.json(await response.json(), { status: response.status, headers: out })
+    const data: unknown = await response.json()
+    if (pairedBuild && path === '/api/chat/status' && response.ok) {
+      if (!record(data) || data.provider !== null) return fail(502, 'invalid_backend_response')
+      if (data.authenticated === true) {
+        const w = data.workspace
+        if (!record(w) || w.organizationId !== stagingOrganization || w.workspaceId !== stagingOrganization ||
+            typeof w.sessionView !== 'string' || !/^[0-9a-f]{24}$/.test(w.sessionView) || !cookies.length)
+          return fail(403, 'forbidden')
+        // #31 does not send the renewal hint. Resolve expiry with the SAME
+        // HttpOnly cookie and live permissions. Never renew on a status GET.
+        if (w.canChat === true) {
+          const p = await verifiedPrincipal(req, send, stagingBackend, stagingOrigin, 'staging', bridge)
+          if (p.org !== stagingOrganization) return fail(403, 'forbidden')
+          w.renewSession = p.expires - Date.now() < 300000
+        }
+      } else if (data.authenticated !== false || data.workspace !== undefined) {
+        return fail(502, 'invalid_backend_response')
+      }
+    }
+    return Response.json(data, { status: response.status, headers: out })
   } catch (err) {
     if (err instanceof EdgeError) return fail(err.status, err.code)
     return fail(err instanceof Error && err.name === 'TimeoutError' ? 504 : 503, 'staging_dependency_unavailable')

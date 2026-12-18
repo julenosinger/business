@@ -15,6 +15,12 @@ export function PreservationPanel({ data }: { data: AppData }) {
   const [notice, setNotice] = useState('')
   const [source, setSource] = useState({ data, view })
   const active = useRef<AbortController | null>(null)
+  // A link to this section only scrolls. Never read or download a copy on navigation.
+  useLayoutEffect(() => {
+    if (location.hash !== '#backup') return
+    const frame = requestAnimationFrame(() => document.getElementById('backup')?.scrollIntoView({ block: 'center' }))
+    return () => cancelAnimationFrame(frame)
+  }, [])
   useLayoutEffect(() => {
     const controller = new AbortController()
     active.current = controller
@@ -79,6 +85,7 @@ export function PreservationPanel({ data }: { data: AppData }) {
   }
   return (
     <section
+      id="backup"
       className="mt-5 space-y-3 border-t border-line pt-4 text-sm"
       aria-label={t('Preservação local', 'Local preservation')}
     >

@@ -1,4 +1,5 @@
 import { useErpView } from '@/components/ErpSession'
+import { stagingHost } from '@/lib/staging-realm'
 import { conversationOrg, historyScope } from '@/lib/june-contract'
 import {dataScope,questionTool} from '@/lib/enterprise/intelligence'
 import { readState } from '@/lib/erp-persistence'
@@ -288,6 +289,12 @@ function Copilot() {
           <div className="min-w-0 flex-1">
             <h1 className="display truncate text-sm font-semibold sm:text-base">eStockMerge Copilot</h1>
             <p className="truncate text-[11px] text-subtle">{statusSub}</p>
+            {stagingHost() && status.june?.state === 'authentication_required' && (
+              <p className="text-[11px] text-muted">{t('Use “Entrar no ERP” no topo da página.', 'Use “Sign in to ERP” at the top.')}</p>
+            )}
+            {stagingHost() && status.june?.state === 'policy_required' && (
+              <p className="text-[11px] text-muted">{t('Preview · June sem verba. Ferramentas conforme permissões.', 'Preview · June has no budget. Tools follow ERP permissions.')}</p>
+            )}
           </div>
           <span className="hidden sm:inline-flex">
             <Badge tone={status.kind === 'ready' && !otherOrg ? 'ok' : 'warn'}>{statusLabel}</Badge>
