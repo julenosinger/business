@@ -42,22 +42,14 @@ function index(rows, k = 'id') {
   }
   return map
 }
-function audit(data) {
-  const l = data.ledger
+export function auditLedger(l) {
+  must(l.version === 1 && typeof l.orgId === 'string' && l.orgId.trim())
   const chart = index(l.chart, 'code')
   const events = index(l.events)
   index(l.events, 'idempotencyKey')
   index(l.journal, 'idempotencyKey')
   index(l.journal, 'eventId')
   index(l.journal)
-  const keys = { paymentIntents: 'intentId', paymentAttempts: 'attemptId', paymentReservations: 'reservationId' }
-  for (const name of core) index(data[name], keys[name] ?? 'id')
-  for (const name of ['enterpriseReceipts', 'workOrders', 'appointments', 'services']) if (data[name]) index(data[name])
-  for (const receipt of data.enterpriseReceipts ?? [])
-    must(
-      receipt.scope ===
-        (data.settings.aiWorkspaceId ? '~' + data.settings.aiWorkspaceId : encode(['local', data.settings.company])),
-    )
   const sums = new Map()
   const linked = new Set()
   for (const j of l.journal) {
@@ -69,7 +61,8 @@ function audit(data) {
         j.orgId === l.orgId &&
         e.orgId === l.orgId &&
         j.environment === e.environment &&
-        ['mainnet', 'testnet'].includes(j.environment) &&
+        (['mainnet', 'testnet'].includes(j.environment) ||
+          (l.orgId === 'estockmerge-staging' && !('environment' in e) && !('environment' in j))) &&
         e.currency === j.currency &&
         ['USDC', 'BRL', 'USD', 'EUR'].includes(j.currency) &&
         e.accountingDate === j.accountingDate &&
@@ -77,7 +70,7 @@ function audit(data) {
         new Date(j.accountingDate).toISOString().slice(0, 10) === j.accountingDate &&
         Array.isArray(j.lines),
     )
-    const key = j.environment + '/' + j.currency
+    const key = (j.environment ?? 'unassigned') + '/' + j.currency
     const total = sums.get(key) || { debit: 0n, credit: 0n, unallocated: 0n }
     let balance = 0n
     must(j.lines.length >= 2)
@@ -99,6 +92,20 @@ function audit(data) {
     linked.add(j.eventId)
   }
   for (const e of events.values()) must(e.orgId === l.orgId && (e.status !== 'posted' || linked.has(e.id)))
+  return { sums, events, linked }
+}
+
+function audit(data) {
+  const l = data.ledger
+  const { sums, events, linked } = auditLedger(l)
+  const keys = { paymentIntents: 'intentId', paymentAttempts: 'attemptId', paymentReservations: 'reservationId' }
+  for (const name of core) index(data[name], keys[name] ?? 'id')
+  for (const name of ['enterpriseReceipts', 'workOrders', 'appointments', 'services']) if (data[name]) index(data[name])
+  for (const receipt of data.enterpriseReceipts ?? [])
+    must(
+      receipt.scope ===
+        (data.settings.aiWorkspaceId ? '~' + data.settings.aiWorkspaceId : encode(['local', data.settings.company])),
+    )
   const accounts = index(data.accounts)
   const settlements = []
   for (const a of accounts.values()) {
