@@ -2,6 +2,7 @@
 Only local files and local pinned programs. No cloud client, key generation, DB writer or import.
 An independently held receipt digest is mandatory: any holder of a public cert can encrypt.
 """
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import json
@@ -75,19 +76,44 @@ def publish(dest, files):
     require(parent.stat().st_uid == os.geteuid() and not parent.stat().st_mode & 0o077)
     require(re.fullmatch('[A-Za-z0-9_-]{1,72}', dest.name))
     dest.mkdir(mode=0o700, parents=False, exist_ok=False)
-    for name, raw in files:
-        file = dest / name
-        with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as out:
+    # Never expose an unfinished plaintext file under any name. The selected
+    # private filesystem must support anonymous files and no-replace links.
+    with ExitStack() as stack:
+        def directory(path):
+            fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+            stack.callback(os.close, fd)
+            return fd
+
+        dfd, pfd = directory(dest), directory(parent)
+        ready = []
+        for name, raw in files:
+            require(name in ('archive.der', 'private-manifest.json', 'verification.json',
+                             'quarantine.sqlite', 'recovery-receipt.json'))
+            fd = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dfd)
+            out = stack.enter_context(os.fdopen(fd, 'w+b'))
             require(out.write(raw) == len(raw))
             out.flush()
-            os.fsync(out.fileno())
-        require(read(file) == raw)
-    for directory in (dest, parent):
-        fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-        try:
             os.fsync(fd)
-        finally:
-            os.close(fd)
+            out.seek(0)
+            require(out.read(len(raw) + 1) == raw)
+            ready.append((fd, name, raw))
+        require(not os.listdir(dfd))
+        published = []
+        try:
+            for fd, name, raw in ready:
+                os.link(f'/proc/self/fd/{fd}', name, dst_dir_fd=dfd, follow_symlinks=True)
+                published.append((fd, name))
+                require(read(dest / name) == raw)
+            os.fsync(dfd)
+            os.fsync(pfd)
+        except BaseException:
+            # Never touch pre-existing files or a substituted directory entry.
+            for fd, name in reversed(published):
+                current = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if os.path.samestat(current, os.fstat(fd)):
+                    os.unlink(name, dir_fd=dfd)
+            os.fsync(dfd)
+            raise
 
 
 def run(args, data=b'', fds=()):
@@ -270,6 +296,51 @@ def recover(kind, path, manifest_pin, source_pin, pem, private_fd, destination):
     return sha(receipt), proof['review']
 
 
+def audit(kind, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_pin, cert_pin):
+    """Re-open a completed rehearsal without a private key, import or write.
+    Compare with separate, owner-verified pins. A local digest is not a signature.
+    """
+    require(kind in ('browser', 'staging') and re.fullmatch('[a-f0-9]{64}', scope_pin))
+    name = 'verification.json' if kind == 'browser' else 'quarantine.sqlite'
+    for folder, names in ((sealed, {'archive.der', 'private-manifest.json'}),
+                          (isolated, {name, 'recovery-receipt.json'})):
+        mode = local(folder).stat()
+        require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.geteuid() and not mode.st_mode & 0o077)
+        require(not folder.is_relative_to('/data') and {p.name for p in folder.iterdir()} == names)
+
+    def pinned_record(path, pin):
+        raw = read(path, 65536)
+        pinned(raw, pin)
+        item = json.loads(raw, object_pairs_hook=single)
+        require(raw == pack(item))
+        return item
+
+    m = pinned_record(sealed / 'private-manifest.json', manifest_pin)
+    receipt = pinned_record(isolated / 'recovery-receipt.json', receipt_pin)
+    require(m['format'] == FORMAT and m['profile'] == PROFILE and m['kind'] == kind
+            and m['sourceSHA256'] == source_pin and m['evidence']['scopeSHA256'] == scope_pin
+            and m['recipientDER'] == cert_pin)
+    blob = read(sealed / 'archive.der')
+    pinned(blob, m['cipherSHA256'])
+    require(len(blob) == m['cipherBytes'])
+    check_cms(blob, m['sourceBytes'])
+    raw = read(isolated / name)
+    pinned(raw, source_pin)
+    proof = prove(kind, raw)
+    require(len(raw) == m['sourceBytes'] and pack(proof) == pack(m['evidence']))
+    require(pack(receipt) == pack({
+        'format': 'eStockMerge-recovery-v1', 'kind': kind, 'manifestSHA256': manifest_pin,
+        'sourceSHA256': source_pin, 'cipherSHA256': m['cipherSHA256'], 'restoredSHA256': sha(raw),
+        'evidenceSHA256': sha(pack(proof)), 'verifiedUTC': receipt['verifiedUTC'],
+        'review': proof['review'], 'imported': False, 'sessionRestoreAllowed': False, 'replayAllowed': False}))
+    for timestamp in (m['sealedUTC'], receipt['verifiedUTC']):
+        require(dt.datetime.fromisoformat(timestamp).utcoffset() == dt.timedelta(0))
+    require(read(isolated / name) == raw and read(sealed / 'archive.der') == blob)
+    require(pinned_record(sealed / 'private-manifest.json', manifest_pin) == m
+            and pinned_record(isolated / 'recovery-receipt.json', receipt_pin) == receipt)
+    return proof['review']
+
+
 def offline():
     # Additional interlock only. The owner must also verify physical and storage isolation.
     ports = list(Path('/sys/class/net').iterdir())
@@ -283,9 +354,19 @@ def offline():
 def main(args):
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode and sys.version_info >= (3, 11))
     require(sys.platform == 'linux' and not os.getenv('RENDER') and not os.getenv('GBOS_DB_PATH'))
-    require(len(args) in (8, 10) and args[0] == '--offline-reviewed')
+    require(len(args) in (8, 10, 12) and args[0] == '--offline-reviewed')
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args[1] == 'audit':
+        # Bind the reviewed binary and the certificate as for recovery. No identity is needed.
+        _, _, kind, binary_pin, cert_file, cert_pin, sealed, isolated, source_pin, manifest_pin, receipt_pin, scope_pin = args
+        check_tool(binary_pin)
+        pem = read(Path(cert_file), 65536, private=False)
+        require(recipient(pem, cert_pin, False) != TEST_SPKI)
+        offline()
+        review = audit(kind, Path(sealed), Path(isolated), source_pin, manifest_pin, receipt_pin, scope_pin, cert_pin)
+        print('AUDIT', 'REVIEW_REQUIRED' if review else 'MATCHED_OFFLINE_ONLY')
+        return 2 if review else 0
     _, action, kind, binary_pin, cert_file, cert_pin, source, source_pin, *extra = args
     require((action == 'seal' and not extra) or (action == 'recover' and len(extra) == 2))
     check_tool(binary_pin)

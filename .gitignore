@@ -27,3 +27,17 @@ identity.txt
 recipient.txt
 *.age
 *.agekey
+
+# Offline verification outputs, private receipts and recovery identities
+estockmerge-*.json
+archive.der
+private-manifest.json
+recovery-receipt.json
+verification.json
+records.json
+verified.json
+pending-evidence.json
+*.pfx
+*.p12
+*.pem
+*.key

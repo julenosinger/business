@@ -5,8 +5,15 @@ import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
-const approved = ['fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3', '8fb5301100a651fb42c7adc6683ae6d8d8d17a3b']
+// Read-only inspection of the live baseline and reviewed releases, never permission to deploy.
+const approved = [
+  'fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3',
+  '8fb5301100a651fb42c7adc6683ae6d8d8d17a3b',
+  'e8b8b8c4c09af05e50b3aed28fa4756bc3879a70',
+]
+const schema9 = '7b031f2f8a45dcc5cde308b797d5b1ca2cf3767a750e8d8160f7a8b995330447'
 const expectedOrg = 'estockmerge-staging'
 function requireCheck(value: unknown) {
   if (!value) throw Error('inspection_failed')
@@ -29,6 +36,10 @@ export function inspect(path: string, validate: (ledger: LedgerState, entry: Led
       db.query('SELECT version FROM schema_migrations ORDER BY version').values().flat().join(',') ===
         '1,2,3,4,5,6,7,8,9',
     )
+    const ddl = db
+      .query("SELECT type,name,sql FROM sqlite_schema WHERE substr(name,1,7)<>'sqlite_' ORDER BY type,name")
+      .values()
+    requireCheck(createHash('sha256').update(JSON.stringify(ddl)).digest('hex') === schema9)
     requireCheck(scalar('SELECT org FROM staging_identity WHERE id=1') === expectedOrg)
     requireCheck(!db.query('SELECT 1 FROM orgs WHERE org_id<>? LIMIT 1').get(expectedOrg))
     requireCheck(scalar('PRAGMA integrity_check') === 'ok' && !db.query('PRAGMA foreign_key_check').get())
@@ -40,7 +51,26 @@ export function inspect(path: string, validate: (ledger: LedgerState, entry: Led
       requireCheck(new Set(ledger.journal.map((e) => e.id)).size === ledger.journal.length)
       for (const e of ledger.journal) requireCheck(e.orgId === expectedOrg && validate(ledger, e).length === 0)
     }
-    requireCheck(!db.query('SELECT 1 FROM web_sessions WHERE org_id<>? LIMIT 1').get(expectedOrg))
+    requireCheck(!db.query('SELECT 1 FROM web_sessions WHERE org_id IS NOT ? LIMIT 1').get(expectedOrg))
+    // Existing receipts remain evidence only. Never repair or replay them from inspection.
+    requireCheck(!scalar(
+      'SELECT 1 FROM settlements GROUP BY chain_id,lower(tx_hash),lower(transfer_to),amount_minor HAVING count(*)>1 LIMIT 1',
+    ))
+    if (!ledger) requireCheck(!scalar('SELECT 1 FROM settlements LIMIT 1'))
+    const events = new Map((ledger?.events ?? []).map((event) => [event.id, event]))
+    requireCheck(events.size === (ledger?.events.length ?? 0))
+    for (const row of db.query('SELECT event_id,idempotency_key,status,payload_json FROM events').iterate()) {
+      const { event_id, idempotency_key, status, payload_json } = row as Record<string, string>
+      const event = events.get(event_id)
+      requireCheck(
+        event?.orgId === expectedOrg &&
+          event.idempotencyKey === idempotency_key &&
+          event.status === status &&
+          isDeepStrictEqual(event, JSON.parse(payload_json)),
+      )
+      events.delete(event_id)
+    }
+    requireCheck(events.size === 0)
     const digest = createHash('sha256')
     const counts: Record<string, number> = {}
     for (const name of [
@@ -61,6 +91,12 @@ export function inspect(path: string, validate: (ledger: LedgerState, entry: Led
       // Hash storage-typed rows in deterministic order, independent of VACUUM rowid changes.
       const cols = db.query('PRAGMA table_info(' + name + ')').values()
       requireCheck(cols.length > 0 && cols.every((c) => /^[a-zA-Z0-9_]+$/.test(String(c[1]))))
+      // checkout_tokens carries no tenant column. All scoped tables must match the same realm.
+      if (name !== 'checkout_tokens') {
+        const scope = cols.filter((c) => ['org', 'org_id', 'organization_id'].includes(String(c[1])))
+        requireCheck(scope.length === 1)
+        requireCheck(!db.query('SELECT 1 FROM ' + name + ' WHERE ' + scope[0][1] + ' IS NOT ? LIMIT 1').get(expectedOrg))
+      }
       const fields = cols.map((c) => 'typeof("' + c[1] + '"),hex("' + c[1] + '")').join(',')
       const rows: string[] = []
       for (const row of db.query('SELECT ' + fields + ' FROM ' + name).iterate())

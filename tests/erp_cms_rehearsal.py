@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / 'infra/real-recovery'))
@@ -67,6 +68,38 @@ def test(directory, work):
                        cwd=BASE, env={'PATH': os.environ['PATH']}, check=True, timeout=30,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     bun('fixture')
+    # Failure after data but before receipt, and a competitor claiming the name.
+    # Only anonymous file descriptors exist until all data has synced.
+    outputs = [('verification.json', b'fixture'), ('recovery-receipt.json', b'proof')]
+    full_disk = work/'disk-full'
+    with patch.object(cms.os, 'fsync', side_effect=[None, ValueError('disk')]):
+        refused(lambda: cms.publish(full_disk, outputs))
+    check(not list(full_disk.iterdir()))
+    stopped = work/'interrupt'
+    real_link = os.link
+
+    def interrupt(src, target, **kwargs):
+        if target == outputs[1][0]:
+            raise KeyboardInterrupt()
+        return real_link(src, target, **kwargs)
+
+    with patch.object(cms.os, 'link', side_effect=interrupt):
+        try:
+            cms.publish(stopped, outputs)
+            raise AssertionError('interrupted')
+        except KeyboardInterrupt:
+            check(not list(stopped.iterdir()))
+    collision = work/'collision'
+
+    def race(src, target, **kwargs):
+        if target == outputs[1][0]:
+            (collision/target).write_bytes(b'other')
+        return real_link(src, target, **kwargs)
+
+    with patch.object(cms.os, 'link', side_effect=race):
+        refused(lambda: cms.publish(collision, outputs))
+    check((collision/outputs[1][0]).read_bytes() == b'other' and not (collision/outputs[0][0]).exists())
+
     snap = work / 'snapshot/staging.sqlite'
     for kind, source in [('browser', work / 'browser.json'), ('staging', snap)]:
         raw = cms.read(source)
@@ -147,6 +180,33 @@ print(*c.recover(kind,c.Path(path),mp,sp,os.pread(int(pemfd),4096,0),int(keyfd),
         check(cms.read(file) == raw == cms.read(source))
         refused(recover)
         check(cms.read(file) == raw)
+        receipt_file = dst/'recovery-receipt.json'
+        receipt_raw = cms.read(receipt_file)
+
+        def audit(**overrides):
+            options = dict(source_pin=plain_pin, manifest_pin=manifest_pin, receipt_pin=cms.sha(receipt_raw),
+                           scope_pin=m['evidence']['scopeSHA256'], cert_pin=pin)
+            options.update(overrides)
+            return cms.audit(kind, sealed, dst, **options)
+
+        check(audit() is review)
+        for field in ('scope_pin', 'source_pin', 'manifest_pin', 'receipt_pin', 'cert_pin'):
+            refused(lambda: audit(**{field: '0' * 64}))
+        forged = cms.pack({**receipt, 'replayAllowed': True})
+        receipt_file.write_bytes(forged)
+        refused(lambda: audit(receipt_pin=cms.sha(forged)))
+        receipt_file.write_bytes(receipt_raw)
+        file.write_bytes(raw[:-1])
+        refused(audit)
+        file.write_bytes(raw)
+        sidecar = dst/(file.name + '-wal')
+        sidecar.touch()
+        refused(audit)
+        sidecar.unlink()
+        (sealed/'archive.der').write_bytes(substituted)
+        refused(audit)
+        (sealed/'archive.der').write_bytes(blob)
+        check(audit() is review and cms.read(source) == raw and cms.read(file) == raw)
         if kind == 'browser':
             cms.run([Path(cms.shutil.which('node')).resolve(), BASE/'infra/real-recovery/conferir.mjs',
                      'drill', file, plain_pin, work/'review'])

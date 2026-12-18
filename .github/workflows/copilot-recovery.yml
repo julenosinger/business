@@ -1,14 +1,47 @@
 name: Copilot recovery validation
 on:
   push:
-    branches: ['work/erp-2.3e.2.3-hosted-release-certification', 'work/erp-2.3e.2.2-final-enterprise-readiness', 'work/erp-2.3e.2.1-hybrid-staging-activation', 'work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-preview-recovery', 'work/ai-intelligence-2.3d.3.1-continuous-copilot']
+    branches:
+      - work/erp-2.3e.2.6-hosted-enterprise-certification
+      - work/erp-2.3e.2.4-real-data-recovery
+      - work/erp-2.3e.2.3-hosted-release-certification
+      - work/erp-2.3e.2.2-final-enterprise-readiness
+      - work/erp-2.3e.2.1-hybrid-staging-activation
+      - work/erp-2.3e.2-hosted-enterprise-staging
+      - work/erp-2.3e.1-backend-staging-recovery
+      - work/erp-2.3e.0-production-readiness
+      - work/ai-intelligence-2.3d.3.1-preview-recovery
+      - work/ai-intelligence-2.3d.3.1-continuous-copilot
   pull_request:
-    branches: ['work/erp-2.3e.2.2-final-enterprise-readiness', 'work/erp-2.3e.2.1-hybrid-staging-activation', 'work/erp-2.3e.2-hosted-enterprise-staging', 'work/erp-2.3e.1-backend-staging-recovery', 'work/erp-2.3e.0-production-readiness', 'work/ai-intelligence-2.3d.3.1-continuous-copilot', 'work/ai-intelligence-2.3d.3-enterprise-integration', 'work/ai-intelligence-2.3d.3.1-preview-recovery']
+    branches:
+      - work/erp-2.3e.2.4-real-data-recovery
+      - work/erp-2.3e.2.3-hosted-release-certification
+      - work/erp-2.3e.2.2-final-enterprise-readiness
+      - work/erp-2.3e.2.1-hybrid-staging-activation
+      - work/erp-2.3e.2-hosted-enterprise-staging
+      - work/erp-2.3e.1-backend-staging-recovery
+      - work/erp-2.3e.0-production-readiness
+      - work/ai-intelligence-2.3d.3.1-continuous-copilot
+      - work/ai-intelligence-2.3d.3-enterprise-integration
+      - work/ai-intelligence-2.3d.3.1-preview-recovery
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push' || github.head_ref == 'work/erp-2.3e.2.3-hosted-release-certification' || github.head_ref == 'work/erp-2.3e.2.2-final-enterprise-readiness' || github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' || github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' || github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' || github.head_ref == 'work/erp-2.3e.0-production-readiness' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' || github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+        ((github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' && github.base_ref == 'work/erp-2.3e.2.4-real-data-recovery') ||
+         (github.head_ref == 'work/erp-2.3e.2.4-real-data-recovery' && github.base_ref == 'work/erp-2.3e.2.3-hosted-release-certification'))) ||
+      (!contains(fromJSON('["work/erp-2.3e.2.3-hosted-release-certification","work/erp-2.3e.2.4-real-data-recovery"]'), github.base_ref) &&
+       (github.head_ref == 'work/erp-2.3e.2.3-hosted-release-certification' ||
+        github.head_ref == 'work/erp-2.3e.2.2-final-enterprise-readiness' ||
+        github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' ||
+        github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' ||
+        github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' ||
+        github.head_ref == 'work/erp-2.3e.0-production-readiness' ||
+        github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' ||
+        github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,6 +61,12 @@ jobs:
         run: |
           bun run tsc -p infra/erp-certification --noEmit
           bash infra/erp-certification/image.sh
+      - name: Validate recovery tools and build the pinned PR 34 runtime twice
+        if: github.ref_name == 'work/erp-2.3e.2.6-hosted-enterprise-certification' || github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification'
+        run: |
+          bun run tsc -p infra/erp-certification --noEmit
+          bun run tsc -p infra/real-recovery --noEmit
+          bash infra/erp-certification/image.sh --recovery
       - run: bun infra/erp-staging/rehearse.ts
       - name: Rehearse encrypted recovery on synthetic storage
         run: |
@@ -47,6 +86,7 @@ jobs:
           python -m playwright install --with-deps chromium
           export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')"
           node scripts/validate-staging.ts
+          python tests/browser/enterprise/preservation.py
           python tests/browser/enterprise/seamless.py
           python tests/browser/enterprise/seamless.py --lifecycle renew
           python tests/browser/enterprise/seamless.py --lifecycle expired
