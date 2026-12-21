@@ -61,7 +61,7 @@ export function PurchaseDisclosure({ purchase: p }: { purchase?: PurchaseRef }) 
                 : unknown}
             </p>
             <p className="num font-semibold">
-              {t('Total da compra', 'Purchase total')} · {originalMoney(p.total, p.currency)} {p.currency}
+              {t('Total da compra', 'Purchase total')} · {originalMoney(p.total, p.currency)}{p.currency && p.currency !== 'USDC' && ' · ' + p.currency}
             </p>
             {trace.shipments.map((s) => (
               <p key={s.id}>

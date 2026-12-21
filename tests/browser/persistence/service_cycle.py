@@ -159,6 +159,9 @@ def workflow(browser, args, width, lang):
         summary.click()
         summary.scroll_into_view_if_needed()
         expect(page.get_by_text(re.compile('.*QA-29')).last).to_be_visible()
+        total_line=page.get_by_text(re.compile(t('^Total da compra','^Purchase total'))).first
+        expect(total_line).to_be_visible()
+        assert total_line.inner_text().count('USDC')==1
         photo('purchase')
         final=read()
         assert len(final['entries'])==3 and final['products'][0]['stock']==12
