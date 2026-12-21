@@ -108,6 +108,10 @@ function planSettlements(data: AppData): ReconItem[] {
         items.push({ ...base, status: 'posted', drafts: [] })
         continue
       }
+      if(a.settlements?.some(s=>s.id===st.id && s.advanceId)){
+        items.push({...base,status:'requires_review',reason:'obligation_missing',drafts:[]})
+        continue
+      }
       if (existing) {
         items.push({ ...base, status: 'requires_review', reason: existing.status === 'pending' ? 'event_pending' : 'event_rejected', drafts: [] })
         continue

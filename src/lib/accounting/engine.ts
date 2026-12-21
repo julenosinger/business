@@ -293,7 +293,7 @@ function buildEntry(ledger: LedgerState, event: FinancialEvent): { entry: Journa
   if (errors.length > 0) return { errors }
   const links: Record<string, string> = { sourceModule: event.source.module, sourceRecord: event.source.recordId }
   // Vínculos com registros do app (rastreabilidade): só copia chaves conhecidas e textuais.
-  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId'] as const) {
+  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId', 'workOrderId', 'advanceId'] as const) {
     const v = event.payload[key]
     if (typeof v === 'string' && v) links[key] = v
   }

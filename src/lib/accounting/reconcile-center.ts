@@ -1,3 +1,4 @@
+import { advanceValid } from '../service-billing'
 import { supplierFundingPlan } from './supplier-funding'
 import { evidenceUsedElsewhere } from '../supplier-payment'
 import { attributable,payrollNeedsProof } from '../payroll-payment'
@@ -48,6 +49,7 @@ export type ReconReason =
   | 'receipt_date_mismatch'
   | 'unallocated_receipt'
   | 'advance_remaining'
+  | 'deposit_refund_review'
   | 'sale_cogs_review'
   | 'sale_missing'
   | 'purchase_missing'
@@ -166,6 +168,18 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
   for (const [cashId, js] of byCash) {
     if (cashIds.has(cashId)) continue
     if (cashNet(js) !== 0n) add({ key: `cashbook:${cashId}:orphan`, group: 'cashbook', state: 'mismatch', reason: 'removed_record', label: cashId, refs: { entryId: cashId, journalId: js[0]?.id }, currency: js[0]?.currency })
+  }
+  // A canceled order leaves its deposit as a liability until a separately authorized refund.
+  for (const order of data.workOrders ?? []) {
+    for (const receipt of order.advances ?? []) {
+      const base = { key: 'deposit:' + receipt.id, group: 'obligations' as const, label: 'OS ' + order.id + ' · ' + receipt.reference,
+        date: receipt.date, currency: order.currency, refs: { saleId: order.saleId } }
+      const links = data.accounts.filter(a=>a.environment===order.environment && a.settlements?.some(s=>s.advanceId===receipt.id))
+      if (!advanceValid(data, order, receipt) || (order.saleId
+        ? links.length!==1 || links[0].sourceId!==order.saleId || links[0].contactId!==order.customerId
+        : links.length!==0)) add({...base,state:'mismatch',reason:'economic_mismatch'})
+      else if (order.status==='canceled') add({...base,state:'review',reason:'deposit_refund_review'})
+    }
   }
   // Candidatos a duplicidade no próprio Livro-Caixa (mesma data, tipo, valor, categoria e descrição).
   const seen = new Map<string, string>()
@@ -334,6 +348,16 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       else {
         const entry = activeJournal(ledger, ev)
         const amount = fromNumber(s.amount, currency)
+        if(s.advanceId){
+          const original=ledger.events.find(e=>e.type==='customer.advance'&&e.payload.advanceId===s.advanceId&&e.environment===a.environment&&e.currency===currency)
+          const initial=original&&activeJournal(ledger,original)
+          if(a.kind!=='receivable'||!entry||!original||!initial||amount===null||entry.links.accountId!==a.id||
+            ev.payload.advanceId!==s.advanceId||ev.payload.workOrderId!==original.payload.workOrderId||
+            ev.payload.customerId!==a.contactId||original.payload.customerId!==a.contactId||original.amountMinor!==String(amount)||
+            journalNet(ledger,initial,'customer_advance')!==-amount||journalNet(ledger,entry,'customer_advance')!==amount||
+            journalNet(ledger,entry,'receivable')!==-amount||journalNet(ledger,entry,'cash')!==0n)invalid=true
+          continue
+        }
         const recovered = linkedOps.find(o=>o.payrollRecovery?.originalSettlementId===s.id && o.settlementId===s.id && o.status==='confirmed' &&
           o.receiptEvidence?.gatewayProof && o.txHash && ev.payload.txRef===o.txHash)
         const rail = recovered ? 'usdc_gateway' : s.rail ?? (s.treasuryTx ? 'usdc_gateway' : 'cash')

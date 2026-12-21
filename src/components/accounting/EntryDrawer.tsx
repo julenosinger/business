@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Badge } from '@/components/ui'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
+import { CashPurchase } from '../PurchaseDisclosure'
 import { SaleDisclosure } from '../SaleDisclosure'
 import { entrySale } from '@/lib/sale-trace'
 import { entryDetail } from '@/lib/accounting/gl'
@@ -78,6 +79,8 @@ export function EntryDrawer({ entryId, onClose }: { entryId: string | null; onCl
                   {statusBadge}
                 </div>
                 <p className="mt-1 text-sm text-muted text-pretty">{detail.entry.memo}</p>
+                {detail.event?.orgId===data.ledger.orgId && typeof detail.event.payload.purchaseId==='string' &&
+                  <CashPurchase entry={{sourceKind:'purchase',sourceId:detail.event.payload.purchaseId,environment:detail.event.environment}}/>}
                 {detail.event?.orgId === data.ledger.orgId && detail.event.type === 'sale.recorded' &&
                   <SaleDisclosure sale={entrySale(data, {sourceKind:'sale', sourceId:detail.event.source.recordId, environment:detail.event.environment})}/>}
               </div>

@@ -108,7 +108,32 @@ const saleRecorded: Rule = (d, _l, amount) => {
   return ok('Venda registrada', lines)
 }
 
-const receivableSettled: Rule = (d, _l, amount) => {
+const customerAdvance: Rule = (d, ledger, amount) => {
+  if (!str(d,'workOrderId') || d.source.recordId !== str(d,'workOrderId') || !str(d,'advanceId') || !str(d,'cashEntryId')
+    || !str(d,'customerId') || ledger.events.some(e => e.type==='customer.advance' && e.status==='posted' && e.environment===d.environment &&
+      (e.payload.advanceId===d.payload.advanceId || e.payload.cashEntryId===d.payload.cashEntryId))) return fail('missing_payload')
+  return ok('Adiantamento de cliente', [
+    {subtype:'cash', side:'debit', amount},
+    {subtype:'customer_advance', side:'credit', amount},
+  ])
+}
+
+const receivableSettled: Rule = (d, ledger, amount) => {
+  if (d.payload.advanceId || d.payload.settleIn === 'customer_advance') {
+    const original = ledger.events.find(e=>e.type==='customer.advance' && e.payload.advanceId===d.payload.advanceId &&
+      e.status==='posted' && e.environment===d.environment && e.currency===d.currency && e.orgId===d.orgId)
+    const matches = ledger.events.some(e=>e.type==='sale.recorded' && e.status==='posted' && e.payload.accountId===d.payload.accountId &&
+      e.payload.workOrderId===d.payload.workOrderId && e.payload.customerId===d.payload.customerId && e.environment===d.environment && e.currency===d.currency)
+    if (!original || !matches || d.payload.cashEntryId || d.payload.txRef || d.payload.settleIn!=='customer_advance' ||
+      !str(d,'workOrderId') || original.payload.workOrderId!==d.payload.workOrderId || original.payload.customerId!==d.payload.customerId ||
+      original.accountingDate>d.accountingDate || original.amountMinor!==d.amountMinor ||
+      ledger.journal.some(j=>j.reversalOf===original.journalEntryId) || !ledger.journal.some(j=>j.id===original.journalEntryId) ||
+      ledger.events.some(e=>e.type==='receivable.settled' && e.status==='posted' && e.payload.advanceId===d.payload.advanceId && e.environment===d.environment)) return fail('missing_payload')
+    return ok('Aplicação de adiantamento', [
+      {subtype:'customer_advance',side:'debit',amount},
+      {subtype:'receivable',side:'credit',amount},
+    ])
+  }
   const where = settleIn(d)
   if (where === null) return fail('missing_payload')
   return ok('Recebimento de conta a receber', [
@@ -209,6 +234,7 @@ export const RULES: Record<EventType, Rule> = {
   'payable.created': payableCreated,
   'receivable.created': receivableCreated,
   'sale.recorded': saleRecorded,
+  'customer.advance': customerAdvance,
   'receivable.settled': receivableSettled,
   'purchase.recorded': purchaseRecorded,
   'payable.settled': payableSettled,

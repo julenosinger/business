@@ -63,7 +63,7 @@ export function kpis(data: AppData, p: Period): Kpis {
   for (const e of inRange) {
     const line = ctx.convert(e.id,e.date,ctx.entrySource(e),e.amount)
     include(e.type === 'in' ? projections.inflow : projections.outflow,line)
-    if (e.category === CAT_SALES) continue
+    if (e.category === CAT_SALES || e.sourceKind === 'work-order') continue
     const nature = natureOfCategory(e.category)
     if (e.type === 'in' && (nature ?? 'revenue') === 'revenue') include(projections.revenue,line)
     if (e.type === 'out' && (nature ?? 'expense') === 'expense') include(projections.opex,line)

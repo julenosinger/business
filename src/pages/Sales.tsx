@@ -1,3 +1,5 @@
+import { BillingFields, billingLabel, orderTerms, emptyPlan, remaining } from '@/components/ServiceBilling'
+import { billing as orderBilling } from '@/lib/service-billing'
 import { saleIntent, type SaleInput } from '@/lib/store'
 import { uiAction } from '@/lib/ui-action'
 import { FxNotice } from '@/components/accounting/FxNotice'
@@ -77,6 +79,7 @@ export function Sales() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [customerId, setCustomerId] = useState('')
   const [appointmentId, setAppointmentId] = useState<string>()
+  const [plan,setPlan]=useState(emptyPlan)
   const [workOrderId, setWorkOrderId] = useState<string>()
   const [method, setMethod] = useState<PayMethod>('pix')
   const [dueDate, setDueDate] = useState(addDays(today(), 30))
@@ -101,6 +104,8 @@ export function Sales() {
       const target = data.workOrders.find(item => item.id === profileIntent.workOrderId && item.environment === network)
       if (target?.status === 'completed' && !target.saleId) {
         setWorkOrderId(target.id)
+        setPlan(emptyPlan())
+        setDueDate(addDays(today(),30))
         setMethod('prazo')
         setAppointmentId(undefined)
         setCustomerId(target.customerId)
@@ -153,8 +158,14 @@ export function Sales() {
   const scaleLine = !workOrderId && lines.find(line => line.p.key === scaleTarget && line.p.byWeight)
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
+  const status=workOrder&&orderBilling(data,workOrder)
+  const netDue=status?.due
+  const prepaid=!!status?.advanced
+  const orderPlan=workOrder&&method==='prazo'?orderTerms(workOrder,plan,dueDate):undefined
+  const orderDue = workOrder && method === 'prazo' ? remaining(workOrder, plan) : netDue
+  const showDue = workOrder && (prepaid || (method==='prazo' && plan.now))
   const workOrderUnavailable = workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' ||
-    !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
+    status?.state!=='unbilled'||workOrder.customerId!==customerId || orderPlan===null || !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
     !customers.some(item => item.id === workOrder.customerId))
   const breakdown = saleBreakdown(lines, data.settings.currency)
   const total = breakdown?.total ?? null
@@ -267,11 +278,14 @@ export function Sales() {
 
   const finish = async () => {
     if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
+    const collectRemainder=prepaid && method!=='prazo' && method!=='usdc'
     const input: SaleInput = {
+      ...(orderPlan ? {terms:orderPlan} : prepaid && status?.advanced ? {terms:{expectedAdvance:String(status.advanced),
+       ...(collectRemainder && netDue?{receipt:{date:today(),method,amountMinor:String(netDue),reference:'POS-'+workOrderId}}:{})}}:{}),
       appointmentId,
       workOrderId,
       customerId: customerId || undefined,
-      method,
+      method:collectRemainder||netDue===0n?'prazo':method,
       dueDate: method === 'prazo' ? dueDate : undefined,
       intentId,
       items: lines.map(({ p, qty, price }) => p.service
@@ -295,7 +309,8 @@ export function Sales() {
     } finally { setSaving(false) }
     sessionStorage.removeItem(receiptKey)
     // Só limpa o carrinho e confirma após sucesso efetivo (sem falso sucesso).
-    if (!result.ok) return
+    if (!result.ok) {if(workOrderId)toast.error(t('Confira o saldo e os lançamentos da ordem.', 'Review the balance and order entries.'));return}
+    setPlan(emptyPlan())
     setPriceMode('retail')
     setCart({})
     setDrafts({})
@@ -303,7 +318,8 @@ export function Sales() {
     setAppointmentId(undefined)
     setWorkOrderId(undefined)
     setIntentId(crypto.randomUUID())
-    if (method === 'usdc' && result.accountId) {
+    if(netDue===0n || (orderPlan?.receipt&&netDue===BigInt(orderPlan.receipt.amountMinor)))toast.success(t('Venda registrada e saldo quitado.', 'Sale recorded and balance settled.'))
+    else if (method === 'usdc' && result.accountId) {
       // Venda em USDC: a obrigação fica pendente até a Treasury confirmar o recebimento.
       toast.success(t('Venda registrada. Gere a cobrança USDC para receber.', 'Sale recorded. Generate the USDC payment request to get paid.'))
       setChargeAccount(result.accountId)
@@ -530,7 +546,9 @@ export function Sales() {
 
           <div className="mt-4 space-y-3">
             {workOrderId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <Badge tone="accent">{t('Valores do orçamento aprovado', 'Approved quote prices')}</Badge>
+              <div className="min-w-0"><Badge tone="accent">{t('Valores do orçamento aprovado', 'Approved quote prices')}</Badge>
+              {workOrder&&status&&<><p className="mt-2 break-words font-semibold">OS-{workOrder.id.slice(-8)} · {workOrder.customerName}</p><p className="text-xs text-muted">{billingLabel(status.state)} · {t('Saldo', 'Balance')} {netDue==null?'—':formatMinorCurrency(netDue,workOrder.currency)}</p></>}
+              </div>
               <Button small variant="ghost" onClick={() => go('work-orders')}>{t('Voltar às ordens', 'Back to work orders')}</Button>
             </div>}
             {appointmentId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -565,7 +583,7 @@ export function Sales() {
               <span className="label mb-1.5 block">{t('Pagamento', 'Payment')}</span>
               <PillTabs label={t('Pagamento', 'Payment')} value={method} onChange={setMethod} items={methods()} />
             </div>
-            {method === 'prazo' ? (
+            {method==='prazo'&&workOrder?<BillingFields order={workOrder} plan={plan} change={setPlan} due={dueDate} setDue={setDueDate}/>:method === 'prazo' ? (
               <Field label={t('Vencimento', 'Due date')}>
                 <DateField value={dueDate} onChange={setDueDate} />
               </Field>
@@ -573,9 +591,10 @@ export function Sales() {
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-            <span className="text-sm text-muted">Total</span>
+            <span className="text-sm text-muted">{workOrder?t('Total aprovado','Approved total'):'Total'}</span>
             <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
+          {showDue && <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-base font-semibold text-sky"><span>{t('Saldo a receber','Balance due')}</span><span className="num">{orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)}</span></div>}
           {total === null && <p className="mt-2 text-xs text-bad">{t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.')}</p>}
           {appointmentUnavailable && <p className="mt-2 text-xs text-bad">{t('Inclua o serviço do atendimento ou volte à agenda.', 'Include the scheduled service or return to appointments.')}</p>}
           {workOrderId && overStock && <p className="mt-2 text-xs text-bad">{t('Estoque insuficiente para as peças da ordem.', 'Insufficient stock for the work order parts.')}</p>}
@@ -583,7 +602,7 @@ export function Sales() {
           {previousSale && !saving && <p role="status">{t('Venda registrada','Sale recorded')} · {previousSale.id}
             <Button small variant="ghost" onClick={()=>{sessionStorage.removeItem(receiptKey);setIntentId(crypto.randomUUID())}}>{t('Confirmar leitura','Acknowledge receipt')}</Button></p>}
           <Button className="mt-3 w-full" disabled={saving || workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={uiAction(finish)}>
-            <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
+            <Check size={16} /> {netDue===0n?t('Faturar e aplicar sinal','Invoice and apply deposit'):orderPlan?.receipt&&orderDue===0n?t('Faturar e registrar recebimento','Invoice and record receipt'):method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
       </div>
@@ -692,7 +711,7 @@ export function Sales() {
             <span className="flex items-center gap-2">
               <ShoppingCart size={16} className="text-violet" /> {itemCount} {itemCount === 1 ? t('item', 'item') : t('itens', 'items')}
             </span>
-            <span className="num">{formattedTotal}</span>
+            <span className="num">{showDue?t('Saldo','Balance')+' · '+(orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)):formattedTotal}</span>
           </button>
         </div>
       ) : null}

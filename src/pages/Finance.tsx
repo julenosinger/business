@@ -1,3 +1,4 @@
+import { AccountHistory, ReceiptDialog } from '@/components/ServiceBilling'
 import { uiAction } from '@/lib/ui-action'
 import { originalMoney } from '@/lib/format'
 import { FxNotice } from '@/components/accounting/FxNotice'
@@ -309,6 +310,8 @@ type Tab = 'open' | 'payable' | 'receivable' | 'paid'
 type Rejection = 'not_found' | 'wrong_kind'
 
 export function Finance() {
+  const [receipt,openReceipt]=useState<{account:Account;full:boolean}>()
+  const administrative=(a:Account)=>a.kind==='receivable' && a.source==='sale' && !!a.currency && !!a.sourceId
   const { data, settleAccount, recordPurchaseCash, cancelAccount } = useStore()
   const { requestPay, requestIntent, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
@@ -418,6 +421,7 @@ export function Finance() {
           small
           variant="ghost"
           onClick={() => void (async () => {
+            if(administrative(a)){openReceipt({account:a,full:true});return}
             if (a.source === 'purchase') {
               if (!await recordPurchaseCash(a.id)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
             } else (await settleAccount(a.id))
@@ -428,7 +432,7 @@ export function Finance() {
         </Button>
       ) : null}
       {a.status === 'open' && !gatewaySalary(data,a) ? (
-        <Button small variant="ghost" onClick={() => setPartial(a)}>
+        <Button small variant="ghost" onClick={() => administrative(a)?openReceipt({account:a,full:false}):setPartial(a)}>
           {t('Parcial', 'Partial')}
         </Button>
       ) : null}
@@ -561,6 +565,7 @@ export function Finance() {
                       <td className={`${td} max-w-[260px]`}>
                         <div className="truncate">{a.description}</div>
                         <div className="truncate text-xs text-subtle">{a.contactName}</div>
+                        {a.kind==='receivable'&&<AccountHistory a={a}/>}
                       </td>
                       <td className={td}>{statusBadge(a)}</td>
                       <td className={`${td} num text-right font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
@@ -593,6 +598,7 @@ export function Finance() {
                     {statusBadge(a)}
                     {rowActions(a)}
                   </div>
+                  {a.kind==='receivable'&&<AccountHistory a={a}/>}
                 </li>
               ))}
             </ul>
@@ -609,6 +615,7 @@ export function Finance() {
       </TCard>
 
       <AccountModal target={target} preset={target === 'new' ? accountPreset : null} onClose={() => { setTarget(null); setAccountPreset(null) }} />
+      {receipt&&<ReceiptDialog account={receipt.account} full={receipt.full} onClose={()=>openReceipt(undefined)}/>}
       <PartialPaymentModal account={partial} onClose={() => setPartial(null)} />
     </div>
   )

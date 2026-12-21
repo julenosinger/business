@@ -1,6 +1,8 @@
 import { uiAction } from '@/lib/ui-action'
 import { ContactModal } from './Contacts'
 import { WorkFiles } from '@/components/WorkFiles'
+import {billing as orderBalance,potentialSales} from '@/lib/service-billing'
+import {BillingFields,OrderBilling,billingLabel,emptyPlan,orderTerms} from '@/components/ServiceBilling'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { DateField } from '@/components/DateField'
 import { useState } from 'react'
@@ -22,7 +24,7 @@ import { orderItemKey, reopenStatus } from '@/lib/work-orders'
 const statusLabel = (status: WorkOrderStatus) =>
   ({
     draft: t('Orçamento', 'Quote'),
-    approved: t('Aberta', 'Open'),
+    approved: t('Aprovada', 'Approved'),
     in_progress: t('Em execução', 'In progress'),
     completed: t('Concluída', 'Completed'),
     canceled: t('Cancelada', 'Canceled'),
@@ -458,6 +460,7 @@ export function WorkOrders() {
   const [editor, setEditor] = useState<{ environment: typeof network; order?: WorkOrder } | null>(null)
   const [confirm, setConfirm] = useState<{ order: WorkOrder; status: WorkOrderStatus; reopen?: boolean } | null>(null)
   const [billing, setBilling] = useState<WorkOrder | null>(null)
+  const [plan,setPlan]=useState(emptyPlan)
   const [posting, setPosting] = useState(false)
   const [due, setDue] = useState('')
   const [reason, setReason] = useState('')
@@ -510,12 +513,8 @@ export function WorkOrders() {
         )}
         <ul className="divide-y divide-line">
           {orders.map((order) => {
-            const sale = data.sales.find((row) => row.id === order.saleId && row.environment === network)
-            const label = order.saleId
-              ? sale?.canceledAt
-                ? t('Venda cancelada', 'Sale canceled')
-                : t('Faturada', 'Invoiced')
-              : statusLabel(order.status)
+            const {sale,state}=orderBalance(data,order)
+            const label=statusLabel(order.status)
             const amounts = saleBreakdown(order.items, order.currency)
             const reopen = reopenStatus(order)
             return (
@@ -527,7 +526,10 @@ export function WorkOrders() {
                       OS-{order.id.slice(-8)} · {fmtDate(order.date)}
                     </p>
                   </div>
+                  <div className="flex flex-wrap gap-2">
                   <Badge tone={order.status === 'completed' ? 'ok' : 'neutral'}>{label}</Badge>
+                  <Badge tone={state==='paid'?'ok':state==='unbilled'?'neutral':state==='review'?'warn':'accent'}>{billingLabel(state)}</Badge>
+                  </div>
                 </div>
                 <p className="whitespace-pre-wrap break-words text-sm text-muted">{order.description}</p>
                 <p className="text-sm">
@@ -575,6 +577,7 @@ export function WorkOrders() {
                     ))}
                   </div>
                 </details>
+                <OrderBilling order={order}/>
                 {sale && <SaleDisclosure sale={sale} />}
                 <div className="flex flex-wrap gap-2">
                   {order.status === 'draft' && (
@@ -627,12 +630,13 @@ export function WorkOrders() {
                     </Button>
                   )}
                   {order.status === 'completed' &&
-                    !order.saleId &&
+                    state==='unbilled' && !potentialSales(data,order).length &&
                     (order.currency === data.settings.currency ? (
                       <>
                         <Button
                           small
                           onClick={() => {
+                            setPlan(emptyPlan())
                             setDue(addDays(today(), 30))
                             setBilling(order)
                           }}
@@ -677,7 +681,10 @@ export function WorkOrders() {
                   )
                   return
                 }
+                const terms=orderTerms(billing,plan,due)
+                if(!terms)return
                 const res = await recordSale({
+                  terms,
                   customerId: billing.customerId,
                   method: 'prazo',
                   workOrderId: billing.id,
@@ -685,6 +692,7 @@ export function WorkOrders() {
                   items: billing.items,
                   intentId: 'work-order:' + billing.id,
                 })
+                if(!res.ok)toast.error(t('Revise o título, o saldo e o período contábil.', 'Review the receivable, balance and accounting period.'))
                 if (res.ok) {
                   setBilling(null)
                   toast.success(
@@ -710,16 +718,9 @@ export function WorkOrders() {
                 </li>
               ))}
             </ul>
-            <Field label={t('Vencimento', 'Due date')}>
-              <DateField value={due} onChange={setDue} />
-            </Field>
-            <p className="text-sm text-muted">
-              {t(
-                'Registra a venda, a conta a receber e a saída dos produtos. Não registra recebimento nem emite nota fiscal.',
-                'Records a sale, a receivable and stock issues. No receipt of funds or tax invoice.',
-              )}
-            </p>
-            <Button type="submit" disabled={posting || !due}>
+            <BillingFields order={billing} plan={plan} change={setPlan} due={due} setDue={setDue}/>
+            <p className="text-sm text-muted">{t('Cria a venda, o título e as saídas de estoque. Apenas os valores informados como recebidos serão baixados. Sem emissão fiscal.', 'Records a sale, a receivable and stock issues. Only confirmed receipts reduce the balance. No tax invoice.')}</p>
+            <Button type="submit" disabled={posting || !orderTerms(billing,plan,due)}>
               {t('Confirmar faturamento', 'Confirm invoice')}
             </Button>
           </form>

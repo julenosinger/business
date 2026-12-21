@@ -75,6 +75,13 @@ export async function executeCommand<K extends Command>(
     // Reject stale changes to the same record. Unrelated stock/customer commits may
     // finish between form review and submission and must not invalidate an edit.
     if (view.revision !== base.revision) {
+      if (name === 'recordOrderAdvance' || name === 'reconcileWorkOrder') {
+        const input = args[0] as { id?: string; orderId?: string; saleId?: string }
+        const order = (d: AppData) => d.workOrders.find(o => o.id === (input.orderId ?? input.id) && o.environment === network)
+        const sale = (d: AppData) => input.saleId && d.sales.find(s => s.id === input.saleId && s.environment === network)
+        if (JSON.stringify([order(view.data),sale(view.data)]) !== JSON.stringify([order(base.data),sale(base.data)]))
+          throw new RevisionConflict('stale_snapshot')
+      }
       const table = name === 'saveService' ? 'services' : name === 'updateEmployee' ? 'employees'
         : name === 'saveWorkOrder' || name === 'moveWorkOrder' ? 'workOrders' : undefined
       const id = name === 'saveService' || name === 'saveWorkOrder' ? args[1] : args[0]

@@ -87,6 +87,8 @@ export interface Product {
 }
 
 export interface StockMove {
+  purchaseId?: string
+  receiptId?: string
   id: string
   productId: string
   kind: 'in' | 'out' | 'adjust'
@@ -163,7 +165,7 @@ export interface Entry {
   /** Ambiente financeiro de ORIGEM do lançamento. `unassigned`/ausente = legado sem classificação. */
   environment?: Environment
   /** Tipo da operação de origem (vínculo inequívoco para recuperação do ambiente). */
-  sourceKind?: 'sale' | 'account' | 'purchase'
+  sourceKind?: 'sale' | 'account' | 'purchase' | 'work-order'
   /** ID da operação de origem (venda/conta/compra), quando aplicável. */
   sourceId?: string
   /** ID da liquidação individual (vínculo inequívoco quando há múltiplas liquidações na mesma conta). */
@@ -176,7 +178,25 @@ export type AccountSource = 'manual' | 'sale' | 'purchase' | 'payroll'
 export type AccountEnvironment = Environment
 
 /** Liquidação parcial (ou total) de uma conta. Várias liquidações por conta são permitidas. */
+export type AdminMethod = 'pix' | 'dinheiro' | 'cartao' | 'transfer'
+export interface ReceiptInput {
+  amountMinor: string
+  method: AdminMethod
+  date: string
+  reference: string
+  notes?: string
+}
+export interface ServiceAdvance extends ReceiptInput {
+  id: string
+  recordedAt: string
+  eventId: string
+}
+export interface Installment { dueDate: string; amountMinor: string }
+export interface OrderTerms { installments?: Installment[]; receipt?: ReceiptInput; expectedAdvance?: string }
 export interface AccountSettlement {
+  administrative?: ReceiptInput
+  advanceId?: string
+  recordedAt?: string
   id: string
   /** Sequência da liquidação na conta (1, 2, ...): garante idempotência no razão. */
   sequence: number
@@ -190,6 +210,7 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  installments?: Installment[]
   supplierCredit?: SupplierCredit
   purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]
   payrollBeneficiary?: string
@@ -256,6 +277,9 @@ export interface WorkOrderInput {
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  advances?: ServiceAdvance[]
+  originalQuoteMinor?: string
+  reviews?: { saleId: string; decision: 'distinct' | 'linked'; evidence: string; at: string; actor: string }[]
   schema?: 1
   employeeName?: string
   history?: WorkStep[]

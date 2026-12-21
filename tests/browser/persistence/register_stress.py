@@ -359,6 +359,28 @@ async def verify(args):
         for event in ['sale.recorded','payroll.accrued']:
             assert sum(e['type']==event and e['status']=='posted' for e in data['ledger']['events'])==1
         print('Work order, interrupted write, concurrent invoice, payroll and lost receipt replay: PASS',flush=True)
+        account=next(v for v in data['accounts'] if v['source']=='sale')
+        part=dict(id=account['id'],expected='670000',
+                  receipt=dict(date=data['sales'][0]['date'],amountMinor='300000',reference='RC-V1',method='pix'))
+        collect=lambda page: page.evaluate('v=>register.receiveAdministrative(v)',part)
+        # The repeated submit must survive retry after a torn attempt, with one cash line.
+        await current.evaluate("""()=>{window.origPut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=()=>{throw new DOMException('interrupted','QuotaExceededError')}}""")
+        try:
+            await collect(current)
+        except Exception as error:
+            assert 'interrupted' in str(error) or 'storage' in str(error)
+        else:
+            raise AssertionError('interrupted receipt acknowledged')
+        await current.evaluate('()=>{IDBObjectStore.prototype.put=window.origPut}')
+        assert await current.evaluate('async()=>(await readState()).data') == data
+        assert sorted(await asyncio.gather(collect(a),collect(b)))==[False,True]
+        again=await tab()
+        assert not await collect(again)
+        restored=await again.evaluate('async()=>(await readState()).data')
+        assert len(restored['entries'])==1 and restored['entries'][0]['amount']==0.30
+        assert sum(e['type']=='receivable.settled' for e in restored['ledger']['events'])==1
+        assert restored['sales']==data['sales'] and restored['moves']==data['moves']
+        print('Receipt interruption, two simultaneous tabs and reload retry: PASS',flush=True)
         await context.close()
         await browser.close()
 

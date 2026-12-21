@@ -1,3 +1,5 @@
+import { AccountHistory } from './ServiceBilling'
+import { accountOutstandingMinor } from '@/lib/account-balances'
 import { useState } from 'react'
 import { t } from '@/lib/i18n'
 import { useCommittedStore } from '@/lib/committed-store'
@@ -8,6 +10,40 @@ import { CAT_SALES, type Entry, type Sale } from '@/lib/types'
 
 export function CashSale({ entry }: { entry: Entry }) {
   const { data } = useCommittedStore()
+  if (entry.sourceKind === 'work-order') {
+    const order = data.workOrders.find((o) => o.id === entry.sourceId && o.environment === entry.environment)
+    const receipt = order?.advances?.find((r) => r.id === entry.settlementId)
+    const event =
+      receipt &&
+      data.ledger.events.find(
+        (e) =>
+          e.orgId === data.ledger.orgId &&
+          e.environment === entry.environment &&
+          e.type === 'customer.advance' &&
+          e.id === receipt.eventId &&
+          e.payload.cashEntryId === entry.id,
+      )
+    if (!receipt || !order || !event)
+      return <span className="text-xs text-muted">{t('Detalhes indisponíveis', 'Details unavailable')}</span>
+    return (
+      <details className="whitespace-normal break-words text-left text-xs">
+        <summary className="cursor-pointer py-1 font-semibold text-sky">
+          {t('Sinal · Detalhes', 'Deposit · Details')}
+        </summary>
+        <p>
+          {order.customerName} · OS {order.id} · {receipt.reference}
+        </p>
+        <p>
+          {t('Adiantamento de cliente', 'Customer advance')} · {event.id} / {event.journalEntryId}
+        </p>
+        {order.saleId && (
+          <p>
+            {t('Venda', 'Sale')} · {order.saleId}
+          </p>
+        )}
+      </details>
+    )
+  }
   if (entry.sourceKind !== 'sale' && entry.category !== CAT_SALES && entry.sourceKind !== 'account') return null
   const sale = entrySale(data, entry)
   if (!sale && entry.sourceKind !== 'sale' && entry.category !== CAT_SALES) return null
@@ -22,6 +58,13 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
   if (!sale || !row)
     return <span className="block text-xs text-muted">{t('Detalhes indisponíveis', 'Details unavailable')}</span>
   const { kind, currency, gross, net, account, event } = row
+  const outstanding = account ? accountOutstandingMinor(account) : null
+  const due =
+    account && outstanding !== null && outstanding >= 0n && (account.status === 'paid') === (outstanding === 0n)
+      ? outstanding
+      : null
+  const workId =
+    sale.workOrderId ?? data.workOrders.find((o) => o.environment === sale.environment && o.saleId === sale.id)?.id
   const method = {
     pix: 'Pix',
     cartao: t('Cartão', 'Card'),
@@ -85,13 +128,22 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
             {method} · {state}
             {account && ' · ' + fmtDate(account.dueDate)}
           </p>
+          {account && (
+            <>
+              <div>
+                {t('Saldo a receber', 'Balance due')} ·{' '}
+                {due === null || account.canceledAt ? '—' : formatMinorCurrency(due, currency)}
+              </div>
+              <AccountHistory a={account} />
+            </>
+          )}
           <div className="break-all text-muted">
             <p>
               {t('Venda', 'Sale')} · {sale.id}
             </p>
-            {sale.workOrderId && (
+            {workId && (
               <p>
-                {t('Ordem', 'Order')} · {sale.workOrderId}
+                {t('Ordem', 'Order')} · {workId}
               </p>
             )}
             <p>

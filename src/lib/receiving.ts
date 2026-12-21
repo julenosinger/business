@@ -276,7 +276,7 @@ export function receiveGoods(d: AppData, shipmentId: string, input: ReceiptInput
           ? { ...p, stock: (weighted || (p.saleByWeight && p.unit === 'kg')) ? adjustWeightStock(p.stock, addedQty) : round2(p.stock + addedQty), ...basis }
           : p,
       )
-      moves.push({ id: uid(), productId: l.productId, kind: 'in', qty: addedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })
+      moves.push({ id: uid(), purchaseId: purchase?.id, receiptId, productId: l.productId, kind: 'in', qty: addedQty, date: today, note: `${receiptId} · ${cur.id}`, environment: cur.environment ?? env })
       posted.push({ productId: l.productId, qty: addedQty })
     }
   }

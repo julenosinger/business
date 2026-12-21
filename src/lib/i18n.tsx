@@ -84,6 +84,7 @@ const CATEGORY_EN: Record<string, string> = {
 
 /** Categories are stored in Portuguese; this shows them in the active language. */
 export function cat(name: string): string {
+  if (name === 'customer_advance') return t('Adiantamento de cliente', 'Customer advance')
   return current === 'pt' ? name : (CATEGORY_EN[name] ?? name)
 }
 
