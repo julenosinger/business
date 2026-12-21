@@ -34,6 +34,19 @@ with sync_playwright() as pw:
         ctx=browser.new_context(viewport={'width':width,'height':860},service_workers='block')
         ctx.route('**/*', route_request)
         ctx.add_init_script(f"""localStorage.setItem('gbos:lang','{lang}');localStorage.setItem('gbos:theme','{theme}');""")
+        if os.environ.get('STAGING_DELAY_ERP') == '1':
+            # Preserve real HTTP, origin, body and cookies. Only delay the ERP status reply
+            # so Copilot learns about the signed-in identity before the surrounding shell.
+            ctx.add_init_script("""{
+              const send=window.fetch.bind(window)
+              window.fetch=async (...args)=>{
+                const response=await send(...args)
+                if(String(args[0]?.url??args[0]).includes('/api/chat/status?workspace=2')){
+                  await new Promise(resolve=>setTimeout(resolve,720))
+                }
+                return response
+              }
+            }""")
         page=ctx.new_page()
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
@@ -46,6 +59,9 @@ with sync_playwright() as pw:
         source=page.get_by_label('Data source' if lang=='en' else 'Fonte',exact=True)
         expect(page.get_by_text('June · Usage policy required' if lang=='en' else 'June · Aguardando política de uso',exact=True).first).to_be_visible()
         source.select_option('server_verified')
+        if os.environ.get('STAGING_DELAY_ERP') == '1':
+            expect(page.get_by_role('button', name='Sign out' if lang=='en' else 'Sair', exact=True).first).to_be_visible()
+            expect(source).to_have_value('server_verified')
         page.get_by_label('Report' if lang=='en' else 'Relatório',exact=True).select_option('accounting')
         expect(page.get_by_text('ERP session organization · estockmerge-staging' if lang=='en' else 'Empresa da sessão do ERP · estockmerge-staging')).to_be_visible()
         page.get_by_role('button', name='Run report' if lang=='en' else 'Executar relatório').click()
@@ -58,6 +74,9 @@ with sync_playwright() as pw:
         expect(source).to_be_visible()
         expect(page.get_by_text('June · Usage policy required' if lang=='en' else 'June · Aguardando política de uso',exact=True).first).to_be_visible()
         source.select_option('server_verified')
+        if os.environ.get('STAGING_DELAY_ERP') == '1':
+            expect(page.get_by_role('button', name='Sign out' if lang=='en' else 'Sair', exact=True).first).to_be_visible()
+            expect(source).to_have_value('server_verified')
         expect(page.get_by_text('ERP session organization · estockmerge-staging' if lang=='en' else 'Empresa da sessão do ERP · estockmerge-staging')).to_be_visible()
         page.get_by_role('button',name='Sign out' if lang=='en' else 'Sair',exact=True).first.click()
         expect(page.get_by_text('June · App session unavailable' if lang=='en' else 'June · Sessão da aplicação indisponível',exact=True).first).to_be_visible()

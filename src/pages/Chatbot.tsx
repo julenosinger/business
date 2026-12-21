@@ -1,4 +1,4 @@
-import { useErpView } from '@/components/ErpSession'
+import { useErpView, useInitialErpLookup } from '@/components/ErpSession'
 import { stagingHost } from '@/lib/staging-realm'
 import { conversationOrg, historyScope } from '@/lib/june-contract'
 import {dataScope,questionTool} from '@/lib/enterprise/intelligence'
@@ -49,6 +49,7 @@ function Copilot() {
   const scope = currentScope(data)
   const [status, setStatus] = useState<AiStatus>({ kind: 'not_configured' })
   const view = useErpView()
+  const identifying = useInitialErpLookup()
   const history = historyScope(scope, status.june, view !== null)
   const chatOrg = conversationOrg(org, scope, status.june)
   const chat = useChat(history, chatOrg)
@@ -446,7 +447,11 @@ function Copilot() {
         {!reports && suggested && !agent && status.june?.synthetic && <button className="px-4 py-1 text-left text-xs text-subtle underline" onClick={()=>setReports(true)}>
           {t('Consultar dados locais sem enviar à June','Inspect local figures without sharing with June')} · {catalog.find(c=>c.key===suggested)?.name}
         </button>}
-        {reports ? (
+        {/* The panel is keyed by session and permissions. Present the selector only once
+            both initial reads have settled, so a late identity cannot reset a reviewed choice. */}
+        {reports && view !== null && (identifying || !probed) ? (
+          <p className="p-4 text-sm text-muted" role="status">{t('Conferindo a sessão do relatório…', 'Checking the report session…')}</p>
+        ) : reports ? (
           <BusinessToolsPanel
             key={[
               scope,

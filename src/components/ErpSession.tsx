@@ -4,6 +4,9 @@ import { changeErpSession, erpOrigin, readErpSession, SessionError, type ErpIden
 import { t, useLang } from '@/lib/i18n'
 import { Button, inputCls, Modal } from './ui'
 
+// Only the first identity lookup is pending. An anonymous or failed response is conclusive.
+const InitialLookup = createContext(false)
+export const useInitialErpLookup = () => useContext(InitialLookup)
 const Identity = createContext<string | null>(null)
 export const useErpView = () => useContext(Identity)
 const channelName = 'estockmerge:erp-session:v1'
@@ -31,7 +34,7 @@ export function ErpAccountButton() {
 
 function Account({ children }: { children: ReactNode }) {
   useLang()
-  const [identity, setIdentity] = useState<ErpIdentity | null>(null)
+  const [identity, setIdentity] = useState<ErpIdentity | null>()
   const [problem, setProblem] = useState<SessionProblem>()
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
@@ -125,7 +128,9 @@ function Account({ children }: { children: ReactNode }) {
   )
   return (
     <Identity.Provider value={identity?.view ?? 'anonymous'}>
-      <Header.Provider value={button}>{children}</Header.Provider>
+      <InitialLookup.Provider value={identity === undefined}>
+        <Header.Provider value={button}>{children}</Header.Provider>
+      </InitialLookup.Provider>
       {problem && !open && <div role="alert" className="fixed inset-x-3 bottom-20 z-50 mx-auto max-w-sm rounded-xl border border-line bg-panel p-3 text-sm text-warn">
         {explanation(problem)}
         <button onClick={() => setProblem(undefined)} className="ml-3 underline">{t('Fechar','Close')}</button>
