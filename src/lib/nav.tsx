@@ -27,6 +27,7 @@ export type Intent = { kind: 'batch'; ids: string[] } | { kind: 'charge'; accoun
  * A página de destino consome e limpa; nunca executa operações automaticamente.
  */
 export type ProfileIntent =
+  | { kind: 'service-quote'; serviceId: string; customerId?: string; appointmentId?: string }
   | { kind: 'work-order'; workOrderId: string }
   | { kind: 'appointment'; appointmentId: string }
   | { kind: 'sale'; customerId: string }

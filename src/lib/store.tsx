@@ -6,8 +6,9 @@ import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './pur
 import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
-import { balances, checkoutTerms, currentReference, postApplications, recordAdvance, reviewStandalone, validReceipt, type ReceiptRequest, type ReviewRequest } from './service-billing'
-import type { OrderTerms, ReceiptInput } from './types'
+import { checkoutTerms, postApplications, reviewStandalone, type ReceiptRequest, type ReviewRequest } from './service-billing'
+import { applyReceipt, type ReceiptIntent, type ReceiptResult } from './admin-receipts'
+import type { OrderTerms } from './types'
 import { activeJournal as billingJournal } from './accounting/obligations'
 import { pendingPayroll, salaryPosting, type PayrollReview } from './payroll-review'
 import { isValidIso } from './dates'
@@ -61,7 +62,7 @@ import {
 } from './types'
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
-import { advanceOrder, orderItemKey, validFiles } from './work-orders'
+import { advanceOrder, finalizedPrices, orderItemKey, validFiles } from './work-orders'
 import { appointmentTime } from './appointments'
 import { addAcquisition, costInCurrency } from './inventory-currency'
 import { tierValidationError } from './supplier-costs'
@@ -646,6 +647,7 @@ export interface Store {
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
   recordOrderAdvance: (input:ReceiptRequest)=>boolean
+  submitReceipt: (input:ReceiptIntent)=>ReceiptResult
   receiveAdministrative: (input:ReceiptRequest)=>boolean
   reconcileWorkOrder: (input:ReviewRequest)=>boolean
   saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
@@ -897,28 +899,12 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       }
     }
 
-    // Same settlement and posting paths as Finance, with the reviewed balance checked under the Store lock.
-    const receive = (d:AppData,acc:Account,r:ReceiptInput,expected:string):AppData|null => {
-      const currency=acc.currency, day=today(), balance=accountOutstandingMinor(acc)
-      const sale=acc.source==='sale'?d.sales.find(s=>s.id===acc.sourceId&&s.accountId===acc.id&&s.environment===acc.environment):undefined
-      const last=acc.settlements?.[acc.settlements.length-1]?.date??sale?.date??acc.issuedAt??day
-      if(!currency||acc.canceledAt||acc.status!=='open'||acc.kind!=='receivable'||acc.environment!==getNetwork()||
-         (acc.source==='sale'&&(!sale||sale.canceledAt||sale.customerId!==acc.contactId||sale.total!==acc.amount||sale.currency!==currency))||
-         !d.ledger.flags.adapters.payables||!validReceipt(r,currency,last,day)||!currentReference(d,acc,r)||
-         balance===null||String(balance)!==expected||BigInt(r.amountMinor)>balance)return null
-      const next=settle(d,acc.id,toDisplayNumber(BigInt(r.amountMinor),currency),undefined,undefined,undefined,r.date)
-      if(next===d)return null
-      const updated=next.accounts.find(a=>a.id===acc.id)!
-      const receipt=updated.settlements![updated.settlements!.length-1]
-      const ctx=ledgerCtx(d)
-      const dueDate=balances(updated).find(row=>row.balance>0n)?.dueDate??updated.dueDate
-      const posted=autoPost(d,{...next,entries:next.entries.map(e=>e.settlementId===receipt.id&&e.sourceId===acc.id
-        ? {...e,description:e.description+' · '+r.reference} : e), accounts:next.accounts.map(a=>a!==updated?a:{...a,dueDate,
-        settlements:a.settlements!.map(s=>s!==receipt?s:{...s,administrative:{...r},recordedAt:ctx.now})})},
-        {today:day,actorId:ctx.actor.id,now:ctx.now})
-      const ev=posted.ledger.events.find(e=>e.type==='receivable.settled'&&e.environment===acc.environment&&
-        e.payload.accountId===acc.id&&e.payload.settlementId===receipt.id&&e.amountMinor===r.amountMinor&&e.currency===currency&&e.accountingDate===r.date)
-      return ev&&billingJournal(posted.ledger,ev)?posted:null
+    const applyAdministrative = (d:AppData, request:ReceiptRequest & {kind:'advance'|'receivable'}, checkout=false) =>
+      applyReceipt(d,request,ledgerCtx(d),today(),(state,id,amount,date)=>settle(state,id,amount,undefined,undefined,undefined,date),checkout)
+    const submit = (request:ReceiptRequest & {kind:'advance'|'receivable'}) => {
+      const {next,result}=applyAdministrative(dataRef.current,request)
+      if(next)replace(next)
+      return result
     }
     const rejectReceiptEdit=()=>{
       toast.error(t('Recebimento vinculado. Confira a origem e o razão antes de solicitar um estorno.', 'Linked receipt. Review the source and ledger before requesting a reversal.'))
@@ -1597,22 +1583,9 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         })
         return { canceled, refused }
       },
-      recordOrderAdvance: input=>{
-        const d=dataRef.current
-        const order=d.workOrders.find(o=>o.environment===getNetwork()&&o.id===input.id)
-        const next=order&&recordAdvance(d,order,input,ledgerCtx(d),today())
-        if(!next)return false
-        replace(next)
-        return true
-      },
-      receiveAdministrative: input=>{
-        const d=dataRef.current
-        const a=d.accounts.find(a=>a.id===input.id&&a.environment===getNetwork())
-        const next=a&&receive(d,a,input.receipt,input.expected)
-        if(!next)return false
-        replace(next)
-        return true
-      },
+      submitReceipt: input=>input.operationId ? submit(input) : {ok:false,code:'invalid'},
+      recordOrderAdvance: input=>submit({...input,kind:'advance'}).ok,
+      receiveAdministrative: input=>submit({...input,kind:'receivable'}).ok,
       reconcileWorkOrder: input=>{
         const d=dataRef.current
         const order=d.workOrders.find(o=>o.id===input.orderId&&o.environment===getNetwork())
@@ -1637,6 +1610,13 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         if ((id && (current?.status !== 'draft' || current.currency !== currency)) || !customer ||
             !description || description.length > 1000 || !input.items.length) return false
 
+        const appointmentId = current?.appointmentId ?? input.appointmentId
+        if (appointmentId !== undefined) {
+          const appt = d.appointments.find(a => a.id === appointmentId && a.environment === environment)
+          if (!appt || appt.saleId || appt.status !== 'completed' || appt.customerId !== customer.id ||
+              !input.items.some(line => line.serviceId === appt.serviceId) ||
+              d.workOrders.some(w => w.environment === environment && w.appointmentId === appointmentId && w.id !== id && w.status !== 'canceled')) return false
+        }
         const lines: WorkOrderInput['items'] = []
         const keys = new Set<string>()
         for (const item of input.items) {
@@ -1647,12 +1627,15 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           if (!catalogItem || keys.has(key) || !Number.isSafeInteger(item.qty) || item.qty <= 0 ||
               !Number.isFinite(exactAmount(String(item.price), currency)) ||
               ('currency' in catalogItem && catalogItem.currency && catalogItem.currency !== currency)) return false
+          const pricing = 'pricing' in catalogItem ? catalogItem.pricing : undefined
+          if (pricing && pricing !== 'fixed' && (!(item.price > 0) ||
+              (pricing === 'starting' && (catalogItem.price === undefined || item.price < catalogItem.price)))) return false
           keys.add(key)
-          lines.push({ ...item, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
+          lines.push({ ...item, pricing, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
         }
         const total = saleTotal(lines, currency)
         if (total === null || total <= 0) return false
-        const order: WorkOrder = { ...input, schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
+        const order: WorkOrder = { ...input, ...(appointmentId ? { appointmentId } : {}), schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
           requestId: current?.requestId ?? input.requestId,
           history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
           employeeName: employee?.name, description, items: lines, total, currency, environment,
@@ -1665,6 +1648,9 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
         const next = order && advanceOrder(order, status, new Date().toISOString(), reason)
         if (!next) return false
+        if (next.appointmentId && order?.status === 'canceled' &&
+            (!d.appointments.some(a => a.id === next.appointmentId && a.environment === next.environment && !a.saleId) ||
+             d.workOrders.some(w => w.environment === next.environment && w.appointmentId === next.appointmentId && w.id !== next.id && w.status !== 'canceled'))) return false
         replace({ ...d, workOrders: d.workOrders.map(row => row === order ? next : row) })
         return true
       },
@@ -1705,9 +1691,13 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const description = input.description?.trim() || undefined
         const duration = input.durationMinutes
         const currency = current?.currency ?? d.settings.currency
-        if (!Number.isFinite(exactAmount(String(input.price), currency))) return false
+        const mode = input.pricing ?? 'fixed'
+        if (!['fixed','starting','quote'].includes(mode)) return false
+        if (mode === 'quote' ? input.price !== undefined :
+            typeof input.price !== 'number' || !Number.isFinite(exactAmount(String(input.price), currency)) ||
+            (mode === 'starting' && input.price <= 0)) return false
         if ((id && !current) || !name || name.length > 120 || (category?.length ?? 0) > 80 ||
-            (description?.length ?? 0) > 500 || !Number.isFinite(input.price) || input.price < 0 ||
+            (description?.length ?? 0) > 500 ||
             (duration !== undefined && (!Number.isSafeInteger(duration) || duration <= 0))) return false
         const service: CatalogService = { ...input, currency, name, category, description, id: current?.id ?? uid(), environment }
         replace({ ...d, services: current ? d.services.map(row => row === current ? service : row) : [...d.services, service] })
@@ -1784,7 +1774,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         apply((d) => {
           const workOrder = input.workOrderId === undefined ? undefined : d.workOrders.find(item =>
             item.id === input.workOrderId && item.environment === env)
-          if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId ||
+          if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId || !finalizedPrices(workOrder) ||
               d.sales.some(s => s.environment === env && s.workOrderId === workOrder.id) ||
               (input.method === 'prazo' && input.dueDate !== undefined && !isValidIso(input.dueDate)) ||
               input.appointmentId !== undefined || workOrder.customerId !== input.customerId || workOrder.currency !== d.settings.currency ||
@@ -1796,10 +1786,12 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             toast.error(t('Revise a integração de vendas e o período contábil antes de faturar.', 'Review sales posting and the accounting period before invoicing.'))
             return d
           }
-          const appointment = input.appointmentId === undefined ? undefined : d.appointments.find(item =>
-            item.id === input.appointmentId && item.environment === env)
-          if (input.appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
-              appointment.customerId !== input.customerId || !input.items.some(item => item.serviceId === appointment.serviceId) ||
+          const appointmentId = workOrder?.appointmentId ?? input.appointmentId
+          const appointment = appointmentId === undefined ? undefined : d.appointments.find(item =>
+            item.id === appointmentId && item.environment === env)
+          if (appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
+              d.workOrders.some(o => o.environment === env && o.appointmentId === appointmentId && o.id !== workOrder?.id && o.status !== 'canceled') ||
+              appointment.customerId !== input.customerId || !(workOrder?.items ?? input.items).some(item => item.serviceId === appointment.serviceId) ||
               !d.contacts.some(item => item.id === appointment.customerId && item.kind === 'customer' && item.environment === env))) {
             toast.error(t('Confira o atendimento, o cliente e o serviço antes de registrar a venda.', 'Check the appointment, customer, and service before recording the sale.'))
             return d
@@ -1838,7 +1830,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             }
             if (serviceId !== undefined) {
               const service = d.services.find(row => row.id === serviceId && row.environment === env && (row.active || !!workOrder))
-              if (!service || (!workOrder && (price !== service.price || (service.currency && service.currency !== d.settings.currency)))) {
+              if (!service || (!workOrder && ((service.pricing ?? 'fixed') !== 'fixed' || service.price === undefined || price !== service.price || (service.currency && service.currency !== d.settings.currency)))) {
                 toast.error(t('O serviço está indisponível ou o preço mudou. Revise o carrinho.', 'The service is unavailable or its price changed. Review the cart.'))
                 return d
               }
@@ -1941,7 +1933,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               if(!applied)return d
               posted=applied
               if(terms.receipt){
-                const received=receive(posted,posted.accounts[0],terms.receipt,String(accountOutstandingMinor(posted.accounts[0])))
+                const received=applyAdministrative(posted,{id:posted.accounts[0].id, kind:'receivable',
+                  receipt:terms.receipt,expected:String(accountOutstandingMinor(posted.accounts[0]))},true).next
                 if(!received)return d
                 posted=received
               }

@@ -118,6 +118,7 @@ function Workspace() {
   }, [])
 
   const pageFor = (i: ProfileIntent): PageId => {
+    if (i.kind === 'service-quote') return 'work-orders'
     if (i.kind === 'sale' || i.kind === 'sales' || i.kind === 'appointment' || i.kind === 'work-order') return 'sales'
     if (i.kind === 'purchase' || i.kind === 'purchases') return 'purchases'
     return 'finance'

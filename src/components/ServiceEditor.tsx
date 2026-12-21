@@ -1,11 +1,11 @@
 import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
-import { Button, Field, Modal, inputCls } from './ui'
+import { Button, Field, Modal, inputCls, textareaCls } from './ui'
 import { exactAmount } from '@/lib/sale-pricing'
 import { EXPONENT } from '@/lib/accounting/money'
 import { t } from '@/lib/i18n'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
-import type { CatalogService } from '@/lib/types'
+import type { CatalogService, ServicePricing } from '@/lib/types'
 
 export function ServiceEditor({ service, onClose }: { service?: CatalogService; onClose: () => void }) {
   const { saveService, data } = useStore()
@@ -14,6 +14,8 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
   const stale = service
     ? !data.services.some((s) => s.id === service.id && JSON.stringify(s) === JSON.stringify(service))
     : currency !== data.settings.currency
+  const [pricing, setPricing] = useState<ServicePricing>(service?.pricing ?? 'fixed')
+  const [price, setPrice] = useState(service?.price?.toString() ?? '')
   const [saving, setSaving] = useState(false)
   return (
     <Modal
@@ -40,7 +42,8 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
             name: field('name'),
             category: field('category'),
             description: field('description'),
-            price: exactAmount(field('price'), currency),
+            pricing,
+            ...(pricing === 'quote' ? {} : { price: exactAmount(field('price'), currency) }),
             durationMinutes: duration ? Number(duration) : undefined,
             active: form.has('active'),
           }
@@ -75,26 +78,53 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
         </Field>
         <Field label={t('Descrição (opcional)', 'Description (optional)')}>
           <textarea
-            className={inputCls}
+            className={textareaCls}
             name="description"
             rows={3}
             maxLength={500}
             defaultValue={service?.description ?? ''}
           />
         </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field
-            label={t('Preço unitário', 'Unit price') + ' (' + currency + ')'}
-            hint={t(`Até ${EXPONENT[currency]} casas decimais.`, `Up to ${EXPONENT[currency]} decimal places.`)}
+        <Field label={t('Tipo de preço', 'Pricing')}>
+          <select
+            name="pricing"
+            className={inputCls}
+            value={pricing}
+            onChange={(e) => {
+              setPricing(e.target.value as ServicePricing)
+              setError(false)
+            }}
           >
-            <input
-              className={inputCls}
-              required
-              inputMode="decimal"
-              name="price"
-              defaultValue={service?.price.toString() ?? ''}
-            />
-          </Field>
+            <option value="fixed">{t('Preço fixo', 'Fixed price')}</option>
+            <option value="starting">{t('A partir de', 'Starting at')}</option>
+            <option value="quote">{t('Sob orçamento', 'By quotation')}</option>
+          </select>
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {pricing === 'quote' ? (
+            <p className="self-center text-sm text-muted">
+              {t('Defina o preço com o cliente em cada ordem.', 'Agree on the price with the customer on each order.')}
+            </p>
+          ) : (
+            <Field
+              label={
+                (pricing === 'starting' ? t('Preço inicial', 'Starting price') : t('Preço unitário', 'Unit price')) +
+                ' (' +
+                currency +
+                ')'
+              }
+              hint={t(`Até ${EXPONENT[currency]} casas decimais.`, `Up to ${EXPONENT[currency]} decimal places.`)}
+            >
+              <input
+                className={inputCls}
+                required
+                inputMode="decimal"
+                name="price"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+              />
+            </Field>
+          )}
           <Field label={t('Duração em minutos (opcional)', 'Duration in minutes (optional)')}>
             <input
               className={inputCls}

@@ -27,6 +27,7 @@ import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
+import { catalogPrice, flexible } from '@/lib/service-pricing'
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
@@ -50,7 +51,7 @@ const methods = (): { id: PayMethod; label: string }[] => [
 
 export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
-  const { go, profileIntent, clearProfileIntent } = useNav()
+  const { go, profileIntent, clearProfileIntent, openProfileIntent } = useNav()
   const network = useNetwork()
   const [baudRate, setBaudRate] = useState(loadScaleBaudRate)
   const [serialTarget, setSerialTarget] = useState<string>()
@@ -152,7 +153,7 @@ export function Sales() {
     return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price, discount: item.discount }] : []
   }) : Object.entries(cart).flatMap(([id, qty]) => {
     const p = catalog.find((x) => x.key === id)
-    return p ? [{ p, qty, price: p.unitPrice }] : []
+    return p && p.unitPrice !== undefined && (!p.service || !flexible(p.service)) ? [{ p, qty, price: p.unitPrice }] : []
   })
   const serialLine = !workOrderId && lines.find(line => line.p.key === serialTarget && line.p.byWeight)
   const scaleLine = !workOrderId && lines.find(line => line.p.key === scaleTarget && line.p.byWeight)
@@ -170,7 +171,8 @@ export function Sales() {
   const breakdown = saleBreakdown(lines, data.settings.currency)
   const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
-  const overStock = lines.some((l) => l.qty > l.p.stock)
+  const changedCart = !workOrderId && lines.length !== Object.keys(cart).length
+  const overStock = changedCart || lines.some((l) => l.qty > l.p.stock)
   const itemCount = lines.reduce((s, l) => s + (l.p.byWeight ? 1 : l.qty), 0)
   // Linhas com quantidade digitada inválida (vazio/zero/negativo/científico/acima do estoque) bloqueiam a finalização.
   const invalidLines = lines.filter((l) => {
@@ -413,6 +415,10 @@ export function Sales() {
             { id: 'products', label: t('Produtos', 'Products') },
             { id: 'services', label: t('Serviços', 'Services') },
           ]} />
+          {changedCart && <p role="alert" className="my-2 text-sm text-warn">{t('O catálogo mudou. Confira os preços.', 'Catalog changed. Review prices.')} <Button small variant="ghost" onClick={() => {
+            setCart(c => Object.fromEntries(Object.entries(c).filter(([id]) => lines.some(l => l.p.key === id))))
+            setAppointmentId(undefined)
+          }}>{t('Remover itens indisponíveis','Remove unavailable items')}</Button></p>}
           {catalogTab === 'services' ? <div className="mt-4 space-y-3">
             {lines.length === 0 && <Button small variant="ghost" onClick={() => go('services')}>{t('Gerenciar catálogo', 'Manage catalog')}</Button>}
             {!catalogServices.some(service => service.active) && <Empty icon={<ShoppingCart size={22} />} title={t('Sem serviços disponíveis', 'No services available')} />}
@@ -420,12 +426,20 @@ export function Sales() {
               {catalogServices.filter(service => service.active).map(service => <li key={service.key} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold">{service.name}</p>
-                  <p className="text-sm text-subtle">{formatCurrency(service.price, service.currency ?? data.settings.currency, 20)}
+                  <p className="text-sm text-subtle">{catalogPrice(service, data.settings.currency)}
                     {service.durationMinutes ? ' · ' + num(service.durationMinutes) + ' min' : ''}
                     {service.currency && service.currency !== data.settings.currency ? t(' · Moeda diferente do PDV', ' · Different POS currency') : ''}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
+                  {flexible(service) ?
+                    <Button small variant="subtle" disabled={!!workOrderId || !service.stock} onClick={() => {
+                      if (Object.keys(cart).length) {
+                        toast.info(t('Conclua ou limpe o carrinho antes de abrir uma ordem.', 'Finish or clear the cart before opening an order.'))
+                        return
+                      }
+                      openProfileIntent({kind:'service-quote', serviceId:service.id, customerId})
+                    }}>{t('Orçar serviço','Quote service')}</Button>
+                  : <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>}
                 </div>
               </li>)}
             </ul>

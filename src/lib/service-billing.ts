@@ -19,6 +19,7 @@ import { advanceOrder, orderItemKey } from './work-orders'
 import { saleBreakdown } from './sale-pricing'
 
 export interface ReceiptRequest {
+  operationId?: string
   id: string
   expected: string
   receipt: ReceiptInput
@@ -35,7 +36,7 @@ export function amountMinor(s: string | undefined) {
     ? BigInt(s)
     : null
 }
-const normalizeRef = (ref: string) => ref.trim().normalize('NFKC').replace(/\s+/g, ' ').toUpperCase()
+export const normalizeRef = (ref: string) => ref.trim().normalize('NFKC').replace(/\s+/g, ' ').toUpperCase()
 export function validReceipt(r: ReceiptInput, c: CurrencyCode, from: string, today: string) {
   const value = amountMinor(r.amountMinor)
   return (
@@ -349,7 +350,13 @@ export function recordAdvance(
     ctx,
   )
   if (!post.ok || post.duplicate || post.status !== 'posted') return null
-  const advance = { ...r, id, eventId: post.eventId, recordedAt: ctx.now }
+  const advance = {
+    ...r,
+    id,
+    eventId: post.eventId,
+    recordedAt: ctx.now,
+    ...(request.operationId ? { operationId: request.operationId } : {}),
+  }
   const next: AppData = {
     ...d,
     ledger: post.ledger,
@@ -430,12 +437,15 @@ export function currentReference(d: AppData, a: Account, r: ReceiptInput) {
   const ref = normalizeRef(r.reference)
   return (
     !a.settlements?.some((s) => s.administrative && normalizeRef(s.administrative.reference) === ref) &&
-    !d.workOrders.some(
-      (o) =>
-        o.environment === a.environment &&
-        o.saleId &&
-        o.saleId === a.sourceId &&
-        o.advances?.some((s) => normalizeRef(s.reference) === ref),
+    !(
+      a.source === 'sale' &&
+      d.workOrders.some(
+        (o) =>
+          o.environment === a.environment &&
+          o.saleId &&
+          o.saleId === a.sourceId &&
+          o.advances?.some((s) => normalizeRef(s.reference) === ref),
+      )
     )
   )
 }

@@ -381,6 +381,32 @@ async def verify(args):
         assert sum(e['type']=='receivable.settled' for e in restored['ledger']['events'])==1
         assert restored['sales']==data['sales'] and restored['moves']==data['moves']
         print('Receipt interruption, two simultaneous tabs and reload retry: PASS',flush=True)
+
+        # One intent, distinct tabs and a lost return. A storage failure must leave no
+        # unpaired cash line, journal entry, idempotency record or paid status.
+        first,second=await tab(),await tab()
+        intent=dict(kind='receivable',operationId='register-qa-final',id=account['id'],expected='370000',
+                    receipt=dict(date=data['sales'][0]['date'],amountMinor='370000',reference='RC-V2',method='pix'))
+        submit=lambda p: p.evaluate('v=>register.submitReceipt(v)',intent)
+        await first.evaluate("""()=>{window.savePut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=()=>{
+          throw new DOMException('interrupted','QuotaExceededError')}}""")
+        assert await submit(first)==dict(ok=False,code='storage')
+        assert await second.evaluate('async()=>(await readState()).data') == restored
+        await first.evaluate('()=>{IDBObjectStore.prototype.put=window.savePut}')
+        answers=await asyncio.gather(submit(first),submit(second))
+        assert sorted(r['replayed'] for r in answers)==[False,True], answers
+        new=await tab()
+        final=await submit(new)
+        assert final['ok'] and final['replayed']
+        assert all({**r,'replayed':True}==final for r in answers)
+        committed=await new.evaluate('async()=>(await readState()).data')
+        assert len(committed['entries'])==2 and committed['entries'][0]['amount']==0.37
+        assert len(committed['ledger']['journal'])==len(restored['ledger']['journal'])+1
+        assert sum(e['type']=='receivable.settled' for e in committed['ledger']['events'])==2
+        assert committed['moves']==restored['moves'] and committed['sales']==restored['sales']
+        paid=next(v for v in committed['accounts'] if v['id']==account['id'])
+        assert paid['status']=='paid' and len(paid['settlements'])==2
+        print('Atomic failure, same operation in two tabs and repeat after reload return one journal receipt: PASS',flush=True)
         await context.close()
         await browser.close()
 

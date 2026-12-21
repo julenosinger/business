@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { useNetwork } from '@/lib/network'
 import { toast } from 'sonner'
-import { Button, Field, Modal, inputCls } from './ui'
+import { Button, Field, Modal, inputCls, textareaCls } from './ui'
 import { DateField } from './DateField'
 import { t } from '@/lib/i18n'
 import { uiAction } from '@/lib/ui-action'
@@ -18,6 +19,7 @@ import {
   validReceipt,
   validSchedule,
 } from '@/lib/service-billing'
+import { receiptIssue, type ReceiptError } from '@/lib/admin-receipts'
 import { saleBreakdown } from '@/lib/sale-pricing'
 import type { Account, AdminMethod, CurrencyCode, OrderTerms, ReceiptInput, Sale, WorkOrder } from '@/lib/types'
 
@@ -28,11 +30,64 @@ const methodNames = () => ({
   transfer: t('Transferência', 'Transfer'),
 })
 const localValue = (input: string, c: CurrencyCode) => parseMinor(input.trim().replace(',', '.'), c)
-const warning = () =>
-  t(
-    'Revise o saldo, o período contábil e a referência. Nada foi registrado.',
-    'Check the balance, accounting period and reference. Nothing was recorded.',
-  )
+function receiptProblem(code: ReceiptError) {
+  const labels: Record<ReceiptError, string> = {
+    amount: t('Informe um valor maior que zero.', 'Enter a positive amount.'),
+    excess: t('O valor supera o saldo em aberto.', 'Amount exceeds the outstanding balance.'),
+    precision: t(
+      'Use um separador decimal e até 6 casas em USDC ou 2 nas outras moedas.',
+      'Use one decimal separator and up to 6 places for USDC or 2 for other currencies.',
+    ),
+    date: t('Use uma data entre a última movimentação e hoje.', 'Use a date between the latest activity and today.'),
+    reference: t('Informe a referência do recebimento.', 'Enter the receipt reference.'),
+    duplicate: t(
+      'Referência já usada nesta cobrança. Confira o histórico antes de prosseguir.',
+      'Reference already used on this bill. Review its history first.',
+    ),
+    paid: t('Este título já foi liquidado. Consulte o histórico.', 'Already settled. Review the receipt history.'),
+    canceled: t('O registro está cancelado.', 'The record is canceled.'),
+    closed: t(
+      'Período contábil fechado na data informada. Consulte a Contabilidade.',
+      'Accounting period closed for this date. Check Accounting.',
+    ),
+    pending: t(
+      'Há uma cobrança Gateway aberta. Confira a conciliação antes de receber.',
+      'An open Gateway request awaits reconciliation.',
+    ),
+    access: t(
+      'Registro indisponível nesta organização ou ambiente. Confira a sessão.',
+      'Record unavailable for this organization or environment. Check the session.',
+    ),
+    conflict: t(
+      'A operação já foi registrada com outros dados. Confira o histórico.',
+      'This operation was recorded with different details. Review the history.',
+    ),
+    stale: t(
+      'O saldo ou o registro mudou. Reabra e confira o saldo.',
+      'The record or balance changed. Reopen and review the balance.',
+    ),
+    integrity: t(
+      'Não foi possível conciliar o título, as parcelas e o razão. Confira os lançamentos em Contabilidade.',
+      'The receivable, installments and ledger could not be reconciled. Review Accounting.',
+    ),
+    source: t(
+      'Venda e título não correspondem. Confira a venda de origem.',
+      'Sale and receivable do not match. Check the original sale.',
+    ),
+    adapter: t(
+      'Integração contábil desativada. Confira as configurações de lançamentos.',
+      'Accounting integration is off. Check posting settings.',
+    ),
+    storage: t(
+      'Gravação não confirmada. Reabra e confira o histórico antes de repetir.',
+      'Save unconfirmed. Reopen and check history before retrying.',
+    ),
+    review: t('Confira a possível venda anterior na ordem.', 'Review the possible prior sale on the order.'),
+    currency: t('Moeda ausente ou inválida. Confira o documento.', 'Missing or invalid currency. Check the document.'),
+    invalid: t('Confira a forma de recebimento e os campos informados.', 'Check the receipt method and fields.'),
+  }
+  return labels[code]
+}
 export const emptyPlan = () => ({
   now: false,
   value: '',
@@ -271,7 +326,17 @@ export function ReceiptDialog({
   full?: boolean
   onClose: () => void
 }) {
-  const { data, receiveAdministrative, recordOrderAdvance } = useCommittedStore()
+  const { data, submitReceipt } = useCommittedStore()
+  const network = useNetwork()
+  const context = JSON.stringify([
+    data.ledger.orgId,
+    data.settings.aiWorkspaceId,
+    data.ledger.orgId === 'local' && !data.settings.aiWorkspaceId ? data.settings.company : '',
+    network,
+  ])
+  const [scope] = useState(context)
+  const [operationId] = useState(() => crypto.randomUUID())
+  const [problem, setProblem] = useState<ReceiptError>()
   const c = account?.currency ?? order?.currency
   const due = account ? accountOutstandingMinor(account) : order ? billing(data, order).due : null
   const [p, set] = useState(() => ({ ...emptyPlan(), value: full && due && c ? formatDecimal(due, c) : '' }))
@@ -290,10 +355,25 @@ export function ReceiptDialog({
     order?.advances?.slice(-1)[0]?.date ??
     order?.date ??
     '0001-01-01'
-  const valid = validReceipt(r, c, min, today()) && BigInt(r.amountMinor) <= due
-  const stale = account
-    ? !data.accounts.some((a) => a.id === account.id && JSON.stringify(a) === JSON.stringify(account))
-    : !order || !data.workOrders.some((w) => w.id === order.id && JSON.stringify(w) === JSON.stringify(order))
+  const issue = receiptIssue(r, c, min, today(), due)
+  const valid = !issue
+  const live = account && data.accounts.find((a) => a.id === account.id && a.environment === network)
+  const stale =
+    scope !== context ||
+    (account
+      ? JSON.stringify(live) !== JSON.stringify(account)
+      : !order ||
+        !data.workOrders.some(
+          (w) => w.id === order.id && w.environment === network && JSON.stringify(w) === JSON.stringify(order),
+        ))
+  const changed: ReceiptError =
+    scope !== context || (account && !live)
+      ? 'access'
+      : live?.canceledAt
+        ? 'canceled'
+        : live?.status === 'paid'
+          ? 'paid'
+          : 'stale'
   const title = account
     ? t('Registrar recebimento', 'Record receipt')
     : order?.status === 'draft'
@@ -308,14 +388,22 @@ export function ReceiptDialog({
           if (busy || !valid || stale) return
           wait(true)
           try {
-            const input = { expected: String(due), receipt: r }
-            const ok = account
-              ? await receiveAdministrative({ ...input, id: account.id })
-              : order && (await recordOrderAdvance({ ...input, id: order.id, approve: order.status === 'draft' }))
-            if (ok) {
-              toast.success(t('Recebimento registrado.', 'Receipt recorded.'))
+            const result = await submitReceipt({
+              kind: account ? 'receivable' : 'advance',
+              id: account?.id ?? order!.id,
+              approve: order?.status === 'draft',
+              expected: String(due),
+              receipt: r,
+              operationId,
+            })
+            if (result.ok) {
+              toast.success(
+                result.replayed
+                  ? t('Recebimento já confirmado.', 'Receipt already confirmed.')
+                  : t('Recebimento registrado.', 'Receipt recorded.'),
+              )
               onClose()
-            } else toast.error(warning())
+            } else setProblem(result.code)
           } finally {
             wait(false)
           }
@@ -332,21 +420,22 @@ export function ReceiptDialog({
             )}
           </p>
         )}
-        <ReceiptFields plan={p} change={set} />
+        <ReceiptFields
+          plan={p}
+          change={(v) => {
+            setProblem(undefined)
+            set(v)
+          }}
+        />
         {valid && (
           <p className="font-semibold">
             {t('Saldo após recebimento', 'Balance after receipt')} ·{' '}
             {formatMinorCurrency(due - BigInt(r.amountMinor), c)}
           </p>
         )}
-        {(stale || (!valid && !!p.value)) && (
+        {(stale || problem || (issue && !!p.value)) && (
           <p role="alert" className="text-sm text-bad">
-            {stale
-              ? t('O registro mudou. Reabra e confira o saldo.', 'The record changed. Reopen to check the balance.')
-              : t(
-                  'Confira valor, referência e data. Não ultrapasse o saldo.',
-                  'Check amount, reference and date. Do not exceed the balance.',
-                )}
+            {receiptProblem(stale ? changed : (problem ?? issue!))}
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">
@@ -535,7 +624,7 @@ function ReviewLink({ order, sale }: { order: WorkOrder; sale: Sale }) {
             </Field>
             <Field label={t('Documento conferido e justificativa', 'Reviewed document and reason')}>
               <textarea
-                className={inputCls}
+                className={textareaCls}
                 value={reason}
                 maxLength={400}
                 onChange={(e) => setReason(e.target.value)}

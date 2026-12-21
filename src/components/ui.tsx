@@ -48,6 +48,9 @@ export function Button({ variant = 'primary', small, className, ...rest }: BtnPr
 export const inputCls =
   'w-full min-h-11 rounded-xl border border-line bg-fill/5 px-3 text-sm text-ink placeholder:text-subtle outline-none focus:border-accent focus:ring-2 focus:ring-accent/30'
 
+export const textareaCls = inputCls.replace('min-h-11', 'min-h-20') +
+  ' block resize-y py-3 leading-6 whitespace-pre-wrap break-words aria-invalid:border-bad'
+
 export function Field({ label, hint, required, children }: { label: string; hint?: string; required?: boolean; children: ReactNode }) {
   return (
     <label className="block">

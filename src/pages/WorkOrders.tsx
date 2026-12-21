@@ -5,15 +5,16 @@ import {billing as orderBalance,potentialSales} from '@/lib/service-billing'
 import {BillingFields,OrderBilling,billingLabel,emptyPlan,orderTerms} from '@/components/ServiceBilling'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { DateField } from '@/components/DateField'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ClipboardList, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
-import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
+import { Badge, Button, Empty, Field, Modal, inputCls, textareaCls } from '@/components/ui'
 import { fmtDate, formatCurrency, formatMinorCurrency, today, addDays } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { useNav } from '@/lib/nav'
+import { catalogPrice } from '@/lib/service-pricing'
+import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { saleBreakdown, exactAmount } from '@/lib/sale-pricing'
 import { contactsForEnvironment, productsForEnvironment } from '@/lib/selectors'
@@ -41,16 +42,20 @@ interface DraftLine {
 const blankLine = (): DraftLine => ({ id: crypto.randomUUID(), item: '', qty: '1', price: '', discount: '' })
 const folded = (s: string) => s.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () => void }) {
+type Quote = Extract<ProfileIntent, {kind:'service-quote'}>
+
+function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?: Quote; onClose: () => void }) {
   const { data, saveWorkOrder } = useStore()
   const network = useNetwork()
   const [requestId] = useState(() => order?.requestId ?? crypto.randomUUID())
   const [currency] = useState(data.settings.currency)
   const [creating, setCreating] = useState(false)
   const [query, setQuery] = useState('')
-  const [customerId, setCustomer] = useState(order?.customerId ?? '')
+  const seed = quote && data.services.find(s => s.id === quote.serviceId && s.active && s.environment === network)
+  const appointmentId = order?.appointmentId ?? quote?.appointmentId
+  const [customerId, setCustomer] = useState(order?.customerId ?? quote?.customerId ?? '')
   const [info, setInfo] = useState({
-    description: order?.description ?? '',
+    description: order?.description ?? seed?.name ?? '',
     employeeId: order?.employeeId ?? '',
     scheduled: order?.scheduled ?? '',
     duration: order?.durationMinutes?.toString() ?? '',
@@ -76,12 +81,14 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
       .map((s) => ({
         name: s.name,
         price: s.price,
+        service: s,
         minutes: s.durationMinutes,
         ref: { serviceId: s.id } satisfies SaleItemReference,
       })),
     ...productsForEnvironment(data, network).map((p) => ({
       name: p.name,
       price: p.price,
+      service: undefined,
       minutes: undefined,
       ref: { productId: p.id } satisfies SaleItemReference,
     })),
@@ -94,7 +101,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
         qty: String(item.qty),
         price: String(item.price),
         discount: item.discount?.toString() ?? '',
-      })) ?? [blankLine()],
+      })) ?? [seed ? {...blankLine(),item:orderItemKey({serviceId:seed.id}),price:seed.price?.toString() ?? ''} : blankLine()],
   )
   const itemFor = (key: string) => catalog.find((item) => orderItemKey(item.ref) === key)
   const change = (id: string, patch: Partial<DraftLine>) =>
@@ -113,7 +120,13 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
         ]
       : []
   })
-  const complete = items.length === lines.length && items.every((i) => Number.isSafeInteger(i.qty) && i.qty > 0)
+  const validQuote = (line: DraftLine) => {
+    const s = itemFor(line.item)?.service
+    if (!s || !s.pricing || s.pricing === 'fixed') return true
+    const price = exactAmount(line.price, currency)
+    return price > 0 && (s.pricing !== 'starting' || (s.price !== undefined && price >= s.price))
+  }
+  const complete = lines.every(validQuote) && items.length === lines.length && items.every((i) => Number.isSafeInteger(i.qty) && i.qty > 0)
   const amounts = complete ? saleBreakdown(items, currency) : null
   const minutes = lines.reduce((n, l) => n + (itemFor(l.item)?.minutes ?? 0) * Number(l.qty), 0)
   const stale =
@@ -159,6 +172,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
               (await saveWorkOrder(
                 {
                   requestId,
+                  appointmentId,
                   customerId,
                   items,
                   description: info.description,
@@ -225,7 +239,8 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
           )}
           <Field label={t('Trabalho a executar', 'Work description')} required>
             <textarea
-              className={inputCls}
+              className={textareaCls}
+              aria-invalid={invalid && !info.description.trim()}
               rows={2}
               name="description"
               required
@@ -240,6 +255,9 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
             {t('Serviços e produtos', 'Services and products')} · {currency}
           </h3>
           {lines.map((line, index) => {
+            const service = itemFor(line.item)?.service
+            const negotiated = service?.pricing === 'quote' || service?.pricing === 'starting'
+            const priceError = !validQuote(line) && (invalid || Boolean(line.price))
             const subtotal =
               line.item && itemFor(line.item) && Number.isSafeInteger(Number(line.qty)) && Number(line.qty) > 0
                 ? saleBreakdown(
@@ -268,7 +286,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
                       name="item"
                       onChange={(e) => {
                         const item = itemFor(e.target.value)
-                        change(line.id, { item: e.target.value, price: item ? String(item.price) : '', discount: '' })
+                        change(line.id, { item: e.target.value, price: item?.price?.toString() ?? '', discount: '' })
                       }}
                     >
                       <option value="">{t('Selecione um item', 'Choose an item')}</option>
@@ -279,6 +297,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
                           disabled={lines.some((l) => l.id !== line.id && l.item === orderItemKey(item.ref))}
                         >
                           {'serviceId' in item.ref ? t('Serviço', 'Service') : t('Produto', 'Product')} · {item.name}
+                          {item.service?.pricing && item.service.pricing !== 'fixed' && ' · ' + catalogPrice(item.service, currency)}
                         </option>
                       ))}
                     </select>
@@ -294,6 +313,14 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
                     </Button>
                   )}
                 </div>
+                {service && negotiated && (
+                  <p id={'price-' + line.id} role={priceError ? 'alert' : undefined}
+                     className={priceError ? 'text-sm text-bad' : 'text-sm text-muted'}>
+                    {service.pricing === 'quote'
+                      ? t('Sob orçamento. Informe o preço unitário combinado, maior que zero.', 'By quotation. Enter the agreed positive unit price.')
+                      : catalogPrice(service,currency) + t(' por unidade. Registre reduções em Desconto.', ' per unit. Record reductions under Discount.')}
+                  </p>
+                )}
                 <div className="grid grid-cols-[0.65fr_1fr_1fr] gap-2">
                   <Field label={t('Qtd.', 'Qty')}>
                     <input
@@ -311,6 +338,9 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
                     <input
                       className={inputCls}
                       name="price"
+                      aria-describedby={negotiated ? 'price-' + line.id : undefined}
+                      aria-invalid={priceError}
+                      placeholder={negotiated ? currency : undefined}
                       required
                       inputMode="decimal"
                       value={line.price}
@@ -409,7 +439,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
             </Field>
             <Field label={t('Instruções do cliente', 'Customer instructions')}>
               <textarea
-                className={inputCls}
+                className={textareaCls}
                 maxLength={2000}
                 value={info.instructions}
                 onChange={(e) => setInfo({ ...info, instructions: e.target.value })}
@@ -417,7 +447,7 @@ function WorkOrderEditor({ order, onClose }: { order?: WorkOrder; onClose: () =>
             </Field>
             <Field label={t('Notas internas', 'Internal notes')}>
               <textarea
-                className={inputCls}
+                className={textareaCls}
                 maxLength={2000}
                 value={info.internalNotes}
                 onChange={(e) => setInfo({ ...info, internalNotes: e.target.value })}
@@ -455,16 +485,22 @@ function priorityName(value: WorkOrder['priority']) {
 
 export function WorkOrders() {
   const { data, moveWorkOrder, recordSale } = useStore()
-  const { openProfileIntent } = useNav()
+  const { openProfileIntent, profileIntent, clearProfileIntent } = useNav()
   const network = useNetwork()
-  const [editor, setEditor] = useState<{ environment: typeof network; order?: WorkOrder } | null>(null)
+  const linkedOrder = profileIntent?.kind === 'service-quote' && profileIntent.appointmentId ?
+    data.workOrders.find(o => o.environment === network && o.appointmentId === profileIntent.appointmentId && o.status !== 'canceled') : undefined
+  useEffect(() => {
+    if (profileIntent?.kind === 'service-quote') clearProfileIntent()
+  }, [profileIntent, clearProfileIntent])
+  const [editor, setEditor] = useState<{ environment: typeof network; order?: WorkOrder; quote?: Quote } | null>(() =>
+    profileIntent?.kind === 'service-quote' && !linkedOrder ? {environment:network,quote:profileIntent} : null)
   const [confirm, setConfirm] = useState<{ order: WorkOrder; status: WorkOrderStatus; reopen?: boolean } | null>(null)
   const [billing, setBilling] = useState<WorkOrder | null>(null)
   const [plan,setPlan]=useState(emptyPlan)
   const [posting, setPosting] = useState(false)
   const [due, setDue] = useState('')
   const [reason, setReason] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(linkedOrder?.id ?? '')
   const orders = data.workOrders
     .filter(
       (order) =>
@@ -662,7 +698,7 @@ export function WorkOrders() {
           })}
         </ul>
       </TCard>
-      {editor?.environment === network && <WorkOrderEditor order={editor.order} onClose={() => setEditor(null)} />}
+      {editor?.environment === network && <WorkOrderEditor order={editor.order} quote={editor.quote} onClose={() => setEditor(null)} />}
       {billing?.environment === network && (
         <Modal open title={t('Faturar a prazo', 'Invoice on credit')} onClose={() => setBilling(null)}>
           <form

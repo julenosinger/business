@@ -187,6 +187,7 @@ export interface ReceiptInput {
   notes?: string
 }
 export interface ServiceAdvance extends ReceiptInput {
+  operationId?: string
   id: string
   recordedAt: string
   eventId: string
@@ -194,6 +195,7 @@ export interface ServiceAdvance extends ReceiptInput {
 export interface Installment { dueDate: string; amountMinor: string }
 export interface OrderTerms { installments?: Installment[]; receipt?: ReceiptInput; expectedAdvance?: string }
 export interface AccountSettlement {
+  operationId?: string
   administrative?: ReceiptInput
   advanceId?: string
   recordedAt?: string
@@ -258,11 +260,12 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
-export type WorkOrderLine = SaleItemReference & { name: string; qty: number; price: number; discount?: number; description?: string }
+export type WorkOrderLine = SaleItemReference & { pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
 export interface WorkAttachment { id: string; name: string; size: number; content: string }
 export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string }
 
 export interface WorkOrderInput {
+  appointmentId?: string
   requestId?: string
   employeeId?: string
   scheduled?: string
@@ -311,14 +314,16 @@ export interface Appointment extends AppointmentInput {
   saleId?: string
 }
 
+export type ServicePricing = 'fixed' | 'starting' | 'quote'
 export interface CatalogService {
+  pricing?: ServicePricing
   currency?: CurrencyCode
   category?: string
   description?: string
   id: string
   environment: NetworkId
   name: string
-  price: number
+  price?: number
   durationMinutes?: number
   active: boolean
 }

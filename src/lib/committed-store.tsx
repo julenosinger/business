@@ -1,3 +1,4 @@
+import type { ReceiptIntent } from './admin-receipts'
 import { erpApproval } from './enterprise/erp-approval'
 import { impact } from './enterprise/impact'
 import { activeJournal } from './accounting/obligations'
@@ -63,7 +64,7 @@ export async function executeCommand<K extends Command>(
     if (base.generation !== view.generation || getNetwork() !== network || !sameOrganization(base.data, view.data))
       throw Error('organization_changed')
     if (
-      name === 'recordSale' &&
+      (name === 'recordSale' || name === 'submitReceipt') &&
       (base.data.settings.currency !== view.data.settings.currency ||
         base.data.settings.accountingTimeZone !== view.data.settings.accountingTimeZone)
     )
@@ -75,6 +76,17 @@ export async function executeCommand<K extends Command>(
     // Reject stale changes to the same record. Unrelated stock/customer commits may
     // finish between form review and submission and must not invalidate an edit.
     if (view.revision !== base.revision) {
+      if (name === 'submitReceipt') {
+        const req = args[0] as ReceiptIntent
+        const find = (d: AppData) => req.kind === 'advance'
+          ? d.workOrders.find(o => o.id === req.id && o.environment === network)
+          : d.accounts.find(a => a.id === req.id && a.environment === network)
+        const live = find(base.data)
+        const replay = live && ('items' in live ? live.advances : live.settlements)
+          ?.some(r => r.operationId === req.operationId)
+        if (!replay && JSON.stringify(find(view.data)) !== JSON.stringify(live))
+          throw new RevisionConflict('stale_snapshot')
+      }
       if (name === 'recordOrderAdvance' || name === 'reconcileWorkOrder') {
         const input = args[0] as { id?: string; orderId?: string; saleId?: string }
         const order = (d: AppData) => d.workOrders.find(o => o.id === (input.orderId ?? input.id) && o.environment === network)
@@ -152,7 +164,15 @@ export async function executeCommand<K extends Command>(
   }
   // The transaction's revision check also fences interrupted clients and stale undo actions.
   // Web Locks avoid repeating business decisions or an external evidence read under contention.
-  return await (navigator.locks ? navigator.locks.request(persistedChannel, run) : run())
+  if (navigator.locks) return await navigator.locks.request(persistedChannel, run)
+  try {
+    return await run()
+  } catch (err) {
+    // Only retry after a failed compare-and-swap. The new head must prove the same
+    // receipt or still match the reviewed record. No transfer command is retried.
+    if (name === 'submitReceipt' && err instanceof RevisionConflict && err.message === 'stale_state') return await run()
+    throw err
+  }
 }
 
 export function CommittedStoreProvider({ children }: { children: ReactNode }) {
@@ -203,6 +223,11 @@ export function CommittedStoreProvider({ children }: { children: ReactNode }) {
             try {
               return await executeCommand(head, key, ...args)
             } catch (err) {
+              if (key === 'submitReceipt') {
+                const reason = err instanceof Error ? err.message : ''
+                if (reason === 'organization_changed' || reason === 'environment_changed') return {ok:false, code:'access'}
+                return {ok:false, code:err instanceof RevisionConflict || reason === 'sale_terms_changed' ? 'stale' : 'storage'}
+              }
               toast.error(
                 t(
                   'Gravação indisponível ou estado alterado. Confira os registros antes de repetir.',

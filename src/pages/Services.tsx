@@ -6,7 +6,8 @@ import { ServiceEditor } from '@/components/ServiceEditor'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, inputCls } from '@/components/ui'
-import { formatCurrency, num } from '@/lib/format'
+import { catalogPrice } from '@/lib/service-pricing'
+import { num } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
@@ -61,7 +62,7 @@ export function Services() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="text-right">
-                <p className="num font-semibold">{formatCurrency(service.price, service.currency ?? data.settings.currency, 20)}</p>
+                <p className="num font-semibold">{catalogPrice(service, data.settings.currency)}</p>
                 {service.durationMinutes && <p className="text-xs text-subtle">{num(service.durationMinutes)} min</p>}
               </div>
               <Button small variant="ghost" onClick={uiAction(async () => {

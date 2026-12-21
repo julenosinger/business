@@ -6,7 +6,8 @@ import { DateField } from '@/components/DateField'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
-import { formatCurrency, fmtDate, today } from '@/lib/format'
+import { catalogPrice, flexible } from '@/lib/service-pricing'
+import { fmtDate, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
@@ -55,7 +56,7 @@ function AppointmentEditor({ appointment, onClose }: { appointment?: Appointment
         }}>
           <option value="">{t('Selecione um serviço', 'Select a service')}</option>
           {services.map(item => <option key={item.id} value={item.id}>
-            {item.name} · {formatCurrency(item.price, data.settings.currency, 20)}
+            {item.name} · {catalogPrice(item, data.settings.currency)}
           </option>)}
         </select>
       </Field>
@@ -111,6 +112,8 @@ export function Agenda() {
         <ul className="mt-4 divide-y divide-line">
           {appointments.map(item => {
             const sale = data.sales.find(row => row.id === item.saleId && row.environment === network)
+            const service = data.services.find(row => row.id === item.serviceId && row.environment === network)
+            const linked = data.workOrders.find(w => w.appointmentId === item.id && w.environment === network && w.status !== 'canceled')
             const available = data.services.some(row => row.id === item.serviceId && row.environment === network && row.active) &&
               data.contacts.some(row => row.id === item.customerId && row.environment === network && row.kind === 'customer')
             const label = item.saleId
@@ -128,7 +131,11 @@ export function Agenda() {
                   <Button small variant="ghost" onClick={() => setPendingCancel(item)}>{t('Cancelar', 'Cancel')}</Button>
                   <Button small onClick={uiAction(() => close(item, 'completed'))}>{t('Concluir', 'Complete')}</Button>
                 </>}
-                {item.status === 'completed' && !item.saleId && (available
+                {item.status === 'completed' && !item.saleId && (linked || (service && flexible(service) && available)
+                  ? <Button small onClick={() => openProfileIntent({ kind:'service-quote', serviceId:item.serviceId, customerId:item.customerId, appointmentId:item.id })}>
+                      {linked ? t('Ver ordem','View order') : t('Orçar serviço','Quote service')}
+                    </Button>
+                  : available
                   ? <Button small onClick={() => openProfileIntent({ kind: 'appointment', appointmentId: item.id })}>{t('Cobrar no PDV', 'Charge in POS')}</Button>
                   : <span className="text-sm text-warn">{t('Cliente ou serviço indisponível', 'Customer or service unavailable')}</span>)}
               </div>

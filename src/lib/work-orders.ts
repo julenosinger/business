@@ -1,3 +1,4 @@
+import { exactAmount, saleTotal } from './sale-pricing'
 import type { WorkAttachment, WorkOrder, SaleItemReference, WorkOrderStatus } from './types'
 
 export const orderItemKey = (item: SaleItemReference): string =>
@@ -25,8 +26,22 @@ export function reopenStatus(order: WorkOrder) {
   return order.history?.some((step) => step.status === 'approved') ? 'approved' : 'draft'
 }
 
+/** Commercial terms come exclusively from the reviewed snapshot, including after repricing. */
+export function finalizedPrices(order: WorkOrder) {
+  return (
+    order.items.every(
+      (i) =>
+        Number.isFinite(exactAmount(String(i.price), order.currency)) &&
+        (!i.pricing || i.pricing === 'fixed' || i.price > 0),
+    ) &&
+    order.total > 0 &&
+    saleTotal(order.items, order.currency) === order.total
+  )
+}
+
 export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string): WorkOrder | null {
   if (order.saleId || !canMoveWorkOrder(order.status, next)) return null
+  if (next === 'approved' && !finalizedPrices(order)) return null
   const reason = note?.trim()
   if (order.status === 'canceled' || (order.status === 'completed' && next !== 'canceled')) {
     if (!reason || reopenStatus(order) !== next) return null
