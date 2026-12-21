@@ -26,6 +26,7 @@ import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
+import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { orderItemKey } from '@/lib/work-orders'
 import { quantityError, weightQuantityError, type QuantityError } from '@/lib/quantity'
@@ -65,7 +66,7 @@ export function Sales() {
   const [catalogTab, setCatalogTab] = useState<'products' | 'services'>('products')
   const catalogServices = data.services.filter(service => service.environment === network).map(service => ({
     ...service, service, byWeight: false, key: JSON.stringify(['service', service.id]), unitPrice: service.price,
-    stock: service.active ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
+    stock: service.active && (!service.currency || service.currency === data.settings.currency) ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
   }))
   const catalog = [...catalogProducts, ...catalogServices]
   const scopedSales = salesForEnvironment(data, network)
@@ -100,6 +101,7 @@ export function Sales() {
       const target = data.workOrders.find(item => item.id === profileIntent.workOrderId && item.environment === network)
       if (target?.status === 'completed' && !target.saleId) {
         setWorkOrderId(target.id)
+        setMethod('prazo')
         setAppointmentId(undefined)
         setCustomerId(target.customerId)
         setCart({})
@@ -110,7 +112,9 @@ export function Sales() {
     } else if (profileIntent.kind === 'appointment') {
       const target = data.appointments.find(item => item.id === profileIntent.appointmentId && item.environment === network)
       const service = catalogServices.find(item => item.active && item.id === target?.serviceId)
-      if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
+      if (service?.currency && service.currency !== data.settings.currency) {
+        toast.error(t('Revise a moeda do serviço e do PDV.', 'Check service and POS currencies.'))
+      } else if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
         setAppointmentId(target.id)
         setWorkOrderId(undefined)
         setCustomerId(target.customerId)
@@ -140,7 +144,7 @@ export function Sales() {
 
   const lines = workOrder ? workOrder.items.flatMap(item => {
     const p = catalog.find(row => row.key === orderItemKey(item))
-    return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price }] : []
+    return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price, discount: item.discount }] : []
   }) : Object.entries(cart).flatMap(([id, qty]) => {
     const p = catalog.find((x) => x.key === id)
     return p ? [{ p, qty, price: p.unitPrice }] : []
@@ -400,9 +404,9 @@ export function Sales() {
               {catalogServices.filter(service => service.active).map(service => <li key={service.key} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold">{service.name}</p>
-                  <p className="text-sm text-subtle">{formatCurrency(service.price, data.settings.currency, 20)}
+                  <p className="text-sm text-subtle">{formatCurrency(service.price, service.currency ?? data.settings.currency, 20)}
                     {service.durationMinutes ? ' · ' + num(service.durationMinutes) + ' min' : ''}
-                    {service.active ? '' : ' · ' + t('Inativo', 'Inactive')}</p>
+                    {service.currency && service.currency !== data.settings.currency ? t(' · Moeda diferente do PDV', ' · Different POS currency') : ''}</p>
                 </div>
                 <div className="flex gap-2">
                   <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
@@ -480,6 +484,7 @@ export function Sales() {
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
                         <div className="num text-xs text-subtle">
+                          {workOrder?.items[index]?.discount ? t('Desconto', 'Discount') + ' ' + formatCurrency(workOrder.items[index].discount ?? 0, workOrder.currency) + ' · ' : ''}
                           {formatCurrency(l.price, data.settings.currency, 20)} {l.p.byWeight ? '/kg' : t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
@@ -625,7 +630,7 @@ export function Sales() {
                     <tr key={s.id} className={`transition hover:bg-fill/5 ${s.canceledAt ? 'opacity-60' : ''}`}>
                       <td className={td}>{fmtDate(s.date)}</td>
                       <td className={td}>{s.customerName}</td>
-                      <td className={`${td} max-w-[260px] truncate`}>{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</td>
+                      <td className={`${td} max-w-[260px]`}><p className="truncate">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p><SaleDisclosure sale={s}/></td>
                       <td className={td}>
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
@@ -653,7 +658,7 @@ export function Sales() {
                     </div>
                     <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</div>
                   </div>
-                  <p className="text-xs text-muted">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p>
+                  <p className="text-xs text-muted">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p><SaleDisclosure sale={s}/>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>

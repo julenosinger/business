@@ -72,6 +72,16 @@ export async function executeCommand<K extends Command>(
     setBusinessZone(base.data.settings.accountingTimeZone)
     const destructive =
       name === 'importData' || name === 'resetAll' || name === 'clearSandboxData' || name === 'loadSandboxDemo'
+    // Reject stale changes to the same record. Unrelated stock/customer commits may
+    // finish between form review and submission and must not invalidate an edit.
+    if (view.revision !== base.revision) {
+      const table = name === 'saveService' ? 'services' : name === 'updateEmployee' ? 'employees'
+        : name === 'saveWorkOrder' || name === 'moveWorkOrder' ? 'workOrders' : undefined
+      const id = name === 'saveService' || name === 'saveWorkOrder' ? args[1] : args[0]
+      if (table && (view.data.settings.currency !== base.data.settings.currency ||
+          (id && JSON.stringify(view.data[table].find(row => row.id === id)) !==
+            JSON.stringify(base.data[table].find(row => row.id === id))))) throw new RevisionConflict('stale_snapshot')
+    }
     if (destructive) {
       if (base.revision !== view.revision) throw new RevisionConflict('stale_snapshot')
     }

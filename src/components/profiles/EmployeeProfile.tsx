@@ -1,3 +1,4 @@
+import { salaryState } from '../PayrollReview'
 import { payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { ArrowLeft, Briefcase, ClipboardList, Coins, Copy, Info, Pencil, Wallet } from 'lucide-react'
@@ -10,7 +11,7 @@ import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountOutstanding, accountsForEnvironment, employeesForEnvironment } from '@/lib/selectors'
 import { groupMoneyByCurrency, formatMoneyGroup, formatValue } from '@/lib/profile-money'
-import { fmtDate, money, shortAddr } from '@/lib/format'
+import { fmtDate, formatCurrency, money, shortAddr } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { Employee } from '@/lib/types'
 
@@ -118,7 +119,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
             <TCard className="p-3.5 sm:p-4">
               <div className="text-xs font-semibold text-muted">{t('Salário mensal', 'Monthly salary')}</div>
-              <div className="display num mt-1 text-lg font-semibold sm:text-xl">{money(employee.salary)}</div>
+              <div className="display num mt-1 text-lg font-semibold sm:text-xl">{formatCurrency(employee.salary, employee.salaryCurrency ?? data.settings.currency)}</div>
             </TCard>
             <TCard className="p-3.5 sm:p-4">
               <div className="text-xs font-semibold text-muted">{t('Total pago', 'Total paid')}</div>
@@ -194,7 +195,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
                       </div>
                       <div className="shrink-0 text-right">
                         <span className={`num text-sm font-semibold ${a.status === 'open' ? 'text-bad' : 'text-ok'}`}>{formatValue(a.amount, a.currency)}</span>
-                        {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>}
+                        {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{salaryState(data,a)}</Badge>}
                       </div>
                     </li>
                   ))}
@@ -234,7 +235,7 @@ export function EmployeeProfile({ employeeId, onBack, onEdit }: { employeeId: st
                   </div>
                   <div className="shrink-0 text-right">
                     <p className={`num text-sm font-semibold ${a.status === 'open' ? 'text-bad' : 'text-ok'}`}>{formatValue(a.amount, a.currency)}</p>
-                    {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{a.status === 'paid' ? t('Paga', 'Paid') : t('Pendente', 'Pending')}</Badge>}
+                    {payrollNeedsProof(data,a) ? <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge> : <Badge tone={a.status === 'paid' ? 'ok' : 'warn'}>{salaryState(data,a)}</Badge>}
                   </div>
                 </li>
               ))}

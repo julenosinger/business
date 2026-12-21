@@ -174,6 +174,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const m = fromNumber(value, cur)
     return m !== null && m > 0n ? m.toString() : null
   }
+  // Explicit payroll covers legacy rows. Structured payroll also posts via the payables adapter.
   const enabledFor = (a: Account): boolean => (a.source === 'payroll' ? (flags.payroll || !!a.competence && flags.payables) : flags.payables)
 
   const postObligation = (a: Account, rev: number): void => {
@@ -196,7 +197,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           environment: a.environment,
         }, opts.now),
       )
-    } else if (a.source === 'payroll' && enabledFor(a) && /\d{4}-\d{2}$/.test(a.description) && rev === 0) {
+    } else if (a.source === 'payroll' && enabledFor(a) && /^(?:\d{4})-(?:0[1-9]|1[0-2])$/.test(a.competence ?? a.description.slice(-7)) && rev === 0) {
       post(
         baseDraft(ledger, {
           idempotencyKey: `payroll:${a.id}:accrued`,
@@ -205,7 +206,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           accountingDate: a.competence ? (opts.today.startsWith(a.competence+'-') ? opts.today : a.competence+'-01') : opts.today,
           currency: acctCurrency,
           amountMinor,
-          payload: { accountId: a.id, month: a.description.slice(-7) },
+          payload: { accountId: a.id, month: a.competence ?? a.description.slice(-7) },
           confirmation: 'confirmed',
           environment: a.environment,
         }, opts.now),

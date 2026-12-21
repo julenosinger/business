@@ -305,6 +305,61 @@ async def verify(args):
         print('Concurrent purchase receipt and reviewed master-data import, retry and reopen: PASS',flush=True)
         await fallback.close()
         print('IndexedDB without Web Locks, concurrent writes and retry: PASS',flush=True)
+        # Fresh context. The previous exercises and their history remain intact.
+        context = await browser.new_context(service_workers='block')
+        await context.route('**/*', serve)
+        a = await tab()
+        created = await a.evaluate("""async()=>{
+          const c = await register.addContact({kind:'customer',name:'QA',doc:'',email:'',phone:'',wallet:''})
+          const emp = await register.addEmployee({name:'QA',role:'QA',wallet:'',active:true,salary:0.07,admission:'2026-01-01'})
+          const productId = await register.addProduct({sku:'W',name:'QA',unit:'un',cost:.1,price:.2,stock:3,minStock:0,category:'QA'})
+          await register.saveService({name:'Task',price:.30,active:true})
+          const serviceId = (await readState()).data.services[0].id
+          const items=[{serviceId,qty:1,price:.3,discount:.01},{productId,qty:2,price:.2,discount:.02}]
+          const input={customerId:c.id,employeeId:emp.id,items,description:'QA',requestId:'once'}
+          if(!await register.saveWorkOrder(input))throw Error('draft')
+          const id = (await readState()).data.workOrders[0].id
+          return {workOrderId:id,intentId:'work-order:'+id,items,customerId:c.id,method:'prazo',dueDate:'2027-01-05'}
+        }""")
+        await a.wait_for_function("register.data.workOrders.length===1")
+        await a.evaluate('()=>{window.staleOrderWriter=register.moveWorkOrder}')
+        for phase in ('approved','in_progress','completed'):
+            assert await a.evaluate('([id,s])=>register.moveWorkOrder(id,s)',[created['workOrderId'],phase])
+            await a.wait_for_function("s=>register.data.workOrders[0].status===s",arg=phase)
+        try:
+            await a.evaluate("id=>staleOrderWriter(id,'canceled','stale')",created['workOrderId'])
+        except Exception as error:
+            assert 'stale_snapshot' in str(error)
+        else:
+            raise AssertionError('stale cancellation accepted')
+        b = await tab()
+        bill = lambda page: page.evaluate('v=>register.recordSale(v)', created)
+        # An interrupted write may not leave the order invoiced or decrement stock.
+        await a.evaluate("""()=>{window.orig=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(){throw new DOMException('interrupted','QuotaExceededError')}}""")
+        before = await state(a)
+        try:
+            await bill(a)
+        except Exception as error:
+            assert 'interrupted' in str(error) or 'storage' in str(error), error
+        else:
+            raise AssertionError('interrupted invoice acknowledged')
+        assert before == await state(b)
+        await a.evaluate('()=>{IDBObjectStore.prototype.put=window.orig}')
+        receipts = await asyncio.gather(bill(a), bill(b))
+        assert all(r['ok'] for r in receipts) and receipts[0]==receipts[1]
+        retry = await bill(await tab())
+        assert retry == receipts[0]
+        counts = await asyncio.gather(*(p.evaluate("()=>register.runPayroll('2026-12','2027-01-05')") for p in (a,b)))
+        assert sorted(counts)==[0,1]
+        current = await tab()
+        data = await current.evaluate('async()=>(await readState()).data')
+        assert len(data['sales'])==len(data['workOrders'])==1 and data['products'][0]['stock']==1
+        assert len(data['accounts'])==2 and not data['entries']
+        assert sum(m['kind']=='out' for m in data['moves'])==1
+        for event in ['sale.recorded','payroll.accrued']:
+            assert sum(e['type']==event and e['status']=='posted' for e in data['ledger']['events'])==1
+        print('Work order, interrupted write, concurrent invoice, payroll and lost receipt replay: PASS',flush=True)
+        await context.close()
         await browser.close()
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ import { ReconciliationTab } from '@/components/accounting/ReconciliationTab'
 import { PeriodsTab } from '@/components/accounting/PeriodsTab'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
+import { CashSale, SaleDisclosure } from '@/components/SaleDisclosure'
 import { useNetwork } from '@/lib/network'
 import { useUrlParam } from '@/lib/router'
 import { entriesForEnvironment, inPeriod, monthPeriod, salesForEnvironment, type Period } from '@/lib/selectors'
@@ -386,6 +387,12 @@ export function Accounting() {
             </div>
           </div>
 
+          {periodSales.some(s => s.accountId) && <details className="border-b border-line px-4 py-3 text-sm sm:px-5">
+            <summary className="cursor-pointer font-semibold text-sky">{t('Vendas com contas a receber', 'Sales linked to receivables')} · {periodSales.filter(s => s.accountId).length}</summary>
+            <p className="mt-2 text-xs text-muted">{t('Por data da venda. Somente recebimentos entram no caixa.', 'By sale date. Only collections enter the cash book.')}</p>
+            <ul className="divide-y divide-line">{periodSales.filter(s => s.accountId).map(s =>
+              <li key={s.id} className="py-2">{s.customerName} · {fmtDate(s.date)} · {originalMoney(s.total, s.currency)}<SaleDisclosure sale={s}/></li>)}</ul>
+          </details>}
           {entries.length === 0 ? (
             <Empty icon={<BookOpen size={22} />} title={t('Sem lançamentos no período', 'No entries in this period')} text={t('Vendas, pagamentos e recebimentos aparecem aqui automaticamente.', 'Sales, payments and receipts show up here automatically.')} />
           ) : (
@@ -408,7 +415,7 @@ export function Accounting() {
                         <td className={td}>
                           <Badge tone={e.type === 'in' ? 'ok' : 'bad'}>{cat(e.category)}</Badge>
                         </td>
-                        <td className={`${td} max-w-[280px] truncate`}>{e.description}</td>
+                        <td className={`${td} max-w-[280px]`}><p className="truncate">{e.description}</p><CashSale entry={e} /></td>
                         <td className={`${td} num text-right font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>
                           {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)}
                         </td>
@@ -427,7 +434,7 @@ export function Accounting() {
                         <Badge tone={e.type === 'in' ? 'ok' : 'bad'}>{cat(e.category)}</Badge>
                         <span className="text-xs text-subtle">{fmtDate(e.date)}</span>
                       </div>
-                      <p className="mt-1.5 truncate text-sm">{e.description}</p>
+                      <p className="mt-1.5 truncate text-sm">{e.description}</p><CashSale entry={e} />
                     </div>
                     <div className="shrink-0 text-right">
                       <div className={`num whitespace-nowrap text-sm font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>

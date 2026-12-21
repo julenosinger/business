@@ -3,6 +3,8 @@ import { X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Badge } from '@/components/ui'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
+import { SaleDisclosure } from '../SaleDisclosure'
+import { entrySale } from '@/lib/sale-trace'
 import { entryDetail } from '@/lib/accounting/gl'
 import { formatDecimal } from '@/lib/accounting/money'
 import { formatCurrency, fmtDate } from '@/lib/format'
@@ -76,6 +78,8 @@ export function EntryDrawer({ entryId, onClose }: { entryId: string | null; onCl
                   {statusBadge}
                 </div>
                 <p className="mt-1 text-sm text-muted text-pretty">{detail.entry.memo}</p>
+                {detail.event?.orgId === data.ledger.orgId && detail.event.type === 'sale.recorded' &&
+                  <SaleDisclosure sale={entrySale(data, {sourceKind:'sale', sourceId:detail.event.source.recordId, environment:detail.event.environment})}/>}
               </div>
               <button ref={closeRef} type="button" onClick={onClose} aria-label={t('Fechar', 'Close')} className="rounded-lg p-2 text-muted hover:bg-fill/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
                 <X size={18} />

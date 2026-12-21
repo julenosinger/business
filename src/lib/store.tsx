@@ -6,6 +6,8 @@ import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './pur
 import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
+import { pendingPayroll, salaryPosting, type PayrollReview } from './payroll-review'
+import { isValidIso } from './dates'
 import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
 import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attributable } from './payroll-payment'
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
@@ -56,7 +58,7 @@ import {
 } from './types'
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
-import { canMoveWorkOrder, orderItemKey } from './work-orders'
+import { advanceOrder, orderItemKey, validFiles } from './work-orders'
 import { appointmentTime } from './appointments'
 import { addAcquisition, costInCurrency } from './inventory-currency'
 import { tierValidationError } from './supplier-costs'
@@ -80,7 +82,7 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
-import { saleTotal } from './sale-pricing'
+import { exactAmount, saleTotal } from './sale-pricing'
 import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
 import { addContactTransition, addEmployeeTransition, updateContactTransition, updateEmployeeTransition, type SaveCode } from './save-transitions'
@@ -640,7 +642,7 @@ export interface Store {
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
   saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
-  moveWorkOrder: (id: string, status: WorkOrderStatus) => boolean
+  moveWorkOrder: (id: string, status: WorkOrderStatus, reason?: string) => boolean
   saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
   closeAppointment: (id: string, status: 'completed' | 'canceled') => boolean
   saveService: (input: Omit<CatalogService, 'id' | 'environment'>, id?: string) => boolean
@@ -651,7 +653,7 @@ export interface Store {
   addEmployee: (e: Omit<Employee, 'id'>) => SaveResult
   updateEmployee: (id: string, patch: Partial<Employee>) => SaveResult
   removeEmployee: (id: string) => void
-  runPayroll: (month: string, dueDate: string) => number
+  runPayroll: (month: string, dueDate: string, selected?: PayrollReview[]) => number
   addRequest: (r: Omit<PaymentRequest, 'id' | 'status' | 'createdAt'>) => string
   updateRequest: (id: string, patch: Partial<PaymentRequest>) => void
   receiveRequest: (id: string, txHash: string, payer: string, explorerUrl: string) => void
@@ -1394,6 +1396,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
           return false
         }
+        if (cur.source === 'payroll' && (['id','source','employeeId','amount','currency','competence','payrollBeneficiary','kind','canceledAt'] as const)
+          .some(key => key in patch && patch[key] !== cur[key])) return false
         const hasCredit = accountHasSupplierCredit(dataRef.current, cur)
         if (patch.supplierCredit !== undefined || patch.purchaseDiscrepancyHistory !== undefined ||
             ((hasCredit || cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted')) &&
@@ -1492,6 +1496,10 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       },
       removeAccount: (id) => {
         const account = dataRef.current.accounts.find(a => a.id === id)
+        if (account?.source === 'payroll') {
+          toast.error(t('Preserve a folha lançada. Revise a obrigação na contabilidade.', 'Keep posted payroll. Review the obligation in accounting.'))
+          return
+        }
         if (account && accountHasSupplierCredit(dataRef.current, account)) {
           toast.error(t('A conta integra o histórico de crédito do fornecedor.', 'The bill is part of the supplier credit history.'))
           return
@@ -1553,6 +1561,12 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const current = id ? d.workOrders.find(item => item.id === id && item.environment === environment) : undefined
         const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
         const description = input.description.trim()
+        const employee = d.employees.find(e => e.id === input.employeeId && e.active && e.environment === environment)
+        if (input.requestId && d.workOrders.some(o => o.requestId === input.requestId && o.id !== id)) return false
+        if ((input.scheduled && !isValidIso(input.scheduled)) || (input.employeeId && !employee) ||
+          (input.durationMinutes !== undefined && (!Number.isSafeInteger(input.durationMinutes) || input.durationMinutes <= 0)) ||
+          (input.internalNotes?.length ?? 0) > 2000 || (input.instructions?.length ?? 0) > 2000 ||
+          !validFiles(input.attachments ?? [])) return false
         if ((id && (current?.status !== 'draft' || current.currency !== currency)) || !customer ||
             !description || description.length > 1000 || !input.items.length) return false
 
@@ -1564,22 +1578,26 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             ? d.services.find(row => row.id === item.serviceId && row.environment === environment && row.active)
             : d.products.find(row => row.id === item.productId && row.environment === environment)
           if (!catalogItem || keys.has(key) || !Number.isSafeInteger(item.qty) || item.qty <= 0 ||
-              !Number.isFinite(item.price) || item.price < 0) return false
+              !Number.isFinite(exactAmount(String(item.price), currency)) ||
+              ('currency' in catalogItem && catalogItem.currency && catalogItem.currency !== currency)) return false
           keys.add(key)
-          lines.push({ ...item, name: catalogItem.name })
+          lines.push({ ...item, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
         }
         const total = saleTotal(lines, currency)
-        if (total === null) return false
-        const order: WorkOrder = { ...input, description, items: lines, total, currency, environment,
+        if (total === null || total <= 0) return false
+        const order: WorkOrder = { ...input, schema: 1, requestId: current?.requestId ?? input.requestId,
+          history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
+          employeeName: employee?.name, description, items: lines, total, currency, environment,
           id: current?.id ?? uid(), date: current?.date ?? today(), customerName: customer.name, status: 'draft' }
         replace({ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] })
         return true
       },
-      moveWorkOrder: (id, status) => {
+      moveWorkOrder: (id, status, reason) => {
         const d = dataRef.current
         const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
-        if (!order || order.saleId || !canMoveWorkOrder(order.status, status)) return false
-        replace({ ...d, workOrders: d.workOrders.map(row => row === order ? { ...row, status } : row) })
+        const next = order && advanceOrder(order, status, new Date().toISOString(), reason)
+        if (!next) return false
+        replace({ ...d, workOrders: d.workOrders.map(row => row === order ? next : row) })
         return true
       },
       saveAppointment: (input, id) => {
@@ -1618,10 +1636,12 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const category = input.category?.trim() || undefined
         const description = input.description?.trim() || undefined
         const duration = input.durationMinutes
+        const currency = current?.currency ?? d.settings.currency
+        if (!Number.isFinite(exactAmount(String(input.price), currency))) return false
         if ((id && !current) || !name || name.length > 120 || (category?.length ?? 0) > 80 ||
             (description?.length ?? 0) > 500 || !Number.isFinite(input.price) || input.price < 0 ||
             (duration !== undefined && (!Number.isSafeInteger(duration) || duration <= 0))) return false
-        const service: CatalogService = { ...input, name, category, description, id: current?.id ?? uid(), environment }
+        const service: CatalogService = { ...input, currency, name, category, description, id: current?.id ?? uid(), environment }
         replace({ ...d, services: current ? d.services.map(row => row === current ? service : row) : [...d.services, service] })
         return true
       },
@@ -1638,6 +1658,10 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           const date = today()
           const acc = sale.accountId ? d.accounts.find((a) => a.id === sale.accountId) : undefined
           // Valor efetivamente recebido: venda a prazo/USDC → soma das liquidações; demais → caixa imediato (total).
+          if (sale.accountId && !acc) {
+            toast.error(t('Confira a conta vinculada antes de cancelar a venda.', 'Verify the linked account before canceling the sale.'))
+            return d
+          }
           const received = acc ? accountPaidAmount(acc) : sale.total
           const next: AppData = {
             ...d,
@@ -1688,9 +1712,15 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           const workOrder = input.workOrderId === undefined ? undefined : d.workOrders.find(item =>
             item.id === input.workOrderId && item.environment === env)
           if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId ||
+              d.sales.some(s => s.environment === env && s.workOrderId === workOrder.id) ||
+              (input.method === 'prazo' && input.dueDate !== undefined && !isValidIso(input.dueDate)) ||
               input.appointmentId !== undefined || workOrder.customerId !== input.customerId || workOrder.currency !== d.settings.currency ||
               !d.contacts.some(item => item.id === workOrder.customerId && item.kind === 'customer' && item.environment === env))) {
             toast.error(t('A ordem de serviço não está disponível para cobrança.', 'The work order is unavailable for billing.'))
+            return d
+          }
+          if (workOrder && (!d.ledger.flags.adapters.sales || isDateClosed(d.ledger, today(), env))) {
+            toast.error(t('Revise a integração de vendas e o período contábil antes de faturar.', 'Review sales posting and the accounting period before invoicing.'))
             return d
           }
           const appointment = input.appointmentId === undefined ? undefined : d.appointments.find(item =>
@@ -1735,7 +1765,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             }
             if (serviceId !== undefined) {
               const service = d.services.find(row => row.id === serviceId && row.environment === env && (row.active || !!workOrder))
-              if (!service || (!workOrder && price !== service.price)) {
+              if (!service || (!workOrder && (price !== service.price || (service.currency && service.currency !== d.settings.currency)))) {
                 toast.error(t('O serviço está indisponível ou o preço mudou. Revise o carrinho.', 'The service is unavailable or its price changed. Review the cart.'))
                 return d
               }
@@ -1760,13 +1790,20 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           }
           const costPending = items.some(item => item.costPending)
           const saleId = uid()
+          if (workOrder) {
+            for (const item of items) {
+              const source = workOrder.items.find(i => orderItemKey(i) === orderItemKey(item))
+              if (source?.discount) item.discount = source.discount
+              if (source?.description) item.description = source.description
+            }
+          }
           const total = saleTotal(items, d.settings.currency)
           const cogs = costPending ? 0 : merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
           if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
           }
-          const customerName = customer?.name ?? t('Consumidor final', 'Walk-in customer')
+          const customerName = workOrder?.customerName ?? customer?.name ?? t('Consumidor final', 'Walk-in customer')
           const next: AppData = {
             ...d,
             products: d.products.map((p) => {
@@ -1790,6 +1827,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               category: CAT_SALES,
               status: 'open',
               source: 'sale',
+              ...(workOrder ? { documentNumber: 'OS-' + workOrder.id, issuedAt: date } : {}),
               sourceId: saleId,
               currency: d.settings.currency,
               environment: env,
@@ -1804,7 +1842,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           const sale: Sale = { ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId, intentPayload: saleIntent(input) } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
-            next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
+            next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId,
+              history: [...(row.history ?? []), { status: 'invoiced' as const, at: new Date().toISOString() }] } : row)
           }
           if (appointment) {
             sale.appointmentId = appointment.id
@@ -1984,33 +2023,26 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         return { ok: true, id: result.id }
       },
       removeEmployee: (id) => undoable((d) => ({ ...d, employees: d.employees.filter((e) => e.id !== id) }), t('Funcionário removido.', 'Employee removed.')),
-      runPayroll: (month, dueDate) => {
-        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0
-        const pending = (d: AppData) =>
-          d.employees
-            .filter((e) => e.active && e.environment === getNetwork())
-            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.environment === getNetwork() && payrollMonth(a) === month))
-        const created = pending(data).length
-        apply((d) => {
-          const accs: Account[] = pending(d).map((e) => ({
+      runPayroll: (month, dueDate, selected) => {
+        const d = dataRef.current
+        if (!isValidIso(dueDate)) return 0
+        const rows = pendingPayroll(d, getNetwork(), month, selected)
+        if (!rows.length) return 0
+        const accs: Account[] = rows.map(e => ({
             id: uid(),
             kind: 'payable',
             description: t(`Salário ${e.name} - ${month}`, `Salary ${e.name} - ${month}`),
-            contactName: e.name,
-            amount: e.salary,
-            dueDate,
-            category: CAT_PAYROLL,
-            status: 'open',
-            source: 'payroll',
-            competence: month,
-            payrollBeneficiary: e.wallet,
-            currency: d.settings.currency,
-            environment: getNetwork(),
-            employeeId: e.id,
-          }))
-          return { ...d, accounts: [...accs, ...d.accounts] }
+            contactName: e.name, amount: e.salary, dueDate, category: CAT_PAYROLL, status: 'open',
+            source: 'payroll', competence: month, payrollBeneficiary: e.wallet,
+            currency: e.salaryCurrency ?? d.settings.currency, environment: getNetwork(), employeeId: e.id,
+        }))
+        const next = autoPost(d, { ...d, accounts: [...accs, ...d.accounts] }, {
+          today: today(), actorId: d.settings.owner.trim() || 'local-user', now: new Date().toISOString(),
         })
-        return created
+        // A closed period or missing posting must not leave a partial batch in accounts payable.
+        if (accs.some(a => !salaryPosting(next, a))) return 0
+        replace(next)
+        return accs.length
       },
       addRequest: (r) => {
         const id = uid()

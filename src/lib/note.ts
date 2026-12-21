@@ -11,6 +11,7 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
+import { saleBreakdown } from './sale-pricing'
 import type { ReceiptPaper } from './pos-equipment'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
 import { merchandiseBreakdown, merchandiseValue } from './accounting/money'
@@ -25,6 +26,7 @@ const esc = (s: string): string =>
 const fmt = (settings: Settings, value: number): string => formatCurrency(value, settings.currency)
 
 export interface NoteItem {
+  discount?: number
   name: string
   sku?: string
   qty: number
@@ -127,7 +129,9 @@ export function printTestNote(paper: ReceiptPaper): string {
 }
 
 function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a4'): string {
-  const amounts = p.kind !== 'account'
+  const amounts = p.kind === 'sale'
+    ? saleBreakdown(p.items.map(i => ({ qty: i.qty, price: i.unitValue, discount: i.discount })), settings.currency)
+    : p.kind !== 'account'
     ? merchandiseBreakdown(p.items.map(i => ({ quantity: i.qty, unitValue: i.unitValue })), settings.currency)
     : undefined
   // Registros antigos podem trazer mais casas ou resíduos de ponto flutuante no total salvo.
@@ -142,7 +146,7 @@ function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a
     ? p.items
         .map(
           (i, index) =>
-            `<tr><td>${esc(i.name)}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
+            `<tr><td>${esc(i.name)}${i.discount ? ' · ' + t('Desconto', 'Discount') + ' ' + fmt(settings, i.discount) : ''}${i.sku ? ` <span style="color:#888">(${esc(i.sku)})</span>` : ''}</td>` +
             `<td class="num">${i.quantityUnit === 'kg' ? i.qty.toLocaleString(locale(), { minimumFractionDigits: 3 }) + ' kg' : num(i.qty)}</td>` +
             `<td class="num">${formatCurrency(i.unitValue, settings.currency, p.kind !== 'account' ? 20 : undefined)}${i.quantityUnit === 'kg' ? '/kg' : ''}</td>` +
             `<td class="num">${amounts ? formatMinorCurrency(amounts.subtotals[index], settings.currency) : fmt(settings, i.total)}</td></tr>`,
@@ -228,7 +232,7 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
           : sale.method === 'dinheiro'
             ? t('Dinheiro', 'Cash')
             : 'Pix'
-  return renderNote(settings, {
+  return renderNote({ ...settings, currency: sale.currency ?? settings.currency }, {
     kind: 'sale',
     kindLabel: t('Venda', 'Sale'),
     number: sale.id,
@@ -237,7 +241,7 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, total: i.qty * i.price })),
+    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, discount: i.discount, total: i.qty * i.price - (i.discount ?? 0) })),
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
     environment: sale.environment,
   }, paper)

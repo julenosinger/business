@@ -237,15 +237,28 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
-export type WorkOrderLine = SaleItemReference & { name: string; qty: number; price: number }
+export type WorkOrderLine = SaleItemReference & { name: string; qty: number; price: number; discount?: number; description?: string }
+export interface WorkAttachment { id: string; name: string; size: number; content: string }
+export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string }
 
 export interface WorkOrderInput {
+  requestId?: string
+  employeeId?: string
+  scheduled?: string
+  durationMinutes?: number
+  priority?: 'normal' | 'high' | 'urgent'
+  instructions?: string
+  internalNotes?: string
+  attachments?: WorkAttachment[]
   customerId: string
   description: string
   items: WorkOrderLine[]
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  schema?: 1
+  employeeName?: string
+  history?: WorkStep[]
   id: string
   customerName: string
   environment: NetworkId
@@ -275,6 +288,7 @@ export interface Appointment extends AppointmentInput {
 }
 
 export interface CatalogService {
+  currency?: CurrencyCode
   category?: string
   description?: string
   id: string
@@ -290,6 +304,8 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  discount?: number
+  description?: string
   costFxId?: string
   costPending?: true
   quantityUnit?: 'kg'
@@ -326,6 +342,7 @@ export interface Sale {
 }
 
 export interface Employee {
+  salaryCurrency?: CurrencyCode
   countryCode?: string
   phoneE164?: string
   id: string

@@ -1,0 +1,118 @@
+import { useState } from 'react'
+import { t } from '@/lib/i18n'
+import { useCommittedStore } from '@/lib/committed-store'
+import { useNetwork } from '@/lib/network'
+import { entrySale, traceSale } from '@/lib/sale-trace'
+import { fmtDate, formatCurrency, formatMinorCurrency, num } from '@/lib/format'
+import { CAT_SALES, type Entry, type Sale } from '@/lib/types'
+
+export function CashSale({ entry }: { entry: Entry }) {
+  const { data } = useCommittedStore()
+  if (entry.sourceKind !== 'sale' && entry.category !== CAT_SALES && entry.sourceKind !== 'account') return null
+  const sale = entrySale(data, entry)
+  if (!sale && entry.sourceKind !== 'sale' && entry.category !== CAT_SALES) return null
+  return <SaleDisclosure sale={sale} />
+}
+
+export function SaleDisclosure({ sale }: { sale?: Sale }) {
+  const { data } = useCommittedStore()
+  const network = useNetwork()
+  const [open, setOpen] = useState(false)
+  const row = sale?.environment === network && traceSale(data, sale)
+  if (!sale || !row)
+    return <span className="block text-xs text-muted">{t('Detalhes indisponíveis', 'Details unavailable')}</span>
+  const { kind, currency, gross, net, account, event } = row
+  const method = {
+    pix: 'Pix',
+    cartao: t('Cartão', 'Card'),
+    dinheiro: t('Dinheiro', 'Cash'),
+    usdc: 'USDC',
+    prazo: t('A prazo', 'On credit'),
+  }[sale.method]
+  const state =
+    sale.canceledAt || account?.canceledAt
+      ? t('Cancelada', 'Canceled')
+      : !sale.accountId
+        ? t('Venda à vista', 'Immediate sale')
+        : !account
+          ? t('Conta indisponível', 'Account unavailable')
+          : account.status === 'paid'
+            ? t('Recebida', 'Collected')
+            : account.settlements?.length
+              ? t('Parcial', 'Partial')
+              : t('A receber', 'Receivable')
+  return (
+    <details
+      className="min-w-0 whitespace-normal break-words text-left text-xs leading-5"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary className="cursor-pointer py-1 font-semibold text-sky">
+        {kind === 'product'
+          ? t('Produto', 'Product')
+          : kind === 'service'
+            ? t('Serviço', 'Service')
+            : t('Venda mista', 'Mixed sale')}{' '}
+        · {t('Detalhes', 'Details')}
+      </summary>
+      {open && (
+        <div className="space-y-2 rounded-xl border border-line bg-fill/[0.03] p-3 text-ink">
+          <p className="font-semibold">
+            {sale.customerName} · {fmtDate(sale.date)}
+          </p>
+          <ul className="divide-y divide-line">
+            {sale.items.map((item, i) => (
+              <li key={i} className="py-1">
+                <strong>
+                  {item.serviceId ? t('Serviço', 'Service') : t('Produto', 'Product')} · {item.name}
+                </strong>
+                {item.description && <p>{item.description}</p>}
+                <p className="num">
+                  {num(item.qty)}
+                  {item.quantityUnit ? ' kg' : ''} × {formatCurrency(item.price, currency, 20)}
+                  {item.discount ? ' − ' + formatCurrency(item.discount, currency) : ''} ={' '}
+                  {formatMinorCurrency(net.subtotals[i], currency)}
+                </p>
+              </li>
+            ))}
+          </ul>
+          <p className="num">
+            {t('Bruto', 'Gross')} {formatCurrency(gross.total, currency)} ·{' '}
+            <strong>
+              {t('Líquido', 'Net')} {formatCurrency(net.total, currency)}
+            </strong>
+          </p>
+          <p>
+            {method} · {state}
+            {account && ' · ' + fmtDate(account.dueDate)}
+          </p>
+          <div className="break-all text-muted">
+            <p>
+              {t('Venda', 'Sale')} · {sale.id}
+            </p>
+            {sale.workOrderId && (
+              <p>
+                {t('Ordem', 'Order')} · {sale.workOrderId}
+              </p>
+            )}
+            <p>
+              {t('Documento interno', 'Internal document')} · {account?.documentNumber || sale.id}
+            </p>
+            {sale.accountId && (
+              <p>
+                {t('Conta', 'Account')} · {sale.accountId}
+              </p>
+            )}
+            <p>
+              {t('Evento contábil', 'Accounting event')} · {event?.id ?? '—'}
+            </p>
+            {event?.journalEntryId && (
+              <p>
+                {t('Lançamento', 'Journal')} · {event.journalEntryId}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </details>
+  )
+}

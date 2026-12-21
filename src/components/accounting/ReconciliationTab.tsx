@@ -33,7 +33,7 @@ const ADAPTERS: { key: AdapterKey; title: () => string; text: () => string }[] =
   { key: 'sales', title: () => t('Vendas e PDV', 'Sales and POS'), text: () => t('Receita e custo das mercadorias; cancelamento estorna. Venda a prazo: ligue também Contas a pagar e receber.', 'Revenue and cost of goods; cancellation reverses. For credit sales also turn on Payables and receivables.') },
   { key: 'payables', title: () => t('Contas a pagar e receber (inclui frete)', 'Payables and receivables (incl. freight)'), text: () => t('Criação, edição e remoção da obrigação e a baixa. A baixa em USDC depende da verificação da rede.', 'Obligation creation, edit, removal and settlement. USDC settlement requires network verification.') },
   { key: 'purchases', title: () => t('Compras', 'Purchases'), text: () => t('Estoque e fornecedor; só lança quando o estoque efetivamente entra.', 'Inventory and supplier; posts only when stock actually enters.') },
-  { key: 'payroll', title: () => t('Folha de pagamento', 'Payroll'), text: () => t('Apropriação do salário e pagamento.', 'Salary accrual and payment.') },
+  { key: 'payroll', title: () => t('Folha de pagamento', 'Payroll'), text: () => t('Com competência informada, Contas a pagar e receber também contabiliza a folha. Os registros anteriores permanecem iguais.', 'Payables and receivables also posts payroll with an explicit month. Earlier records stay unchanged.') },
   { key: 'treasury', title: () => t('Tesouraria (depósitos)', 'Treasury (deposits)'), text: () => t('Depósitos são lançados após a verificação do crédito na Gateway.', 'Deposits post after the Gateway credit is verified.') },
 ]
 
@@ -54,6 +54,7 @@ function AutoPostingPanel() {
             <div className="min-w-0 text-sm">
               <div className="font-semibold">{a.title()}</div>
               <p className="text-xs text-subtle text-pretty">{a.text()}</p>
+              {a.key === 'payroll' && !flags.payroll && flags.payables && <p className="mt-1 text-xs font-semibold text-sky">{t('Folha por competência ativa via Contas a pagar.', 'Monthly payroll active through Payables.')}</p>}
             </div>
             <button
               type="button"
@@ -69,7 +70,7 @@ function AutoPostingPanel() {
         ))}
       </ul>
       <p className="mt-3 text-xs text-subtle text-pretty">
-        {t('Modo transitório: os dados ficam no navegador (localStorage), sem consistência multiusuário de produção. Lançamentos postados são imutáveis; correções usam estorno vinculado.', 'Transitional mode: data lives in the browser (localStorage), without production-grade multi-user consistency. Posted entries are immutable; corrections use linked reversals.')}
+        {t('Os registros deste navegador ficam no IndexedDB. Não há sincronização automática entre dispositivos. Correções usam estorno vinculado.', 'Browser records are held in IndexedDB. Devices do not sync automatically. Corrections use linked reversals.')}
       </p>
     </TCard>
   )

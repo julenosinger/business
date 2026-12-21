@@ -65,7 +65,7 @@ function contactToForm(c?: Contact, orgCountry = ''): typeof blank {
   }
 }
 
-function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact | 'new' | null; onClose: () => void }) {
+export function ContactModal({ kind, target, onClose, onCreated }: { onCreated?: (id: string) => void; kind: Kind; target: Contact | 'new' | null; onClose: () => void }) {
   const { data, addContact, updateContact } = useStore()
   const network = useNetwork()
   const editing = target && target !== 'new' ? target : null
@@ -361,9 +361,11 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
           submitDisabled={pendingReasons.length > 0 || dup.exact.length > 0}
           onSubmit={uiAction(async () => {
             const payload = { ...form, doc: reg.identifiers[0].value, phoneE164: phoneDetails(form.phone, reg.countryCode).e164, secondaryPhoneE164: phoneDetails(form.secondaryPhone, reg.countryCode).e164, name: form.name.trim(), wallet: form.wallet.trim(), email: form.email.trim() }
+            if (onCreated && dup.possible.length && !window.confirm(t('Há um cliente semelhante. Confirma que é outro cliente?', 'A similar customer exists. Confirm this is a different customer?'))) return
             const res = editing ? (await updateContact(editing.id, payload)) : (await addContact({ ...payload, kind }))
             if (res.ok) {
               draft.clear()
+              if (!editing) onCreated?.(res.id)
               onClose()
               toast.success(editing ? t('Cadastro atualizado.', 'Record updated.') : t('Cadastro criado.', 'Record created.'))
             } else {

@@ -59,7 +59,7 @@ export function updateContactTransition(d: AppData, id: string, patch: Partial<C
 }
 
 export function addEmployeeTransition(d: AppData, e: Omit<Employee, 'id'>, env: NetworkId, id: string): Transition {
-  const salary=parseMinor(String(e.salary),d.settings.currency)
+  const salary=parseMinor(String(e.salary),e.salaryCurrency ?? d.settings.currency)
   if (!salary || salary<0n || salary>BigInt(Number.MAX_SAFE_INTEGER)) return {nextState:d,result:{ok:false,code:'invalid_salary'}}
   const dupInput = { registration: e.registration ?? '', email: e.email ?? '', name: e.name }
   if (findEmployeeDuplicates(d.employees.filter((x) => x.environment === env), dupInput).exact.length > 0) {
@@ -69,14 +69,14 @@ export function addEmployeeTransition(d: AppData, e: Omit<Employee, 'id'>, env: 
 }
 
 export function updateEmployeeTransition(d: AppData, id: string, patch: Partial<Employee>, env: NetworkId): Transition {
-  if (patch.salary!==undefined) {
-    const salary=parseMinor(String(patch.salary),d.settings.currency)
-    if (!salary || salary<0n || salary>BigInt(Number.MAX_SAFE_INTEGER)) return {nextState:d,result:{ok:false,code:'invalid_salary'}}
-  }
   const cur = d.employees.find((x) => x.id === id)
   if (!cur) return { nextState: d, result: { ok: false, code: 'not_found' } }
   if (cur.environment !== env) return { nextState: d, result: { ok: false, code: 'wrong_environment' } }
-  const next = { ...cur, ...patch, environment: cur.environment }
+  const next = { ...cur, ...patch, id: cur.id, environment: cur.environment }
+  if (patch.salary !== undefined || patch.salaryCurrency !== undefined) {
+    const salary = parseMinor(String(next.salary), next.salaryCurrency ?? d.settings.currency)
+    if (!salary || salary < 0n || salary > BigInt(Number.MAX_SAFE_INTEGER)) return {nextState:d,result:{ok:false,code:'invalid_salary'}}
+  }
   const dupInput = { registration: next.registration ?? '', email: next.email ?? '', name: next.name }
   if (findEmployeeDuplicates(d.employees.filter((x) => x.environment === env), dupInput, id).exact.length > 0) {
     return { nextState: d, result: { ok: false, code: 'duplicate' } }
