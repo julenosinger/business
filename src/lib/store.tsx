@@ -1,3 +1,4 @@
+import { payExpense, type ExpenseInstruction, type CashLeg } from './service-payments'
 import { applyCost, linkedCost, planPatch, usedAccount, validDates, type CostRequest, type CostError } from './service-costs'
 import { documentSaleCosts, type CostReview } from './accounting/documented-cogs'
 import { reverseDocumentedCogs } from './accounting/engine'
@@ -639,7 +640,7 @@ export interface Store {
   setRecordEnvironment: (kind: EntityKind, id: string, environment: NetworkId) => ClassifyResult
   settleAccount: (id: string, treasuryTx?: string) => void | false
   /** Liquidação parcial: reduz o saldo em aberto sem fechar a conta. Recusa valor acima do saldo. */
-  settleAccountPartial: (id: string, amount: number, treasuryTx?: string) => void | false
+  settleAccountPartial: (id: string, amount: number, treasuryTx?: string, instruction?: ExpenseInstruction) => void | false
   removeAccount: (id: string) => void
   /** Associa EXPLICITAMENTE uma obrigação a um ambiente de pagamento (preparação). */
   preparePayment: (id: string, network: NetworkId) => void
@@ -902,22 +903,20 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
     }
 
     // A linked payable cannot be marked paid unless the corresponding cash and GL legs commit together.
-    const settleLinked = (id:string,amount:number): false | void => {
+    const cashLeg:CashLeg = (d,id,amount,date)=>settle(d,id,amount,undefined,undefined,undefined,date)
+    const settleLinked = (id:string,amount:number,instruction?: ExpenseInstruction): false | void => {
       const d=dataRef.current
       const row=linkedCost(d,id)
-      const account=d.accounts.find(a=>a.id===id && a.environment===getNetwork() && a.kind==='payable')
-      const ctx=ledgerCtx(d)
-      const changed=settle(d,id,amount)
-      const next=changed===d?d:autoPost(d,changed,{today:today(),actorId:ctx.actor.id,now:ctx.now})
-      const entry=next.entries[0]
-      const event=next.ledger.events.find(e=>e.type==='payable.settled'&&e.payload.accountId===id&&e.payload.cashEntryId===entry?.id&&
-        e.payload.settlementId===entry?.settlementId&&e.environment===getNetwork()&&e.currency===account?.currency)
-      if (!row||!account||account.currency!==row.currency||next===d||!event||!billingJournal(next.ledger,event)||entry.amount!==amount||
-          !d.workOrders.some(o=>o.id===row.orderId&&o.environment===getNetwork()&&o.costing?.orgId===d.ledger.orgId)) {
-        toast.error(t('Baixa não registrada. Confira a obrigação, o saldo e o período.', 'Payment not recorded. Check bill, balance and period.'))
+      const next=row && d.workOrders.some(o=>o.id===row.orderId&&o.environment===getNetwork()&&o.costing?.orgId===d.ledger.orgId)
+        ?payExpense(d,row,ledgerCtx(d),amount,cashLeg,instruction):'access'
+      if (typeof next==='string') {
+        toast.error(next==='stale'?t('O saldo mudou. Reabra a conta.', 'Balance changed. Reopen this bill.'):
+          next==='dates'?t('Confira a data da última baixa.', 'Check the last payment date.'):
+          next==='period'?t('O período contábil está fechado.', 'Accounting period is closed.'):
+          t('Baixa não registrada. Confira o vínculo, o valor e o razão.', 'Payment not recorded. Check the link, amount and ledger.'))
         return false
       }
-      replace(next)
+      if(next!==d)replace(next)
     }
 
     const applyAdministrative = (d:AppData, request:ReceiptRequest & {kind:'advance'|'receivable'}, checkout=false) =>
@@ -931,7 +930,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       toast.error(t('Recebimento vinculado. Confira a origem e o razão antes de solicitar um estorno.', 'Linked receipt. Review the source and ledger before requesting a reversal.'))
       return {ok:false as const,reason:'linked_receipt'}
     }
-    const protectedEntry=(e:Entry)=>e.sourceKind==='work-order'||(e.sourceKind==='account'&&dataRef.current.accounts.some(a=>a.id===e.sourceId&&a.settlements?.some(s=>s.id===e.settlementId&&s.administrative)))
+    const protectedEntry=(e:Entry)=>e.sourceKind==='work-order'||(e.sourceKind==='account'&&dataRef.current.accounts.some(a=>a.id===e.sourceId&&a.settlements?.some(s=>s.id===e.settlementId&&(s.administrative||linkedCost(dataRef.current,a.id)))))
     /**
      * Aplica a alocação contábil de uma operação JÁ confirmada on-chain (idempotente).
      * - Depósito (sem `accountId`): só marca o crédito confirmado (sem obrigação).
@@ -1535,7 +1534,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,accountOutstanding(acc))
         set((d) => settle(d, id, accountOutstanding(acc), treasuryTx))
       },
-      settleAccountPartial: (id, amount, treasuryTx) => {
+      settleAccountPartial: (id, amount, treasuryTx, instruction) => {
+        if(instruction) return treasuryTx ? false : settleLinked(id,amount,instruction)
         const acc = data.accounts.find((a) => a.id === id)
         if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
         if (!(amount > 0)) {
@@ -1632,7 +1632,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       },
       manageOrder: (request) => {
         const d=dataRef.current
-        const result=applyCost(d,request,ledgerCtx(d))
+        const result=applyCost(d,request,ledgerCtx(d),cashLeg)
         if (!result.ok) return result.error
         if (result.next!==d) replace(result.next)
         return null

@@ -1,3 +1,5 @@
+import { ExpenseHistory } from './ExpensePayment'
+import { WorkFiles } from './WorkFiles'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Calculator, Plus } from 'lucide-react'
@@ -46,11 +48,17 @@ const state = (r: ServiceCost) =>
     reversed: t('Estornado', 'Reversed'),
   })[r.state]
 const actionTitle = (r: ServiceCost) =>
-  r.source === 'stock'
-    ? t('Confirmar consumo', 'Confirm consumption')
-    : r.source === 'expense' && r.amountMinor !== '0'
-      ? t('Confirmar e criar conta a pagar', 'Confirm and create bill')
-      : t('Confirmar custo', 'Confirm cost')
+  r.source === 'bill'
+    ? t('Vincular despesa existente', 'Link existing expense')
+    : r.payment === 'paid'
+      ? t('Confirmar despesa paga', 'Confirm paid expense')
+      : r.payment === 'partial'
+        ? t('Confirmar despesa parcial', 'Confirm partial expense')
+        : r.source === 'stock'
+          ? t('Confirmar consumo', 'Confirm consumption')
+          : r.source === 'expense' && r.amountMinor !== '0'
+            ? t('Confirmar e criar conta a pagar', 'Confirm and create bill')
+            : t('Confirmar custo', 'Confirm cost')
 const auditText = (kind: CostAction['kind']) =>
   ({
     save: t('Salvo', 'Saved'),
@@ -125,8 +133,9 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
       },
     })
   const changes = rows.some((r) => r.actual && r.state === 'draft')
-  const summary =
-    p.profit === null
+  const summary = p.mixed
+    ? t('Custos por moeda', 'Costs by currency')
+    : p.profit === null
       ? p.actual === null
         ? p.estimated === null
           ? t('Custos não informados', 'Costs not recorded')
@@ -190,22 +199,27 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
               <p className="max-w-xl text-xs text-muted">
                 {planned
                   ? t('Estimativas ficam fixas ao aprovar o orçamento.', 'Estimates are frozen on quote approval.')
-                  : p.actual === null
+                  : p.mixed
                     ? t(
-                        'Custos não informados. Para custo zero, registre o motivo e a referência.',
-                        'Costs not recorded. For zero cost, record a reason and reference.',
+                        'Há custos em outra moeda. Sem taxa validada, lucro e margem consolidados ficam indisponíveis.',
+                        'Costs include another currency. Consolidated profit and margin are unavailable without a verified rate.',
                       )
-                    : p.reviewed
+                    : p.actual === null
                       ? t(
-                          'Custos conferidos. O lucro usa a receita faturada do serviço, líquida de descontos.',
-                          'Costs reviewed. Profit uses invoiced service revenue net of discounts.',
+                          'Custos não informados. Para custo zero, registre o motivo e a referência.',
+                          'Costs not recorded. For zero cost, record a reason and reference.',
                         )
-                      : t(
-                          'Total parcial. Conclua o trabalho, confirme todos os custos e confira o total para calcular a margem após o faturamento.',
-                          'Partial total. Complete the work, confirm all costs and review the total to calculate margin after invoicing.',
-                        )}
+                      : p.reviewed
+                        ? t(
+                            'Custos conferidos. O lucro usa a receita faturada do serviço, líquida de descontos.',
+                            'Costs reviewed. Profit uses invoiced service revenue net of discounts.',
+                          )
+                        : t(
+                            'Total parcial. Conclua o trabalho, confirme todos os custos e confira o total para calcular a margem após o faturamento.',
+                            'Partial total. Complete the work, confirm all costs and review the total to calculate margin after invoicing.',
+                          )}
               </p>
-              {o.status === 'completed' && !changes && p.actual !== null && !p.reviewed && (
+              {o.status === 'completed' && !changes && (p.actual !== null || p.mixed) && !p.reviewed && (
                 <Button
                   small
                   variant="subtle"
@@ -237,6 +251,21 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                 'Administrative records do not prove transfers. Cash includes the entire order and only directly linked settlements. Only purchases fully consumed by this order are included. Payroll and shared purchases are separate.',
               )}
             </p>
+            {p.mixed &&
+              p.currencies.map((v) => (
+                <div key={v.currency} className="space-y-2 border-t border-line pt-3">
+                  <h5 className="font-semibold">{v.currency}</h5>
+                  <Measures
+                    rows={[
+                      [t('Custos realizados', 'Actual costs'), valueOf(v.actual, v.currency)],
+                      [t('Despesas pagas', 'Paid expenses'), valueOf(v.paid, v.currency)],
+                      [t('Despesas a pagar', 'Bills outstanding'), valueOf(v.pending, v.currency)],
+                      [t('Fluxo de caixa', 'Cash flow'), valueOf(v.flow, v.currency)],
+                      [t('Pago externamente', 'External payments'), valueOf(v.external, v.currency)],
+                    ]}
+                  />
+                </div>
+              ))}
             {!!(p.exclusivePurchases + p.sharedPurchases) && (
               <p className="text-xs text-muted">
                 {t('Compras integrais incluídas', 'Whole purchases included')} · {p.exclusivePurchases} /{' '}
@@ -256,6 +285,9 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                   </h4>
                   {selected.map((r) => {
                     const status = r.state === 'posted' ? expenseStatus(data, o, r) : null
+                    const account =
+                      status && data.accounts.find((a) => a.id === r.accountId && a.environment === o.environment)
+                    const money = (n: bigint | null) => valueOf(n, r.currency)
                     const stamp = file?.audit.filter((a) => a.id === r.id).slice(-1)[0]
                     const purchase = r.purchaseId
                       ? data.purchases.find((v) => v.id === r.purchaseId && v.environment === o.environment)
@@ -294,13 +326,30 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                             ' · ' +
                               t('Apropriação interna, sem nova folha', 'Internal allocation, no additional payroll')}
                         </p>
+                        {r.actual && r.state === 'draft' && r.source === 'expense' && r.payment && (
+                          <p className="text-xs text-muted">
+                            {r.payment === 'paid'
+                              ? t('Já pago', 'Already paid')
+                              : r.payment === 'partial'
+                                ? t('Parcialmente pago', 'Partially paid') + ' · ' + r.paidAmount + ' ' + r.currency
+                                : t('A pagar', 'Pay later')}
+                          </p>
+                        )}
                         {status && (
-                          <p>
+                          <p className="flex flex-wrap items-center gap-1.5 text-sm">
+                            <Badge tone={status.open === 0n ? 'ok' : 'warn'}>
+                              {status.open === 0n
+                                ? t('Pago', 'Paid')
+                                : status.admin + status.external > 0n
+                                  ? t('Parcial', 'Partial')
+                                  : t('A pagar', 'Pay later')}
+                            </Badge>
                             {t('Baixa administrativa', 'Administrative settlement')} · {money(status.admin)} ·{' '}
                             {t('Em aberto', 'Outstanding')} · {money(status.open)}
                             {status.external > 0n && ' · ' + t('Externo', 'External') + ' ' + money(status.external)}
                           </p>
                         )}
+                        {account && <ExpenseHistory account={account} />}
                         <details className="text-xs text-muted">
                           <summary className="cursor-pointer text-sky">
                             {t('Origem e referências', 'Source and references')}
@@ -322,6 +371,19 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                               .filter(Boolean)
                               .join(' · ')}
                           </p>
+                          {r.evidence && (
+                            <p>
+                              {r.evidence === 'declared'
+                                ? t(
+                                    'Comprovante informado pelo comerciante, sem verificação externa.',
+                                    'Merchant-declared receipt, without external verification.',
+                                  )
+                                : r.evidence === 'generated'
+                                  ? t('Referência interna gerada pelo ERP', 'Internal ERP reference')
+                                  : t('Controle interno do comerciante', 'Merchant reference')}
+                            </p>
+                          )}
+                          {!!r.files?.length && <WorkFiles files={r.files} />}
                           {purchase && (
                             <p>
                               {[
@@ -421,7 +483,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                     h.id,
                     h.note,
                     h.before?.description,
-                    h.before && money(BigInt(h.before.amountMinor)),
+                    h.before && valueOf(BigInt(h.before.amountMinor), h.before.currency),
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -436,7 +498,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
         <Modal
           open
           title={t('Correção de custo', 'Cost correction')}
-          subtitle={reverse.description + ' · ' + money(BigInt(reverse.amountMinor))}
+          subtitle={reverse.description + ' · ' + valueOf(BigInt(reverse.amountMinor), reverse.currency)}
           onClose={() => ask(undefined)}
         >
           <form

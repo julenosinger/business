@@ -112,6 +112,26 @@ export function ServiceReport({ period }: { period: Period }) {
                   {c} · {period.label}
                 </h3>
                 <Measures rows={stats(items)} />
+                {items
+                  .filter((item) => item.details?.mixed)
+                  .map((item) => (
+                    <div key={item.id} className="rounded-xl bg-fill/5 p-3 text-sm">
+                      <b>
+                        {item.name} · OS-{item.id.slice(-8)}
+                      </b>
+                      <p>
+                        {t(
+                          'Custos por moeda. Lucro consolidado indisponível sem conversão validada.',
+                          'Costs by currency. Consolidated profit unavailable without verified conversion.',
+                        )}
+                      </p>
+                      {item.details?.currencies.map((v) => (
+                        <span key={v.currency} className="num mr-3 inline-block">
+                          {v.currency} · {valueOf(v.actual, v.currency)}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
                 {!!k.missing && (
                   <p className="text-sm text-warn" role="status">
                     {t(

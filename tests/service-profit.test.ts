@@ -23,7 +23,7 @@ const receipt = (amountMinor: string, reference: string) => ({
   date: day,
   method: 'pix' as const,
 })
-function setup(mixed = false, price = 250, discount = 0) {
+function setup(mixed = false, price = 250, discount = 0, currency: 'BRL' | 'USDC' = 'USDC') {
   setNetwork('mainnet')
   const ref = { current: emptyData() }
   const d = () => ref.current
@@ -37,6 +37,7 @@ function setup(mixed = false, price = 250, discount = 0) {
       async () => undefined,
       () => {},
     )
+  if (currency === 'BRL') store().updateSettings({ currency })
   const customer = store().addContact({
     kind: 'customer',
     name: 'Customer QA',
@@ -574,4 +575,309 @@ test('completion is a civil snapshot, reopening requires new cost review and nev
   expect(view().reviewed).toBe(false)
   expect(o().history!.filter((s) => s.status === 'completed')).toHaveLength(2)
   expect(o().history!).toContainEqual(event)
+})
+
+const confirmCost = (draft: CostDraft): CostAction => ({ kind: 'save', confirm: true, draft })
+const paidTerms = { payment: 'paid', method: 'pix', paidOn: day } as const
+const partialTerms = { ...paidTerms, payment: 'partial', paidAmount: '60,00' } as const
+for (const payment of ['paid', 'partial', 'later'] as const) {
+  test('BRL 240 service, 150 expense, ' + payment + ' affects cash only once and never changes profit', () => {
+    const { d, store, move, run, doIt, request, view, draft, invoice, o } = setup(false, 240, 0, 'BRL')
+    move('approved')
+    const x = draft('fuel', '150,00', {
+      reference: '',
+      ...(payment === 'later' ? { payment } : payment === 'paid' ? paidTerms : partialTerms),
+    })
+    const intent = request(confirmCost(x))
+    expect(store().manageOrder(intent)).toBeNull()
+    const once = d()
+    expect(store().manageOrder(intent)).toBeNull()
+    expect(d()).toBe(once)
+    expect(doIt(confirmCost({ ...x, unit: '160' }))).toBe('duplicate')
+    const costs = o().costing!.rows
+    expect(costs).toHaveLength(1)
+    const a = d().accounts[0]
+    const paid = payment === 'paid' ? 15000n : payment === 'partial' ? 6000n : 0n
+    expect(a).toMatchObject({
+      currency: 'BRL',
+      status: payment === 'paid' ? 'paid' : 'open',
+      amount: 150,
+      documentNumber: 'OS-EXP-' + x.id,
+    })
+    expect(costs[0]).toMatchObject({
+      evidence: 'generated',
+      accountId: a.id,
+      state: 'posted',
+      currency: 'BRL',
+      amountMinor: '15000',
+    })
+    expect(d().accounts).toHaveLength(1)
+    expect(d().entries).toHaveLength(paid ? 1 : 0)
+    expect(net(d(), 'payable')).toBe(paid - 15000n)
+    expect(net(d(), 'cash')).toBe(-paid)
+    if (paid) {
+      expect(a.settlements?.[0]).toMatchObject({
+        date: day,
+        operationId: 'initial-' + x.id,
+        administrative: { amountMinor: String(paid), method: 'pix', reference: a.documentNumber },
+      })
+      expect(doIt({ kind: 'reverse', id: x.id, note: 'no refunds' })).toBe('settled')
+    }
+    move('in_progress')
+    move('completed')
+    run({ kind: 'review' })
+    invoice()
+    const expected = { recognized: 24000n, actual: 15000n, profit: 9000n, margin: 3750n, cashIn: 0n, due: 24000n }
+    expect(view()).toMatchObject({ ...expected, paid, pending: 15000n - paid, flow: -paid })
+    expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+    const restored = hydrateStore(JSON.stringify(d()))
+    expect(servicePerformance(restored, restored.workOrders[0])).toMatchObject({ ...expected, paid })
+    if (payment !== 'paid') store().settleAccount(a.id)
+    expect(view()).toMatchObject({ ...expected, paid: 15000n, pending: 0n, flow: -15000n })
+    const end = d()
+    expect(store().settleAccount(a.id)).toBe(false)
+    expect(d()).toBe(end)
+    expect(net(d(), 'cash')).toBe(-15000n)
+    expect(net(d(), 'payable')).toBe(0n)
+    expect(net(d(), 'revenue_services')).toBe(-24000n)
+    expect(d().ledger.events.filter((e) => e.type === 'payable.created')).toHaveLength(1)
+    expect(d().ledger.events.filter((e) => e.type === 'payable.settled')).toHaveLength(payment === 'partial' ? 2 : 1)
+    for (const j of d().ledger.journal) {
+      expect(j.currency).toBe('BRL')
+      expect(j.lines.reduce((s, l) => s + (l.side === 'debit' ? 1n : -1n) * BigInt(l.amountMinor), 0n)).toBe(0n)
+    }
+  })
+}
+test('different currencies stay separate in the job, AP, reports, journal and backup', () => {
+  const { d, move, run, draft, view, invoice } = setup()
+  move('approved')
+  run(confirmCost(draft('brl', '150', { currency: 'BRL', ...partialTerms })))
+  run(confirmCost(draft('usd', '0.000003', { ...partialTerms, paidAmount: '0.000001' })))
+  move('in_progress')
+  move('completed')
+  run({ kind: 'review' })
+  invoice()
+  expect(view()).toMatchObject({
+    intact: true,
+    mixed: true,
+    profit: null,
+    margin: null,
+    flow: null,
+    actual: null,
+    pending: null,
+    paid: null,
+    recognized: 250000000n,
+  })
+  expect(view().currencies).toEqual([
+    { currency: 'USDC', actual: 3n, paid: 1n, pending: 2n, external: 0n, received: 0n, flow: -1n },
+    { currency: 'BRL', actual: 15000n, paid: 6000n, pending: 9000n, external: 0n, received: 0n, flow: -6000n },
+  ])
+  expect(summarize(serviceRows(d(), 'mainnet', period, day))).toMatchObject({
+    profit: null,
+    actual: null,
+    margin: null,
+  })
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+  expect(d().entries.map((e) => [e.amount, e.currency])).toEqual([
+    [0.000001, 'USDC'],
+    [60, 'BRL'],
+  ])
+})
+
+test('a later partial uses the reviewed balance, a unique operation and a chronological receipt', () => {
+  const { store, d, move, view, run, draft } = setup(false, 240, 0, 'BRL')
+  move('approved')
+  const start = d().ledger
+  run(confirmCost(draft('terms', '150', partialTerms)))
+  const id = d().accounts[0].id
+  const intent = {
+    operationId: 'qa-expense-2',
+    expectedOpen: '9000',
+    date: day,
+    method: 'dinheiro' as const,
+    reference: 'TR-2',
+  }
+  const settle = (value: number, op = intent) => store().settleAccountPartial(id, value, undefined, op)
+  const before = d()
+  expect(settle(91)).toBe(false)
+  expect(settle(20.001)).toBe(false)
+  expect(settle(20, { ...intent, date: addDays(day, -1) })).toBe(false)
+  expect(settle(20, { ...intent, date: later })).toBe(false)
+  expect(d()).toBe(before)
+  expect(settle(20)).not.toBe(false)
+  const once = d()
+  expect(settle(20)).not.toBe(false)
+  expect(settle(25)).toBe(false)
+  expect(settle(20, { ...intent, operationId: 'other-tab' })).toBe(false)
+  expect(d()).toBe(once)
+  expect(view()).toMatchObject({ actual: 15000n, paid: 8000n, pending: 7000n, flow: -8000n })
+  expect(settle(70, { ...intent, operationId: 'qa-expense-3', expectedOpen: '7000' })).not.toBe(false)
+  expect(view()).toMatchObject({ actual: 15000n, paid: 15000n, pending: 0n, flow: -15000n })
+  expect(d().accounts[0].settlements!.map((s) => s.amount)).toEqual([60, 20, 70])
+  expect(start.journal).toHaveLength(2) // both opening inventories
+  expect(d().ledger.journal).toHaveLength(start.journal.length + 4)
+  expect(new Set(d().ledger.events.map((e) => e.idempotencyKey)).size).toBe(start.events.length + 4)
+  expect(d().ledger.events.filter((e) => e.type === 'payable.settled')).toHaveLength(3)
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+})
+test('expense controls reject malformed terms, unauthorized organization and closed periods without persisting either leg', () => {
+  const { doIt, move, d, ref, request, draft } = setup()
+  move('approved')
+  const initial = d()
+  const x = draft('fees', '150', { ...partialTerms, currency: 'BRL' })
+  for (const patch of [
+    { paidAmount: '0' },
+    { paidAmount: '1e2' },
+    { paidAmount: '60.001' },
+    { paidAmount: '150' },
+    { paidAmount: '200' },
+    { method: undefined },
+    { unit: '-1' },
+    { unit: '1.111' },
+    { currency: 'GBP' },
+    { source: 'stock' },
+    { source: 'labor' },
+    { source: 'bill' },
+    { paidOn: later },
+    { paidOn: addDays(day, -1) },
+    { payment: 'later' },
+    { payment: 'unknown' },
+    { supplierId: 'foreign-id' },
+  ]) {
+    expect(doIt(confirmCost({ ...x, ...patch } as CostDraft))).not.toBeNull()
+    expect(d()).toBe(initial)
+  }
+  const op = request(confirmCost(x))
+  expect(applyCost(d(), { ...op, orgId: 'other' }, ctx)).toMatchObject({ error: 'access' })
+  expect(applyCost(d(), op, { ...ctx, actor: { ...ctx.actor, role: 'auditor' } })).toMatchObject({ error: 'access' })
+  expect(applyCost(d(), op, ctx, (state) => state)).toMatchObject({ error: 'ledger' })
+  ref.current = {
+    ...initial,
+    ledger: { ...initial.ledger, periods: [{ key: day.slice(0, 7), status: 'closed', environment: 'mainnet' }] },
+  }
+  const closed = d()
+  expect(doIt(confirmCost(x))).toBe('period')
+  expect(d()).toBe(closed)
+  expect(d().accounts).toHaveLength(0)
+  expect(d().entries).toHaveLength(0)
+  expect(d().workOrders[0].costing?.rows ?? []).toHaveLength(0)
+})
+test('expense references are scoped to the evidence, existing links cannot post twice', () => {
+  const { d, draft, run, doIt, store, move, view } = setup(false, 240, 0, 'BRL')
+  move('approved')
+  const supplier = (name: string) => {
+    const r = store().addContact({ kind: 'supplier', name, wallet: '', phone: '', doc: '', email: '' })
+    if (!r.ok) throw Error()
+    return r.id
+  }
+  const id1 = supplier('Vendor A'),
+    id2 = supplier('Vendor B')
+  const x = draft('expenseA', '30', { supplierId: id1, payment: 'later', evidence: 'declared', reference: 'INV-01' })
+  run(confirmCost(x))
+  expect(d().accounts[0]).toMatchObject({ contactId: id1, documentNumber: x.reference, dueDate: later })
+  expect(doIt(confirmCost({ ...x, id: 'duplicate-id' }))).toBe('duplicate')
+  run(confirmCost({ ...x, id: 'another-id', supplierId: id2 }))
+  store().updateSettings({ currency: 'USDC' })
+  const accountId = store().addAccount({
+    kind: 'payable',
+    description: 'QA',
+    contactName: 'External',
+    amount: 10,
+    dueDate: later,
+    category: 'Outras despesas',
+  })
+  store().settleAccount(accountId)
+  const before = d()
+  const action = confirmCost(draft('linking', '', { description: 'QA', source: 'bill', accountId }))
+  run(action)
+  expect(d().accounts).toBe(before.accounts)
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  const linked = d()
+  run(action)
+  expect(d()).toBe(linked)
+  expect(view().currencies).toMatchObject([
+    { currency: 'BRL', pending: 6000n, actual: 6000n },
+    { currency: 'USDC', actual: 10000000n, paid: 10000000n },
+  ])
+})
+test('one unpaid cost can reverse without a cash refund, settled costs require reconciliation', () => {
+  const { run, draft, d, doIt, move, view } = setup()
+  move('approved')
+  const x = draft('charge', '0.000001', { payment: 'later', reference: '' })
+  run(confirmCost(x))
+  const action = { kind: 'reverse' as const, id: x.id, note: 'incorrect charge' }
+  run(action)
+  const after = d()
+  run(action)
+  expect(d()).toBe(after)
+  expect(net(d(), 'payable')).toBe(0n)
+  expect(view().actual).toBeNull()
+  expect(d().accounts[0].canceledAt).toBe(day)
+  expect(d().entries).toHaveLength(0)
+  run(confirmCost({ ...x, ...paidTerms, id: 'paid-charge' }))
+  expect(doIt({ ...action, id: 'paid-charge' })).toBe('settled')
+  expect(view()).toMatchObject({ actual: 1n, paid: 1n, flow: -1n })
+  const original = JSON.stringify(d())
+  for (const patch of [
+    { paidOn: later },
+    { amountMinor: '2' },
+    { currency: 'USD' },
+    { method: 'unverified' },
+    { reference: 'replacement' },
+  ]) {
+    const raw = JSON.parse(original)
+    Object.assign(raw.workOrders[0].costing.rows[1], patch)
+    expect(parseBackup(JSON.stringify(raw)).ok).toBe(false)
+  }
+  expect(parseBackup(original).ok).toBe(true)
+})
+
+test('legacy draft without a document retains ID, replays once and never edits a prior posted bill', () => {
+  const { d, move, post, run, draft, ref, view } = setup()
+  move('approved')
+  const original = post(draft('oldBill', '7'))
+  run({ kind: 'save', draft: draft('unposted', '12', { reference: '' }) })
+  const snapshot = JSON.parse(JSON.stringify(d()))
+  const legacy = snapshot.workOrders[0].costing.rows[1]
+  delete legacy.evidence
+  legacy.reference = ''
+  const json = JSON.stringify(snapshot)
+  expect(parseBackup(json).ok).toBe(true)
+  ref.current = hydrateStore(json)
+  const account = d().accounts[0]
+  run({ kind: 'post', id: legacy.id })
+  const after = d()
+  run({ kind: 'post', id: legacy.id })
+  expect(d()).toBe(after)
+  expect(d().accounts[0].documentNumber).toBe('OS-EXP-' + legacy.id)
+  expect(d().accounts[1]).toEqual(account)
+  expect(d().workOrders[0].costing!.rows[0]).toEqual(original)
+  expect(view()).toMatchObject({ actual: 19000000n, pending: 19000000n, paid: 0n })
+})
+test('settling requires separate permission from posting an accrual and fails atomically on invalid payment evidence', () => {
+  const { move, d, request, draft, run } = setup()
+  move('approved')
+  const accountant = { ...ctx, actor: { ...ctx.actor, role: 'accountant' as const } }
+  const x = draft('fee', '1', {
+    ...paidTerms,
+    reference: '',
+    files: [{ id: 'a'.repeat(64), name: 'test.txt', size: 1, content: 'YQ==' }],
+  })
+  const cmd = request(confirmCost(x))
+  const before = d()
+  expect(
+    applyCost(d(), cmd, accountant, () => {
+      throw Error('forbidden')
+    }),
+  ).toEqual({ ok: false, error: 'access' })
+  expect(applyCost(d(), request(confirmCost(draft('unpaid', '2', { payment: 'later' }))), accountant).ok).toBe(true)
+  expect(d()).toBe(before)
+  run(cmd.action)
+  const stored = JSON.stringify(d())
+  x.files![0].name = 'changed.txt'
+  expect(JSON.stringify(d())).toBe(stored)
+  const edited = JSON.parse(stored)
+  edited.entries[0].amount = 2
+  expect(parseBackup(JSON.stringify(edited)).ok).toBe(false)
+  expect(parseBackup(stored).ok).toBe(true)
 })

@@ -1,8 +1,18 @@
+import { expenseStatus, methods, payExpense, type CashLeg } from './service-payments'
+import { validFiles } from './work-orders'
+import type { AdminMethod, WorkAttachment } from './types'
 import { can } from './accounting/auth'
 import { isDateClosed, postEvent, reverseCostEntry, withAudit, type Ctx } from './accounting/engine'
 import { activeJournal, activeObligations, journalNet } from './accounting/obligations'
 import { accountByCode } from './accounting/chart'
-import { fromNumber, parseMinor, formatDecimal, merchandiseValue, toDisplayNumber } from './accounting/money'
+import {
+  SUPPORTED_CURRENCIES,
+  fromNumber,
+  parseMinor,
+  formatDecimal,
+  merchandiseValue,
+  toDisplayNumber,
+} from './accounting/money'
 import { isValidIso } from './dates'
 import { businessDate } from './business-date'
 import { costCurrency, addAcquisition } from './inventory-currency'
@@ -41,6 +51,13 @@ export type CostDraft = {
   supplierId?: string
   accountId?: string
   due?: string
+  currency?: CurrencyCode
+  payment?: 'paid' | 'later' | 'partial'
+  paidAmount?: string
+  paidOn?: string
+  method?: AdminMethod
+  evidence?: 'internal' | 'declared' | 'generated'
+  files?: WorkAttachment[]
 }
 type Stamp = { at: string; actor: string }
 export type ServiceCost = CostDraft & {
@@ -69,7 +86,7 @@ export interface CostFile {
   audit: (Stamp & { action: CostAction['kind']; id?: string; note?: string; before?: ServiceCost })[]
 }
 export type CostAction =
-  | { kind: 'save'; draft: CostDraft }
+  | { kind: 'save'; draft: CostDraft; confirm?: boolean }
   | { kind: 'post'; id: string }
   | { kind: 'discard'; id: string }
   | { kind: 'reverse'; id: string; note: string }
@@ -84,6 +101,7 @@ export interface CostRequest {
   action: CostAction
 }
 export type CostError =
+  | 'payment'
   | 'access'
   | 'stale'
   | 'state'
@@ -143,6 +161,47 @@ export function planPatch(order: WorkOrder | undefined, input: ServiceDates | un
   }
 }
 
+const monetary = (x: CostDraft) => x.actual && (x.source === 'expense' || x.source === 'bill')
+const documented = (x: CostDraft) => x.actual && x.source === 'expense'
+const approvedCurrency = (x: ServiceCost, o: WorkOrder) =>
+  SUPPORTED_CURRENCIES.includes(x.currency) && (x.currency === o.currency || monetary(x))
+export const internalReference = (id: string) => 'OS-EXP-' + id
+export function paymentMinor(row: ServiceCost): bigint {
+  return row.payment === 'paid'
+    ? BigInt(row.amountMinor)
+    : row.payment === 'partial'
+      ? (parseMinor(row.paidAmount ?? '', row.currency) ?? -1n)
+      : 0n
+}
+
+function validTerms(row: ServiceCost) {
+  if (row.files !== undefined && (!documented(row) || !Array.isArray(row.files) || !validFiles(row.files))) return false
+  if (
+    row.evidence !== undefined &&
+    (!documented(row) ||
+      !['internal', 'declared', 'generated'].includes(row.evidence) ||
+      (row.evidence === 'generated' && row.reference !== internalReference(row.id)))
+  )
+    return false
+  if (row.payment === undefined) return !(row.paidAmount || row.paidOn || row.method)
+  if (row.payment === 'partial' && (typeof row.paidAmount !== 'string' || row.paidAmount.length > 25)) return false
+  if (row.payment !== 'paid' && row.amountMinor !== '0' && (!row.due || !isValidIso(row.due) || row.due < row.date))
+    return false
+  if (!documented(row) || !['paid', 'later', 'partial'].includes(row.payment)) return false
+  if (row.payment === 'later') return !(row.paidAmount || row.paidOn || row.method)
+  const n = paymentMinor(row)
+  return (
+    !!row.method &&
+    methods.includes(row.method) &&
+    !!row.paidOn &&
+    isValidIso(row.paidOn) &&
+    row.paidOn >= row.date &&
+    n > 0n &&
+    (row.payment === 'paid' ? !row.paidAmount : n < BigInt(row.amountMinor)) &&
+    fromNumber(toDisplayNumber(n, row.currency), row.currency) === n
+  )
+}
+
 // Validate the optional extension before importing a backup. Existing v1 orders without it are untouched.
 export function validServiceExtensions(d: AppData) {
   const ids = new Set<string>(),
@@ -175,7 +234,7 @@ export function validServiceExtensions(d: AppData) {
         !r.id ||
         ids.has(r.id) ||
         r.orderId !== o.id ||
-        r.currency !== o.currency ||
+        !approvedCurrency(r, o) ||
         typeof r.actual !== 'boolean' ||
         !categories.includes(r.category) ||
         !['stock', 'expense', 'labor', 'bill'].includes(r.source) ||
@@ -186,6 +245,7 @@ export function validServiceExtensions(d: AppData) {
         !/^(0|[1-9]\d{0,15})$/.test(r.amountMinor) ||
         BigInt(r.amountMinor) > minorLimit ||
         !isValidIso(r.date) ||
+        !validTerms(r) ||
         typeof r.reference !== 'string' ||
         typeof r.description !== 'string' ||
         typeof r.quantity !== 'string' ||
@@ -196,9 +256,25 @@ export function validServiceExtensions(d: AppData) {
       ids.add(r.id)
       if (r.state === 'posted') {
         if (!r.reference.trim() || !f.audit.some((a) => a.id === r.id && a.action === 'post')) return false
+        if (r.payment && r.amountMinor !== '0' && !r.accountId) return false
         if (r.accountId) {
           if (accounts.has(r.accountId)) return false
           accounts.add(r.accountId)
+          if (r.payment === 'paid' || r.payment === 'partial') {
+            const s = d.accounts.find(
+              (a) => a.id === r.accountId && a.currency === r.currency && a.environment === o.environment,
+            )?.settlements?.[0]
+            if (
+              !s ||
+              s.operationId !== 'initial-' + r.id ||
+              s.date !== r.paidOn ||
+              s.administrative?.method !== r.method ||
+              s.administrative?.amountMinor !== String(paymentMinor(r)) ||
+              s.administrative?.reference !== r.reference ||
+              !expenseStatus(d, o, r)
+            )
+              return false
+          }
         }
       }
     }
@@ -222,7 +298,8 @@ export function eligibleBill(d: AppData, o: WorkOrder, a: Account) {
     a.source !== 'manual' ||
     a.kind !== 'payable' ||
     a.canceledAt ||
-    a.currency !== o.currency ||
+    !a.currency ||
+    !SUPPORTED_CURRENCIES.includes(a.currency) ||
     a.environment !== o.environment ||
     a.sourceId ||
     a.employeeId ||
@@ -234,8 +311,9 @@ export function eligibleBill(d: AppData, o: WorkOrder, a: Account) {
     !origin ||
     origin.event.type !== 'payable.created' ||
     origin.event.environment !== o.environment ||
-    origin.event.currency !== o.currency ||
-    origin.amount !== fromNumber(a.amount, o.currency)
+    origin.event.orgId !== d.ledger.orgId ||
+    origin.event.currency !== a.currency ||
+    origin.amount !== fromNumber(a.amount, a.currency)
   )
     return
   const debit = one(origin.entry.lines.filter((l) => l.side === 'debit'))
@@ -251,11 +329,18 @@ export function eligibleBill(d: AppData, o: WorkOrder, a: Account) {
 }
 
 export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): ServiceCost | CostError {
-  const c = o.currency
+  const c = documented(x) ? (x.currency ?? o.currency) : o.currency
+  if (!SUPPORTED_CURRENCIES.includes(c) || (!monetary(x) && x.currency !== undefined && x.currency !== o.currency))
+    return 'access'
+  if (!documented(x) && (x.payment || x.method || x.paidAmount || x.paidOn || x.evidence || x.files)) return 'invalid'
   if (
     !categories.includes(x.category) ||
     !['stock', 'labor', 'expense', 'bill'].includes(x.source) ||
     !/^[a-zA-Z0-9_-]{6,80}$/.test(x.id) ||
+    typeof x.description !== 'string' ||
+    typeof x.reference !== 'string' ||
+    typeof x.unit !== 'string' ||
+    typeof x.quantity !== 'string' ||
     !x.description.trim() ||
     x.description.length > 300 ||
     x.reference.length > 160 ||
@@ -290,10 +375,11 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
     amount = origin.amount
     Object.assign(row, {
       accountId: a.id,
+      currency: a.currency,
       supplierId: a.contactId,
       sourceName: a.contactName,
       quantity: '1',
-      unit: formatDecimal(amount, c),
+      unit: formatDecimal(amount, a.currency!),
       date: origin.event.accountingDate,
       reference: a.documentNumber || a.id,
       eventId: origin.event.id,
@@ -399,9 +485,36 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
       const decimal = parseMinor(qText, 'USDC')
       if (!decimal) return 'invalid'
       amount = (rate * decimal + 500000n) / 1000000n
-      if (x.actual && amount > 0n) {
-        if (!x.due || !isValidIso(x.due) || x.due < x.date) return 'dates'
-        row.due = x.due
+      if (x.actual) {
+        if (x.files !== undefined) {
+          if (!Array.isArray(x.files) || !validFiles(x.files)) return 'evidence'
+          if (x.files.length) row.files = x.files.map(({ id, name, content, size }) => ({ id, name, content, size }))
+        }
+        if (!row.reference || row.reference === internalReference(row.id)) {
+          row.reference = internalReference(row.id)
+          row.evidence = 'generated'
+        } else if (x.evidence) row.evidence = x.evidence
+        if (x.payment !== undefined) {
+          if (!['paid', 'partial', 'later'].includes(x.payment)) return 'payment'
+          row.payment = x.payment
+          if (x.payment !== 'later') {
+            if (!x.paidOn || !isValidIso(x.paidOn) || x.paidOn < x.date || x.paidOn > day) return 'dates'
+            row.paidOn = x.paidOn
+            row.method = x.method
+            if (x.payment === 'partial') {
+              const value =
+                typeof x.paidAmount === 'string' && x.paidAmount.length <= 25
+                  ? parseMinor(x.paidAmount.replace(',', '.'), c)
+                  : null
+              if (!value || value < 0n || value >= amount) return 'payment'
+              row.paidAmount = formatDecimal(value, c)
+            } else if (x.paidAmount) return 'payment'
+          } else if (x.paidOn || x.method || x.paidAmount) return 'payment'
+        } else if (x.paidOn || x.method || x.paidAmount) return 'payment'
+        if (amount > 0n && row.payment !== 'paid') {
+          if (!x.due || !isValidIso(x.due) || x.due < x.date) return 'dates'
+          row.due = x.due
+        }
       }
     }
     if (rate > 0n && !amount) return 'invalid'
@@ -409,6 +522,7 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
   if (amount === null || amount < 0n || amount > minorLimit || fromNumber(toDisplayNumber(amount, c), c) !== amount)
     return 'invalid'
   row.amountMinor = String(amount)
+  if (!validTerms(row)) return 'payment'
   return row
 }
 
@@ -481,21 +595,43 @@ function stockChange(d: AppData, o: WorkOrder, r: ServiceCost, back: boolean, da
   return { ...d, products: d.products.map((v) => (v === p ? { ...p, stock, ...basis } : v)), moves: [move, ...d.moves] }
 }
 
+// Ignore property ordering across JSON backup/reload. A different receipt, attachment or price is a different intent.
+function sameCost(a: ServiceCost, b: ServiceCost) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof ServiceCost)[])
+  for (const k of keys) {
+    if (k === 'files') {
+      if (
+        a.files?.length !== b.files?.length ||
+        a.files?.some((f, i) => {
+          const v = b.files?.[i]
+          return !v || v.id !== f.id || v.name !== f.name || v.content !== f.content || v.size !== f.size
+        })
+      )
+        return false
+    } else if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
 type Posting = { data: AppData; record: ServiceCost }
-function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string): Posting | CostError {
+function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string, leg?: CashLeg): Posting | CostError {
   const row = inputCost(d, o, old, day)
   if (typeof row === 'string') return row
-  if (
-    (Object.keys(row) as (keyof ServiceCost)[]).some((k) => row[k] !== old[k]) ||
-    Object.keys(old).some((k) => old[k as keyof ServiceCost] !== row[k as keyof ServiceCost])
-  )
-    return 'stale'
+  // Legacy unposted drafts may predate automatic references.
+  const reviewed =
+    old.state === 'draft' && documented(old) && !old.reference && !old.evidence
+      ? { ...old, reference: internalReference(old.id), evidence: 'generated' as const }
+      : old
+  if (!sameCost(reviewed, row)) return 'stale'
   if (!row.reference) return 'evidence'
   const same = d.workOrders.filter((w) => w.environment === o.environment).flatMap(activeCosts)
   if (
     same.some(
       (v) =>
         v.source === row.source &&
+        row.source !== 'bill' &&
+        (row.source !== 'expense' ||
+          (v.currency === row.currency && v.date === row.date && v.amountMinor === row.amountMinor)) &&
         v.supplierId === row.supplierId &&
         v.employeeId === row.employeeId &&
         norm(v.reference) === norm(row.reference),
@@ -511,6 +647,7 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string)
     return 'labor'
   row.state = 'posted'
   // Existing expenses and hours are analytical. No second financial entry or salary is generated.
+  if (row.source === 'bill' && !expenseStatus(d, o, row)) return 'ledger'
   if (row.source === 'bill' || row.source === 'labor') return { data: d, record: row }
   if (isDateClosed(d.ledger, row.date, o.environment)) return 'period'
   const stock = row.source === 'stock'
@@ -533,7 +670,10 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string)
               (s) =>
                 s &&
                 norm(s) === norm(row.reference) &&
-                (!a.contactId || !row.supplierId || a.contactId === row.supplierId),
+                a.currency === row.currency &&
+                (a.issuedAt === undefined || a.issuedAt === row.date) &&
+                fromNumber(a.amount, row.currency) === BigInt(row.amountMinor) &&
+                a.contactId === row.supplierId,
             )),
       )
     )
@@ -549,7 +689,7 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string)
       documentNumber: row.reference,
       issuedAt: row.date,
       amount: toDisplayNumber(BigInt(row.amountMinor), row.currency),
-      dueDate: row.due!,
+      dueDate: row.due ?? row.paidOn!,
       status: 'open',
       currency: row.currency,
       environment: o.environment,
@@ -566,7 +706,7 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string)
       accountingDate: row.date,
       confirmation: 'confirmed',
       amountMinor: row.amountMinor,
-      currency: o.currency,
+      currency: row.currency,
       type: stock ? 'adjustment' : 'payable.created',
       source: stock ? { module: 'adjustment', recordId: row.id } : { module: 'payables', recordId: row.accountId! },
       idempotencyKey: stock ? 'work-cost:' + row.id + ':consumed' : 'account:' + row.accountId + ':created:r0',
@@ -602,7 +742,20 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string)
     return 'ledger'
   row.eventId = created.eventId
   row.journalId = created.entryId
-  return { data: { ...d, ledger: created.ledger }, record: row }
+  let data = { ...d, ledger: created.ledger }
+  if (row.payment === 'paid' || row.payment === 'partial') {
+    if (!leg) return 'ledger'
+    const paid = payExpense(data, row, ctx, toDisplayNumber(paymentMinor(row), row.currency), leg, {
+      operationId: 'initial-' + row.id,
+      expectedOpen: row.amountMinor,
+      method: row.method,
+      date: row.paidOn!,
+      reference: row.reference,
+    })
+    if (typeof paid === 'string') return paid
+    data = paid
+  }
+  return { data, record: row }
 }
 
 function reverse(d: AppData, o: WorkOrder, old: ServiceCost, note: string, ctx: Ctx, day: string): Posting | CostError {
@@ -648,7 +801,7 @@ function reverse(d: AppData, o: WorkOrder, old: ServiceCost, note: string, ctx: 
   return { data: d, record: row }
 }
 
-export function applyCost(d: AppData, req: CostRequest, ctx: Ctx): Result {
+export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg): Result {
   const { action: a, orgId } = req
   const o = one(d.workOrders.filter((w) => w.id === req.orderId && w.environment === getNetwork()))
   if (
@@ -666,7 +819,37 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx): Result {
   const file: CostFile = o.costing ?? { version: 1, orgId, rows: [], audit: [] }
   const id = a.kind === 'save' ? a.draft.id : 'id' in a ? a.id : undefined
   const old = file.rows.find((r) => r.id === id)
-  if (old && (old.orderId !== o.id || old.currency !== o.currency)) return fail('access')
+  if (old && (old.orderId !== o.id || !approvedCurrency(old, o))) return fail('access')
+  if (a.kind === 'save' && a.confirm) {
+    if (!monetary(a.draft)) return fail('state')
+    // One committed-store transaction. A retry of the same intent cannot save a second draft.
+    if (old?.state === 'posted') {
+      if (old.source === 'bill')
+        return a.draft.source === 'bill' &&
+          old.accountId === a.draft.accountId &&
+          old.description === a.draft.description.trim() &&
+          old.category === a.draft.category
+          ? { ok: true, next: d }
+          : fail('duplicate')
+      const retry = inputCost(d, o, a.draft, day)
+      if (typeof retry === 'string') return fail(retry)
+      const { accountId, eventId, journalId } = old
+      if (
+        (BigInt(old.amountMinor) > 0n && !expenseStatus(d, o, old)) ||
+        !sameCost(old, { ...retry, state: 'posted', accountId, eventId, journalId })
+      )
+        return fail('duplicate')
+      return { ok: true, next: d }
+    }
+    const saved = applyCost(d, { ...req, action: { kind: 'save', draft: a.draft } }, ctx, leg)
+    if (!saved.ok) return saved
+    return applyCost(
+      saved.next,
+      { ...req, revision: req.revision + 1, action: { kind: 'post', id: a.draft.id } },
+      ctx,
+      leg,
+    )
+  }
   if (
     (old?.state === 'posted' && a.kind === 'post') ||
     (old?.state === 'reversed' && a.kind === 'reverse' && file.audit.some((h) => h.id === id && h.note === a.note))
@@ -708,7 +891,7 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx): Result {
     } else {
       if (!old.actual || o.status === 'draft' || (a.kind === 'post' ? old.state !== 'draft' : old.state !== 'posted'))
         return fail('state')
-      const res = a.kind === 'post' ? post(d, o, old, ctx, day) : reverse(d, o, old, a.note.trim(), ctx, day)
+      const res = a.kind === 'post' ? post(d, o, old, ctx, day, leg) : reverse(d, o, old, a.note.trim(), ctx, day)
       if (typeof res === 'string') return fail(res)
       data = res.data
       record = res.record

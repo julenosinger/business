@@ -5,8 +5,9 @@ import { tracePurchase } from './purchase-trace'
 import { billing } from './service-billing'
 import { activeCosts, type ServiceCost } from './service-costs'
 import { saleBreakdown, serviceRevenueMinor } from './sale-pricing'
-import { accountOutstandingMinor } from './account-balances'
-import type { Account, AppData, CurrencyCode, WorkOrder, Sale } from './types'
+import { expenseStatus, payments } from './service-payments'
+export { expenseStatus, payments } from './service-payments'
+import type { AppData, CurrencyCode, WorkOrder, Sale } from './types'
 import type { NetworkId } from './network'
 import type { Period } from './selectors'
 
@@ -45,78 +46,6 @@ function saleProof(d: AppData, s: Sale) {
   return { services, total, journal, event }
 }
 
-// Only posted cash legs count as administrative cash. An applied advance has its own earlier cash leg.
-export function payments(d: AppData, a: Account) {
-  if (!a.currency || a.canceledAt) return null
-  const open = accountOutstandingMinor(a)
-  if (open === null || open < 0n || (open === 0n) !== (a.status === 'paid')) return null
-  let admin = 0n,
-    external = 0n
-  const ids = new Set<string>()
-  for (const s of a.settlements ?? []) {
-    if (ids.has(s.id)) return null
-    ids.add(s.id)
-    if (s.advanceId) {
-      if (a.kind !== 'receivable') return null
-      continue
-    }
-    const event = one(
-      d.ledger.events.filter(
-        (e) =>
-          e.payload.accountId === a.id &&
-          e.payload.settlementId === s.id &&
-          e.environment === a.environment &&
-          e.currency === a.currency &&
-          e.type === (a.kind === 'payable' ? 'payable.settled' : 'receivable.settled') &&
-          activeJournal(d.ledger, e),
-      ),
-    )
-    const j = event && activeJournal(d.ledger, event)
-    const v = fromNumber(s.amount, a.currency)
-    if (!j || !event || v === null || v <= 0n || event.amountMinor !== String(v) || event.accountingDate !== s.date)
-      return null
-    if (s.treasuryTx || s.rail || s.verified) {
-      if (!s.treasuryTx || !s.verified || event.payload.txRef !== s.treasuryTx || event.payload.settleIn === 'cash')
-        return null
-      external += v
-    } else {
-      const cash = one(
-        d.entries.filter(
-          (x) =>
-            x.id === j.links.cashEntryId &&
-            x.sourceId === a.id &&
-            x.settlementId === s.id &&
-            x.environment === a.environment &&
-            x.currency === a.currency,
-        ),
-      )
-      if (
-        !cash ||
-        cash.type !== (a.kind === 'payable' ? 'out' : 'in') ||
-        fromNumber(cash.amount, a.currency) !== v ||
-        journalNet(d.ledger, j, 'cash') !== (a.kind === 'payable' ? -v : v)
-      )
-        return null
-      admin += v
-    }
-  }
-  return { admin, external, open }
-}
-export function expenseStatus(d: AppData, o: WorkOrder, r: ServiceCost) {
-  if (!r.accountId) return null
-  const bill = one(
-    d.accounts.filter(
-      (a) =>
-        a.id === r.accountId &&
-        a.kind === 'payable' &&
-        a.source === 'manual' &&
-        a.environment === o.environment &&
-        a.currency === o.currency &&
-        String(fromNumber(a.amount, o.currency)) === r.amountMinor,
-    ),
-  )
-  return bill ? payments(d, bill) : null
-}
 // Attribute supplier cash once, only when the whole documented purchase was
 // consumed by this order. Never prorate a shared order, payroll or general stock.
 function dedicatedPurchases(d: AppData, o: WorkOrder, rows: ServiceCost[]) {
@@ -166,7 +95,7 @@ function dedicatedPurchases(d: AppData, o: WorkOrder, rows: ServiceCost[]) {
 
 function proven(d: AppData, o: WorkOrder, r: ServiceCost) {
   if (
-    r.currency !== o.currency ||
+    (r.currency !== o.currency && !['expense', 'bill'].includes(r.source)) ||
     r.orderId !== o.id ||
     !r.actual ||
     minorFromString(r.amountMinor) === null ||
@@ -195,8 +124,9 @@ function proven(d: AppData, o: WorkOrder, r: ServiceCost) {
     d.ledger.events.filter(
       (e) =>
         e.id === r.eventId &&
+        e.orgId === d.ledger.orgId &&
         e.amountMinor === r.amountMinor &&
-        e.currency === o.currency &&
+        e.currency === r.currency &&
         e.environment === o.environment,
     ),
   )
@@ -270,12 +200,25 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const margin = marginBps(profit, recognized)
   const projected = marginBps(planned, approved)
   const purchases = dedicatedPurchases(d, o, costs)
-  const bills = [...costs.filter((r) => r.accountId).map((r) => expenseStatus(d, o, r)), ...purchases.bills]
-  const totalPayments = (key: 'admin' | 'open' | 'external') =>
-    intact && bills.every((p) => p !== null) ? bills.reduce((n, p) => n + p[key], 0n) : null
-  const paid = totalPayments('admin')
-  const pending = totalPayments('open')
-  const externalCosts = totalPayments('external')
+  const mixed = costs.some((r) => r.currency !== o.currency)
+  // No exchange assumption. The order's sales and dedicated inventory purchases stay in their own unit.
+  const groups = Array.from(new Set([o.currency, ...costs.map((r) => r.currency)])).map((currency) => {
+    const rows = costs.filter((r) => r.currency === currency)
+    const bills = rows.filter((r) => r.accountId).map((r) => expenseStatus(d, o, r))
+    if (currency === o.currency) bills.push(...purchases.bills)
+    const total = (key: 'admin' | 'open' | 'external') =>
+      intact && bills.every((p) => p !== null) ? bills.reduce((sum, p) => sum + p[key], 0n) : null
+    return {
+      currency,
+      actual: intact ? rows.reduce((sum, r) => sum + BigInt(r.amountMinor), 0n) : null,
+      paid: total('admin'),
+      pending: total('open'),
+      external: total('external'),
+    }
+  })
+  const paid = mixed ? null : groups[0].paid
+  const pending = mixed ? null : groups[0].pending
+  const externalCosts = mixed ? null : groups[0].external
   const received = b.account ? payments(d, b.account) : null
   const cashIn =
     !valid || b.advanced === null
@@ -293,7 +236,13 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
               : null
   const due = sale && proof && valid && cashIn !== null ? b.due : null
   const flow = cashIn !== null && paid !== null ? cashIn - paid : null
+  const currencies = groups.map((v) => {
+    const received = v.currency === o.currency ? cashIn : 0n
+    return { ...v, received, flow: v.paid === null || received === null ? null : received - v.paid }
+  })
   return {
+    currencies,
+    mixed,
     recognized,
     approved,
     product,
@@ -419,7 +368,7 @@ export function summarize(rows: ServiceRow[]) {
     items.reduce((n, r) => n + (r[key] ?? 0n), 0n)
   const revenue = invoices.some((r) => r.revenue === null) ? null : sum(invoices, 'revenue')
   const profit = complete ? sum(invoices, 'profit') : null
-  const actual = rows.some((r) => r.actual !== null) ? sum(rows, 'actual') : null
+  const actual = !rows.some((r) => r.details?.mixed) && rows.some((r) => r.actual !== null) ? sum(rows, 'actual') : null
   const estimate = rows.some((r) => r.estimate !== null) ? sum(rows, 'estimate') : null
   return {
     revenue,

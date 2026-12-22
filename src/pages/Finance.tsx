@@ -1,3 +1,8 @@
+import { ExpenseHistory, PaymentMethod } from '@/components/ExpensePayment'
+import { activeCosts, linkedCost } from '@/lib/service-costs'
+import { accountOutstandingMinor } from '@/lib/account-balances'
+import { parseMinor, toDisplayNumber } from '@/lib/accounting/money'
+import type { AdminMethod } from '@/lib/types'
 import { AccountHistory, ReceiptDialog } from '@/components/ServiceBilling'
 import { uiAction } from '@/lib/ui-action'
 import { originalMoney } from '@/lib/format'
@@ -264,10 +269,17 @@ function AccountModal({ target, preset, onClose }: { target: Account | 'new' | n
 }
 
 function PartialPaymentModal({ account, onClose }: { account: Account | null; onClose: () => void }) {
-  const { settleAccountPartial, recordPurchaseCash } = useStore()
+  const { data, settleAccountPartial, recordPurchaseCash } = useStore()
+  const [operationId] = useState(() => account && linkedCost(data,account.id) ? crypto.randomUUID() : '')
+  const [method,choose] = useState<AdminMethod>()
+  const [paidOn,setDate] = useState(today)
+  const [reference,setReference] = useState('')
+  const [busy,lock] = useState(false)
   const [amount, setAmount] = useState('')
   const [loaded, setLoaded] = useState<string | null>(null)
-  const value = parseNum(amount)
+  const currency = operationId && account?.currency
+  const minor = currency && amount.length<=25 ? parseMinor(amount.replace(',','.'),currency) : null
+  const value = currency ? (minor===null ? 0 : toDisplayNumber(minor,currency)) : parseNum(amount)
   const outstanding = account ? accountOutstanding(account) : 0
   if (loaded !== (account?.id ?? null)) {
     setLoaded(account?.id ?? null)
@@ -275,7 +287,18 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
   }
   const over = value > outstanding
   const submit = async () => {
-    if (!account || !(value > 0) || over) return
+    if (!account || !(value > 0) || over || busy) return
+    if (operationId) {
+      const expected = accountOutstandingMinor(account)
+      if (!method || !paidOn || expected===null || !currency || !minor) return
+      lock(true)
+      try {
+        if ((await settleAccountPartial(account.id,value,undefined,{operationId,method,date:paidOn,expectedOpen:String(expected),reference}))===false) return
+        toast.success(t('Baixa administrativa registrada.', 'Administrative payment recorded.'))
+        onClose()
+      } finally { lock(false) }
+      return
+    }
     if (account.source === 'purchase') {
       if (!await recordPurchaseCash(account.id,value)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
     } else if ((await settleAccountPartial(account.id, value)) === false) return
@@ -295,9 +318,20 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
           <Field label={t('Valor', 'Amount')} hint={over ? t('Valor acima do saldo em aberto.', 'Amount exceeds the outstanding balance.') : undefined}>
             <input className={inputCls} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0,00" />
           </Field>
+          {operationId && <>
+            {!!amount && (!minor || minor<0n) && <p role="alert" className="text-sm text-bad">{t('Confira o valor e as casas decimais.', 'Check the amount and decimal places.')}</p>}
+            <PaymentMethod method={method} change={choose} />
+            <Field label={t('Data do pagamento','Payment date')} required>
+              <DateField value={paidOn} max={today()} onChange={setDate} />
+            </Field>
+            <Field label={t('Referência opcional','Optional reference')}>
+              <input name="paymentRef" className={inputCls} maxLength={160} value={reference} onChange={e=>setReference(e.target.value)} />
+            </Field>
+            <p className="text-xs text-muted">{t('Baixa administrativa. Nenhuma transferência será feita.', 'Administrative payment record only. No funds will move.')}</p>
+          </>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-            <Button disabled={!(value > 0) || over} onClick={()=>void submit()}>{t('Registrar', 'Record')}</Button>
+            <Button disabled={busy || !(value > 0) || over || !!operationId&&(!method||!paidOn)} onClick={uiAction(submit)}>{t('Registrar', 'Record')}</Button>
           </div>
         </div>
       ) : null}
@@ -358,6 +392,8 @@ export function Finance() {
     )
   }, [rejection])
 
+  const costAccounts = new Set(data.workOrders.filter(o => o.environment === network && o.costing?.orgId === data.ledger.orgId)
+    .flatMap(activeCosts).map(c => c.accountId).filter(Boolean))
   const scoped = data.accounts.filter((a) => a.environment === network)
   const openAll = scoped.filter((a) => a.status === 'open' && !a.canceledAt)
   const openReceivable = openAll.filter((a) => a.kind === 'receivable')
@@ -565,7 +601,7 @@ export function Finance() {
                       <td className={`${td} max-w-[260px]`}>
                         <div className="truncate">{a.description}</div>
                         <div className="truncate text-xs text-subtle">{a.contactName}</div>
-                        {a.kind==='receivable'&&<AccountHistory a={a}/>}
+                        {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                       </td>
                       <td className={td}>{statusBadge(a)}</td>
                       <td className={`${td} num text-right font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
@@ -598,7 +634,7 @@ export function Finance() {
                     {statusBadge(a)}
                     {rowActions(a)}
                   </div>
-                  {a.kind==='receivable'&&<AccountHistory a={a}/>}
+                  {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                 </li>
               ))}
             </ul>
@@ -616,7 +652,7 @@ export function Finance() {
 
       <AccountModal target={target} preset={target === 'new' ? accountPreset : null} onClose={() => { setTarget(null); setAccountPreset(null) }} />
       {receipt&&<ReceiptDialog account={receipt.account} full={receipt.full} onClose={()=>openReceipt(undefined)}/>}
-      <PartialPaymentModal account={partial} onClose={() => setPartial(null)} />
+      <PartialPaymentModal key={partial?.id} account={partial} onClose={() => setPartial(null)} />
     </div>
   )
 }

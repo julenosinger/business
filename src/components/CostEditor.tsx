@@ -1,3 +1,7 @@
+import { SUPPORTED_CURRENCIES, fromNumber } from '@/lib/accounting/money'
+import { accountOutstandingMinor } from '@/lib/account-balances'
+import { WorkFiles } from './WorkFiles'
+import { PaymentMethod } from './ExpensePayment'
 import { useState } from 'react'
 import { useCommittedStore } from '@/lib/committed-store'
 import { fmtDate, formatMinorCurrency, formatCurrency, today } from '@/lib/format'
@@ -6,6 +10,8 @@ import {
   categories,
   eligibleBill,
   inputCost,
+  paymentMinor,
+  internalReference,
   type Category,
   type CostDraft,
   type CostError,
@@ -38,6 +44,10 @@ export const sourceName = (kind: Source) =>
   })[kind]
 export const issue = (code: CostError) =>
   ({
+    payment: t(
+      'Confira a forma de pagamento e o valor. A baixa parcial deve ser maior que zero e menor que o custo, na precisão da moeda.',
+      'Check the payment method and amount. Partial payment must be positive, below the cost and within currency precision.',
+    ),
     access: t('Confira a empresa, a moeda e a permissão da operação.', 'Check organization, currency and access.'),
     stale: t('A origem mudou. Reabra e confira o valor.', 'Source changed. Reopen and check the amount.'),
     state: t('Revise a etapa da ordem e a situação do custo.', 'Review the order stage and cost status.'),
@@ -53,10 +63,7 @@ export const issue = (code: CostError) =>
       'Confira funcionário, admissão e minutos trabalhados no dia.',
       'Check employee, hire date and daily minutes.',
     ),
-    bill: t(
-      'Escolha uma despesa lançada, na moeda da ordem e ainda sem vínculo.',
-      'Choose an unallocated posted expense in this currency.',
-    ),
+    bill: t('Escolha uma despesa lançada e ainda sem vínculo.', 'Choose an unallocated posted expense.'),
     duplicate: t(
       'A referência já foi usada. Verifique os lançamentos e contas existentes.',
       'Reference already used. Review existing entries and bills.',
@@ -92,7 +99,13 @@ export function CostEditor({
   close: () => void
 }) {
   const { data } = useCommittedStore()
-  const [x, set] = useState(initial)
+  const [x, set] = useState<CostDraft>(() => ({
+    ...initial,
+    reference: initial.evidence === 'generated' ? '' : initial.reference,
+  }))
+  const [loading, loadingFiles] = useState(false)
+  const [previous, remember] = useState<CostDraft>()
+  const [sending, send] = useState(false)
   const [bad, invalid] = useState<CostError>()
   const patch = (next: Partial<CostDraft>) => {
     invalid(undefined)
@@ -110,7 +123,84 @@ export function CostEditor({
     : []
   const staff = data.employees.filter((e) => e.environment === o.environment && e.active)
   const bills = bill ? data.accounts.filter((a) => eligibleBill(data, o, a)) : []
-  const result = inputCost(data, o, x, today())
+  const expense = x.actual && x.source === 'expense'
+  const financial = expense || bill
+  const mode = bill ? 'existing' : (x.payment ?? 'later')
+  const c = expense ? (x.currency ?? o.currency) : o.currency
+  const terms = (target: string) => {
+    if (target === 'existing') {
+      if (!bill) remember(x)
+      set({
+        id: x.id,
+        source: 'bill',
+        actual: true,
+        date: today(),
+        description: '',
+        category: x.category,
+        unit: '',
+        quantity: '1',
+        reference: '',
+      })
+    } else {
+      const z = bill ? previous : x
+      set({
+        ...(z ?? {
+          id: x.id,
+          source: 'expense',
+          actual: true,
+          date: today(),
+          description: '',
+          category: x.category,
+          unit: '',
+          quantity: '1',
+          reference: '',
+        }),
+        payment: target as CostDraft['payment'],
+        paidOn: target === 'later' ? undefined : z?.paidOn || today(),
+        method: target === 'later' ? undefined : z?.method,
+        paidAmount: target === 'partial' ? z?.paidAmount : undefined,
+        due: z?.due || today(),
+      })
+    }
+    invalid(undefined)
+  }
+  const payload: CostDraft = expense
+    ? {
+        ...x,
+        payment: x.payment ?? 'later',
+        currency: c,
+        evidence: x.reference.trim() ? (x.evidence === 'declared' ? 'declared' : 'internal') : 'generated',
+      }
+    : x
+  const result = inputCost(data, o, payload, today())
+  const preview =
+    typeof result === 'string' && expense
+      ? inputCost(
+          data,
+          o,
+          { ...payload, payment: 'later', due: x.date, paidAmount: undefined, paidOn: undefined, method: undefined },
+          today(),
+        )
+      : result
+  const existing = bill ? bills.find((a) => a.id === x.accountId) : undefined
+  const total = typeof preview !== 'string' ? BigInt(preview.amountMinor) : null
+  const open = existing
+    ? accountOutstandingMinor(existing)
+    : typeof result === 'string' || total === null
+      ? null
+      : total - paymentMinor(result)
+  const paid = total === null || open === null ? null : total - open
+  const money = (n: bigint | null) => (n === null ? '—' : formatMinorCurrency(n, existing?.currency ?? c))
+  const confirm = () =>
+    bill
+      ? t('Vincular despesa existente', 'Link existing expense')
+      : mode === 'partial'
+        ? t('Confirmar despesa parcial', 'Confirm partial expense')
+        : mode === 'paid'
+          ? t('Confirmar despesa paga', 'Confirm paid expense')
+          : total === 0n
+            ? t('Confirmar custo zero', 'Confirm zero cost')
+            : t('Salvar despesa a pagar', 'Save payable expense')
   return (
     <Modal
       open
@@ -127,7 +217,14 @@ export function CostEditor({
             invalid(result)
             return
           }
-          if (await submit({ kind: 'save', draft: x })) close()
+          if (sending || loading) return
+          const confirm = financial && (ev.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'confirm'
+          send(true)
+          try {
+            if (await submit({ kind: 'save', draft: payload, confirm })) close()
+          } finally {
+            send(false)
+          }
         })}
       >
         <div className="grid gap-3 sm:grid-cols-2">
@@ -138,7 +235,15 @@ export function CostEditor({
               value={x.source}
               onChange={(e) => {
                 const source = e.target.value as Source
+                remember(undefined)
                 patch({
+                  currency: undefined,
+                  payment: undefined,
+                  paidOn: undefined,
+                  method: undefined,
+                  paidAmount: undefined,
+                  files: undefined,
+                  evidence: undefined,
                   source,
                   category: source === 'labor' ? 'labor' : source === 'stock' ? 'part' : 'other',
                   quantity: source === 'labor' ? '60' : '1',
@@ -179,6 +284,32 @@ export function CostEditor({
                 ))}
             </select>
           </Field>
+          {financial && (
+            <>
+              <Field label={t('Situação do pagamento', 'Payment status')}>
+                <select name="paymentStatus" value={mode} className={inputCls} onChange={(e) => terms(e.target.value)}>
+                  <option value="later">{t('A pagar', 'Pay later')}</option>
+                  <option value="paid">{t('Já pago', 'Already paid')}</option>
+                  <option value="partial">{t('Parcialmente pago', 'Partially paid')}</option>
+                  <option value="existing">{t('Já registrado', 'Already registered')}</option>
+                </select>
+              </Field>
+              {expense && (
+                <Field label={t('Moeda da despesa', 'Expense currency')}>
+                  <select
+                    name="expenseCurrency"
+                    className={inputCls}
+                    value={c}
+                    onChange={(e) => patch({ currency: e.target.value as CostDraft['currency'] })}
+                  >
+                    {SUPPORTED_CURRENCIES.map((code) => (
+                      <option key={code}>{code}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+            </>
+          )}
           {stock && (
             <>
               <Field label={t('Produto de uso interno', 'Internal material')} required>
@@ -261,7 +392,11 @@ export function CostEditor({
                   </option>
                   {bills.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.description} · {a.contactName} · {formatCurrency(a.amount, o.currency)}
+                      {a.description} · {a.contactName} ·{' '}
+                      {a.currency && fromNumber(a.amount, a.currency) !== null
+                        ? formatMinorCurrency(fromNumber(a.amount, a.currency)!, a.currency)
+                        : formatCurrency(a.amount, a.currency ?? o.currency)}{' '}
+                      · {a.currency} · {a.documentNumber || a.id}
                     </option>
                   ))}
                 </select>
@@ -300,7 +435,7 @@ export function CostEditor({
                       ? t('Custo médio', 'Average cost')
                       : t('Custo unitário', 'Unit cost')) +
                   ' · ' +
-                  o.currency
+                  c
                 }
                 required={!stock}
               >
@@ -323,17 +458,23 @@ export function CostEditor({
               <Field
                 label={t('Documento ou referência', 'Document or reference')}
                 hint={
-                  x.actual
+                  expense && !x.reference.trim()
                     ? t(
-                        'Identifique a linha do comprovante antes de confirmar.',
-                        'Identify the document line before confirming.',
+                        'Opcional. Referência interna gerada ao salvar.',
+                        'Optional. An internal reference is generated on save.',
                       )
-                    : undefined
+                    : x.actual && !expense
+                      ? t(
+                          'Identifique a linha do comprovante antes de confirmar.',
+                          'Identify the document line before confirming.',
+                        )
+                      : undefined
                 }
               >
                 <input
                   className={inputCls}
                   name="costReference"
+                  placeholder={expense ? t('Automática se em branco', 'Auto if left blank') : undefined}
                   maxLength={160}
                   value={x.reference}
                   onChange={(e) => patch({ reference: e.target.value })}
@@ -358,7 +499,20 @@ export function CostEditor({
                         ))}
                     </select>
                   </Field>
-                  {x.actual && (
+                  {expense && x.reference.trim() && (
+                    <Field label={t('Tipo de referência', 'Reference type')}>
+                      <select
+                        className={inputCls}
+                        name="evidence"
+                        value={x.evidence === 'declared' ? 'declared' : 'internal'}
+                        onChange={(e) => patch({ evidence: e.target.value as CostDraft['evidence'] })}
+                      >
+                        <option value="internal">{t('Controle interno', 'Merchant reference')}</option>
+                        <option value="declared">{t('Comprovante informado', 'Declared receipt')}</option>
+                      </select>
+                    </Field>
+                  )}
+                  {expense && mode !== 'paid' && total !== 0n && (
                     <Field label={t('Vencimento', 'Due date')}>
                       <DateField min={x.date} value={x.due ?? ''} onChange={(due) => patch({ due })} />
                     </Field>
@@ -368,38 +522,107 @@ export function CostEditor({
             </>
           )}
         </div>
-        <div className="rounded-xl bg-fill/5 p-3 text-sm">
+        {expense && (
+          <>
+            {mode !== 'later' && (
+              <fieldset className="grid min-w-0 gap-3 rounded-xl border border-line p-3 sm:grid-cols-2">
+                <legend className="px-1 text-sm font-semibold">
+                  {t('Baixa administrativa', 'Administrative payment')}
+                </legend>
+                {mode === 'partial' && (
+                  <Field label={t('Valor já pago', 'Amount already paid') + ' · ' + c} required>
+                    <input
+                      className={inputCls}
+                      inputMode="decimal"
+                      name="paidAmount"
+                      required
+                      value={x.paidAmount ?? ''}
+                      onChange={(e) => patch({ paidAmount: e.target.value })}
+                    />
+                  </Field>
+                )}
+                <Field label={t('Data do pagamento', 'Payment date')} required>
+                  <DateField
+                    value={x.paidOn ?? ''}
+                    min={x.date}
+                    max={today()}
+                    onChange={(paidOn) => patch({ paidOn })}
+                  />
+                </Field>
+                <PaymentMethod method={x.method} change={(method) => patch({ method })} />
+              </fieldset>
+            )}
+            <details className="text-sm">
+              <summary className="cursor-pointer text-sky">
+                {t('Anexar comprovante', 'Attach receipt')} · {x.files?.length ?? 0}
+              </summary>
+              <WorkFiles files={x.files ?? []} change={(files) => patch({ files })} loading={loadingFiles} />
+            </details>
+          </>
+        )}
+        <div className="rounded-xl bg-fill/5 p-3 text-sm" aria-live="polite">
           <div className="flex flex-wrap justify-between gap-2 font-semibold">
             <span>{t('Custo total', 'Total cost')}</span>
-            <span className="num">
-              {typeof result === 'string' ? '—' : formatMinorCurrency(BigInt(result.amountMinor), o.currency)}
-            </span>
+            <span className="num">{money(total)}</span>
           </div>
+          {financial && (
+            <>
+              <div className="mt-2 grid grid-cols-2 gap-2 border-t border-line pt-2">
+                <div>
+                  {t('Pago', 'Paid')}
+                  <strong className="num block text-ink">{money(paid)}</strong>
+                </div>
+                <div className="text-right">
+                  {t('Saldo a pagar', 'Balance due')}
+                  <strong className="num block text-ink">{money(open)}</strong>
+                </div>
+              </div>
+              {(existing?.currency ?? c) !== o.currency && (
+                <p className="mt-2 text-sm text-warn">
+                  {t(
+                    'Moeda diferente da OS. Sem conversão, os totais ficam separados e a margem consolidada fica indisponível.',
+                    'Order currency differs. Without conversion, totals stay separate and consolidated margin is unavailable.',
+                  )}
+                </p>
+              )}
+            </>
+          )}
           <p className="mt-2 text-xs text-muted">
-            {!x.actual
-              ? t(
-                  'A aprovação da ordem preserva a previsão, sem movimentação financeira ou de estoque.',
-                  'Approval freezes the estimate without changing money or stock.',
-                )
-              : labor
-                ? t(
-                    'Apropriação interna. A folha e o caixa permanecem inalterados.',
-                    'Internal allocation only. Payroll and cash stay unchanged.',
-                  )
-                : stock
-                  ? t(
-                      'A confirmação consome material ao custo médio. Não inclua o mesmo item na venda.',
-                      'Confirmation uses stock at average cost. Keep this item out of the sale.',
-                    )
-                  : bill
-                    ? t(
-                        'Atribui a despesa inteira uma vez e acompanha as baixas da conta original.',
-                        'Allocates the entire expense once and follows settlements of the original bill.',
-                      )
-                    : t(
-                        'Ao confirmar um valor positivo, será criada uma conta a pagar em aberto. Para despesas já lançadas, escolha Conta a pagar existente.',
-                        'Confirming a positive amount creates an unpaid bill. For posted expenses choose Existing bill.',
-                      )}
+            {!x.actual ? (
+              t(
+                'A aprovação da ordem preserva a previsão, sem movimentação financeira ou de estoque.',
+                'Approval freezes the estimate without changing money or stock.',
+              )
+            ) : labor ? (
+              t(
+                'Apropriação interna. A folha e o caixa permanecem inalterados.',
+                'Internal allocation only. Payroll and cash stay unchanged.',
+              )
+            ) : stock ? (
+              t(
+                'A confirmação consome material ao custo médio. Não inclua o mesmo item na venda.',
+                'Confirmation uses stock at average cost. Keep this item out of the sale.',
+              )
+            ) : bill ? (
+              t(
+                'Atribui a despesa inteira uma vez e acompanha as baixas da conta original.',
+                'Allocates the entire expense once and follows settlements of the original bill.',
+              )
+            ) : (
+              <>
+                {mode === 'later'
+                  ? t('Sem saída de caixa.', 'No cash outflow.')
+                  : t(
+                      'Registro administrativo. Não transfere dinheiro nem comprova pagamento externo.',
+                      'Administrative record only. No funds move or external payment is verified.',
+                    )}
+                {!x.reference.trim() && (
+                  <span className="mt-1 block break-all">
+                    {t('Controle interno', 'Internal reference')} · {internalReference(x.id)}
+                  </span>
+                )}
+              </>
+            )}
           </p>
         </div>
         {bad && (
@@ -407,9 +630,22 @@ export function CostEditor({
             {issue(bad)}
           </p>
         )}
-        <Button type="submit" className="w-full">
-          {x.actual ? t('Salvar rascunho de custo', 'Save cost draft') : t('Salvar estimativa', 'Save estimate')}
-        </Button>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="submit"
+            value="draft"
+            variant={financial ? 'subtle' : 'primary'}
+            disabled={loading || sending}
+            className={financial ? 'grow' : 'w-full'}
+          >
+            {x.actual ? t('Salvar rascunho de custo', 'Save cost draft') : t('Salvar estimativa', 'Save estimate')}
+          </Button>
+          {financial && (
+            <Button type="submit" className="grow" value="confirm" disabled={loading || sending}>
+              {confirm()}
+            </Button>
+          )}
+        </div>
       </form>
     </Modal>
   )
