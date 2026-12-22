@@ -87,6 +87,8 @@ export interface Product {
 }
 
 export interface StockMove {
+  workOrderId?: string
+  serviceCostId?: string
   purchaseId?: string
   receiptId?: string
   id: string
@@ -260,11 +262,19 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
-export type WorkOrderLine = SaleItemReference & { pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
+export type WorkOrderLine = SaleItemReference & { serviceCategory?: string; pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
 export interface WorkAttachment { id: string; name: string; size: number; content: string }
-export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string }
+export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string; completedOn?: string }
+
+export interface ServiceDates {
+  start?: string
+  finish?: string
+  delivery?: string
+  trackDelivery?: boolean
+}
 
 export interface WorkOrderInput {
+  plan?: ServiceDates
   appointmentId?: string
   requestId?: string
   employeeId?: string
@@ -280,6 +290,9 @@ export interface WorkOrderInput {
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  scheduleHistory?: { at: string; actor: string; previous?: ServiceDates; plan: ServiceDates }[]
+  delivered?: { at: string; actor: string; date: string }
+  costing?: import('./service-costs').CostFile
   advances?: ServiceAdvance[]
   originalQuoteMinor?: string
   reviews?: { saleId: string; decision: 'distinct' | 'linked'; evidence: string; at: string; actor: string }[]

@@ -1,10 +1,12 @@
+import { WorkPlan } from '@/components/WorkPlan'
+import { OrderPerformance } from '@/components/OrderPerformance'
+import {validDates} from '@/lib/service-costs'
 import { uiAction } from '@/lib/ui-action'
 import { ContactModal } from './Contacts'
 import { WorkFiles } from '@/components/WorkFiles'
 import {billing as orderBalance,potentialSales} from '@/lib/service-billing'
 import {BillingFields,OrderBilling,billingLabel,emptyPlan,orderTerms} from '@/components/ServiceBilling'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
-import { DateField } from '@/components/DateField'
 import { useEffect, useState } from 'react'
 import { ClipboardList, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -54,6 +56,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
   const seed = quote && data.services.find(s => s.id === quote.serviceId && s.active && s.environment === network)
   const appointmentId = order?.appointmentId ?? quote?.appointmentId
   const [customerId, setCustomer] = useState(order?.customerId ?? quote?.customerId ?? '')
+  const [plan,setPlan]=useState(order?.plan??{})
+  const [invalidPlan,setInvalidPlan]=useState(false)
   const [info, setInfo] = useState({
     description: order?.description ?? seed?.name ?? '',
     employeeId: order?.employeeId ?? '',
@@ -165,7 +169,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
           try {
             const duration = info.duration ? Number(info.duration) : minutes
             if (
-              !stale &&
+              !stale && !invalidPlan && validDates(plan) &&
               customer &&
               amounts &&
               amounts.total > 0 &&
@@ -178,6 +182,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
                   description: info.description,
                   employeeId: info.employeeId || undefined,
                   scheduled: info.scheduled || undefined,
+                  plan,
                   durationMinutes: duration || undefined,
                   priority: info.priority,
                   internalNotes: info.internalNotes.trim(),
@@ -381,8 +386,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
           </div>
           <p className="text-xs text-muted">
             {t(
-              'Desconto em valor por linha. O estoque só sai na venda.',
-              'Fixed discount per line. Stock leaves only at sale.',
+              'Desconto por linha. Os produtos vendidos saem do estoque ao faturar.',
+              'Fixed discount per line. Sold goods leave stock on invoicing.',
             )}
           </p>
         </section>
@@ -390,7 +395,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
           <div className="flex flex-wrap justify-between gap-1">
             <h3 className="font-semibold">{t('Execução', 'Execution')}</h3>
             <span className="text-sm text-muted">
-              {t('Criação', 'Created')} · {fmtDate(order?.date ?? today())}
+              {t('Data de criação', 'Creation date')} · {fmtDate(order?.date ?? today())}
             </span>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -423,9 +428,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
                 ))}
               </select>
             </Field>
-            <Field label={t('Data prevista', 'Scheduled date')}>
-              <DateField value={info.scheduled} onChange={(scheduled) => setInfo({ ...info, scheduled })} />
-            </Field>
+            {info.scheduled&&<p className="text-sm text-muted">{t('Agendamento anterior','Legacy schedule')} · {fmtDate(info.scheduled)}</p>}
+            <WorkPlan plan={plan} onChange={setPlan} invalid={setInvalidPlan}/>
             <Field label={t('Duração estimada (min)', 'Estimated minutes')}>
               <input
                 className={inputCls}
@@ -513,6 +517,10 @@ export function WorkOrders() {
     .reverse()
 
   const move = async (order: WorkOrder, status: WorkOrderStatus, note?: string) => {
+    if (status==='canceled'&&order.costing?.rows.some(r=>r.actual&&(r.state==='draft'||r.state==='posted'))){
+      toast.error(t('Descarte os rascunhos e resolva os custos confirmados antes de cancelar. Nenhum valor foi estornado.', 'Discard drafts and resolve posted costs before cancellation. No amount was reversed.'))
+      return
+    }
     if (!data.workOrders.includes(order) || !(await moveWorkOrder(order.id, status, note)))
       toast.error(t('A ordem já foi atualizada.', 'The work order has already been updated.'))
   }
@@ -559,7 +567,7 @@ export function WorkOrders() {
                   <div className="min-w-0 break-words">
                     <h2 className="font-semibold">{order.customerName}</h2>
                     <p className="text-xs text-muted">
-                      OS-{order.id.slice(-8)} · {fmtDate(order.date)}
+                      OS-{order.id.slice(-8)} · {t('Criada em','Created')} {fmtDate(order.date)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -572,7 +580,7 @@ export function WorkOrders() {
                   {[
                     order.priority && priorityName(order.priority),
                     order.employeeName,
-                    order.scheduled && fmtDate(order.scheduled),
+                    order.scheduled && t('Agendamento anterior', 'Legacy schedule')+' '+fmtDate(order.scheduled),
                     order.durationMinutes && order.durationMinutes + ' min',
                   ]
                     .filter(Boolean)
@@ -613,6 +621,7 @@ export function WorkOrders() {
                     ))}
                   </div>
                 </details>
+                <OrderPerformance order={order}/>
                 <OrderBilling order={order}/>
                 {sale && <SaleDisclosure sale={sale} />}
                 <div className="flex flex-wrap gap-2">
@@ -641,7 +650,7 @@ export function WorkOrders() {
                       {t('Concluir', 'Complete')}
                     </Button>
                   )}
-                  {!order.saleId && ['draft', 'approved', 'in_progress', 'completed'].includes(order.status) && (
+                  {!order.saleId && !order.delivered && ['draft', 'approved', 'in_progress', 'completed'].includes(order.status) && (
                     <Button
                       small
                       variant="ghost"
@@ -653,7 +662,7 @@ export function WorkOrders() {
                       {t('Cancelar', 'Cancel')}
                     </Button>
                   )}
-                  {reopen && (
+                  {reopen && !order.delivered && (
                     <Button
                       small
                       variant="ghost"
@@ -777,6 +786,9 @@ export function WorkOrders() {
           <p className="text-sm text-muted">
             {confirm.order.customerName} · {formatCurrency(confirm.order.total, confirm.order.currency)}
           </p>
+          {confirm.status === 'canceled' && !!confirm.order.advances?.length && (
+            <p className="mt-2 text-sm text-warn">{t('O sinal ficará registrado como obrigação para revisão. Cancelar a ordem não devolve dinheiro.', 'The deposit remains a liability for review. Canceling the order does not refund money.')}</p>
+          )}
           {(confirm.reopen || confirm.status === 'canceled') && (
             <Field label={t('Motivo', 'Reason')} required>
               <input className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={400} />

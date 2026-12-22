@@ -2,6 +2,7 @@ import type { AppData } from './types'
 import { emptyData } from './store'
 import { normalizeLedger } from './accounting/engine'
 import { iso } from './format'
+import { validServiceExtensions } from './service-costs'
 import { validSupplierCostTables } from './supplier-costs'
 import { t } from './i18n'
 
@@ -73,6 +74,9 @@ export function parseBackup(text: string): ParseResult {
   }
   if (body.ledger && typeof body.ledger === 'object') {
     next.ledger = normalizeLedger(body.ledger)
+  }
+  if (!validServiceExtensions(next)) {
+    return { ok: false, error: t('Confira datas, custos e organização das ordens de serviço.', 'Check work order dates, costs and organization.') }
   }
   if (!LIST_KEYS.some((k) => body[k] !== undefined)) {
     return { ok: false, error: t('Arquivo de backup não reconhecido.', 'Unrecognized backup file.') }

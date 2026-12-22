@@ -1,0 +1,484 @@
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { Calculator, Plus } from 'lucide-react'
+import { fmtDate, formatMinorCurrency, today } from '@/lib/format'
+import { useCommittedStore } from '@/lib/committed-store'
+import { locale, t } from '@/lib/i18n'
+import type { WorkOrder, CurrencyCode } from '@/lib/types'
+import { useNav } from '@/lib/nav'
+import { uiAction } from '@/lib/ui-action'
+import type { CostAction, CostDraft, ServiceCost } from '@/lib/service-costs'
+import { expenseStatus, servicePerformance } from '@/lib/service-profit'
+import { Badge, Button, Field, Modal, inputCls } from './ui'
+import { categoryName, CostEditor, issue, sourceName } from './CostEditor'
+import { Delivery, type Commit } from './WorkPlan'
+
+export const valueOf = (n: bigint | null, c: CurrencyCode) => (n === null ? '—' : formatMinorCurrency(n, c))
+export function percent(bps: bigint | null, delta = false) {
+  if (bps === null) return '—'
+  const abs = bps < 0n ? -bps : bps
+  const digits = (abs % 100n).toString().padStart(2, '0').replace(/0+$/, '')
+  return (
+    (bps < 0n ? '−' : '') +
+    String(abs / 100n) +
+    (digits ? (locale().startsWith('pt') ? ',' : '.') + digits : '') +
+    (delta ? ' pp' : '%')
+  )
+}
+export function Measures({ rows }: { rows: [string, string][] }) {
+  return (
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
+      {rows.map(([k, v]) => (
+        <div key={k} className="min-w-0">
+          <dt className="text-xs font-medium text-muted">{k}</dt>
+          <dd className="num mt-0.5 break-words text-sm font-semibold">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+const state = (r: ServiceCost) =>
+  ({
+    draft: r.actual ? t('Rascunho', 'Draft') : t('Estimativa', 'Estimate'),
+    approved: t('Previsão aprovada', 'Approved estimate'),
+    posted: t('Confirmado', 'Confirmed'),
+    discarded: t('Descartado', 'Discarded'),
+    reversed: t('Estornado', 'Reversed'),
+  })[r.state]
+const actionTitle = (r: ServiceCost) =>
+  r.source === 'stock'
+    ? t('Confirmar consumo', 'Confirm consumption')
+    : r.source === 'expense' && r.amountMinor !== '0'
+      ? t('Confirmar e criar conta a pagar', 'Confirm and create bill')
+      : t('Confirmar custo', 'Confirm cost')
+const auditText = (kind: CostAction['kind']) =>
+  ({
+    save: t('Salvo', 'Saved'),
+    post: t('Confirmado', 'Confirmed'),
+    discard: t('Descartado', 'Discarded'),
+    review: t('Custos conferidos', 'Costs reviewed'),
+    reverse: t('Estornado', 'Reversed'),
+    plan: t('Prazos', 'Schedule'),
+    deliver: t('Entrega', 'Delivery'),
+  })[kind]
+export function OrderPerformance({ order: o }: { order: WorkOrder }) {
+  const { data, manageOrder } = useCommittedStore()
+  const { go, focusLedger } = useNav()
+  const [edit, set] = useState<{ original: WorkOrder; draft: CostDraft }>()
+  const [reverse, ask] = useState<ServiceCost>()
+  const [note, reason] = useState('')
+  const [busy, lock] = useState(false)
+  if (o.costing && o.costing.orgId !== data.ledger.orgId) return <p role="alert">{issue('access')}</p>
+  const p = servicePerformance(data, o)
+  const file = o.costing
+  const rows = file?.rows ?? []
+  const planned = o.status === 'draft'
+  const mutable = o.status !== 'canceled'
+  const money = (n: bigint | null) => valueOf(n, o.currency)
+  const submit: Commit = async (action) => {
+    if (busy) return false
+    lock(true)
+    try {
+      if ((edit && edit.original !== o) || (reverse && !rows.includes(reverse))) {
+        toast.error(issue('stale'))
+        return false
+      }
+      const error = await manageOrder({
+        orgId: data.ledger.orgId,
+        currency: o.currency,
+        orderId: o.id,
+        revision: file?.audit.length ?? 0,
+        action,
+      })
+      if (error) {
+        toast.error(issue(error))
+        return false
+      }
+      toast.success(t('Ordem atualizada.', 'Work order updated.'))
+      return true
+    } catch {
+      toast.error(
+        t(
+          'Não foi possível salvar. Reabra a ordem e confira o histórico antes de tentar novamente.',
+          'Unable to save. Reopen the order and check the history before retrying.',
+        ),
+      )
+      return false
+    } finally {
+      lock(false)
+    }
+  }
+  const add = () =>
+    set({
+      original: o,
+      draft: {
+        id: crypto.randomUUID(),
+        date: today(),
+        due: today(),
+        description: '',
+        reference: '',
+        unit: '',
+        quantity: '1',
+        source: 'expense',
+        category: 'other',
+        actual: !planned,
+      },
+    })
+  const changes = rows.some((r) => r.actual && r.state === 'draft')
+  const summary =
+    p.profit === null
+      ? p.actual === null
+        ? p.estimated === null
+          ? t('Custos não informados', 'Costs not recorded')
+          : t('Estimativa', 'Estimate') + ' · ' + money(p.estimated)
+        : t('Custos registrados', 'Recorded costs') + ' · ' + money(p.actual)
+      : t('Lucro bruto', 'Gross profit') + ' · ' + money(p.profit) + ' · ' + percent(p.margin)
+  return (
+    <>
+      <Delivery o={o} zone={data.settings.accountingTimeZone} submit={submit} />
+      <details data-testid="costs" className="group rounded-xl border border-line bg-fill/[.025] text-sm">
+        <summary className="cursor-pointer rounded-xl p-3 font-semibold focus-visible:outline-accent">
+          <span className="inline-flex max-w-full flex-wrap items-center gap-2 align-middle">
+            <Calculator size={16} className="text-sky" />
+            {t('Custos e rentabilidade', 'Costs & profitability')}
+            <Badge tone={p.profit === null ? 'neutral' : p.profit < 0n ? 'bad' : 'ok'}>{summary}</Badge>
+          </span>
+        </summary>
+        <div className="space-y-4 px-3 pb-4 sm:px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+            <h3 className="font-semibold">{t('Resultado do serviço', 'Service performance')}</h3>
+            {mutable && (
+              <Button small disabled={busy} onClick={add}>
+                <Plus size={15} />
+                {planned ? t('Adicionar estimativa', 'Add estimate') : t('Adicionar custo', 'Add cost')}
+              </Button>
+            )}
+          </div>
+          <Measures
+            rows={[
+              [t('Orçamento original da OS', 'Original order quote'), money(p.quote)],
+              [
+                planned ? t('Serviços orçados', 'Quoted services') : t('Serviços aprovados', 'Approved services'),
+                money(p.approved),
+              ],
+              [t('Receita reconhecida', 'Recognized revenue'), money(p.recognized)],
+              [t('Lucro bruto do serviço', 'Gross service profit'), money(p.profit)],
+              [t('Custos estimados', 'Estimated costs'), money(p.estimated)],
+              [t('Custos realizados', 'Actual costs'), money(p.actual)],
+              [t('Realizado − previsto', 'Actual − estimate'), money(p.variance)],
+              [t('Lucro previsto', 'Expected profit'), money(p.planned)],
+              [t('Margem prevista', 'Expected margin'), percent(p.projected)],
+              [t('Margem realizada', 'Actual margin'), percent(p.margin)],
+              [t('Variação da margem', 'Margin change'), percent(p.delta, true)],
+            ]}
+          />
+          {o.items.some((i) => i.productId) && (
+            <Measures
+              rows={[
+                [t('Produtos vendidos', 'Goods sold'), money(p.product)],
+                [t('CMV de produtos', 'Product COGS'), money(p.productCost)],
+                [t('Lucro bruto da OS', 'Order gross profit'), money(p.orderProfit)],
+              ]}
+            />
+          )}
+          {!p.intact ? (
+            <p role="alert" className="text-bad">
+              {issue('ledger')}
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="max-w-xl text-xs text-muted">
+                {planned
+                  ? t('Estimativas ficam fixas ao aprovar o orçamento.', 'Estimates are frozen on quote approval.')
+                  : p.actual === null
+                    ? t(
+                        'Custos não informados. Para custo zero, registre o motivo e a referência.',
+                        'Costs not recorded. For zero cost, record a reason and reference.',
+                      )
+                    : p.reviewed
+                      ? t(
+                          'Custos conferidos. O lucro usa a receita faturada do serviço, líquida de descontos.',
+                          'Costs reviewed. Profit uses invoiced service revenue net of discounts.',
+                        )
+                      : t(
+                          'Total parcial. Conclua o trabalho, confirme todos os custos e confira o total para calcular a margem após o faturamento.',
+                          'Partial total. Complete the work, confirm all costs and review the total to calculate margin after invoicing.',
+                        )}
+              </p>
+              {o.status === 'completed' && !changes && p.actual !== null && !p.reviewed && (
+                <Button
+                  small
+                  variant="subtle"
+                  onClick={uiAction(async () => {
+                    await submit({ kind: 'review' })
+                  })}
+                >
+                  {t('Confirmar custos completos', 'Confirm all costs recorded')}
+                </Button>
+              )}
+            </div>
+          )}
+          <div className="space-y-3 rounded-xl bg-fill/5 p-3">
+            <h3 className="font-semibold">{t('Caixa administrativo da OS', 'Administrative cash flow')}</h3>
+            <Measures
+              rows={[
+                [t('Recebido com sinais', 'Received incl. deposits'), money(p.cashIn)],
+                [t('Despesas pagas', 'Paid expenses'), money(p.paid)],
+                [t('Fluxo de caixa', 'Cash flow'), money(p.flow)],
+                [t('Faturado a receber', 'Invoice outstanding'), money(p.due)],
+                [t('Despesas a pagar', 'Bills outstanding'), money(p.pending)],
+                [t('Recebido externamente', 'External receipts'), money(p.externalIn)],
+                [t('Pago externamente', 'External payments'), money(p.externalCosts)],
+              ]}
+            />
+            <p className="text-xs text-muted">
+              {t(
+                'Registros administrativos não comprovam transferências. Caixa inclui a ordem inteira e só as baixas diretamente vinculadas. Compras entram só quando a OS consumiu toda a compra vinculada. Folha e compras compartilhadas ficam separadas.',
+                'Administrative records do not prove transfers. Cash includes the entire order and only directly linked settlements. Only purchases fully consumed by this order are included. Payroll and shared purchases are separate.',
+              )}
+            </p>
+            {!!(p.exclusivePurchases + p.sharedPurchases) && (
+              <p className="text-xs text-muted">
+                {t('Compras integrais incluídas', 'Whole purchases included')} · {p.exclusivePurchases} /{' '}
+                {t('Sem rateio de caixa', 'No cash allocated')} · {p.sharedPurchases}
+              </p>
+            )}
+          </div>
+          {(['estimate', 'actual'] as const).map((group) => {
+            const selected = rows.filter((r) => r.actual === (group === 'actual') && r.state !== 'discarded')
+            return (
+              selected.length > 0 && (
+                <div key={group} className="divide-y divide-line">
+                  <h4 className="pb-2 font-semibold">
+                    {group === 'actual'
+                      ? t('Custos da execução', 'Execution costs')
+                      : t('Previsão do orçamento', 'Quote estimates')}
+                  </h4>
+                  {selected.map((r) => {
+                    const status = r.state === 'posted' ? expenseStatus(data, o, r) : null
+                    const stamp = file?.audit.filter((a) => a.id === r.id).slice(-1)[0]
+                    const purchase = r.purchaseId
+                      ? data.purchases.find((v) => v.id === r.purchaseId && v.environment === o.environment)
+                      : undefined
+                    const supplierBill = r.purchaseAccountId
+                      ? data.accounts.find((a) => a.id === r.purchaseAccountId && a.environment === o.environment)
+                      : undefined
+                    return (
+                      <div key={r.id} className="space-y-2 break-words py-3" data-cost={r.id}>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold">{r.description}</p>
+                            <p className="text-xs text-muted">
+                              {categoryName(r.category)} · {sourceName(r.source)} · {fmtDate(r.date)}{' '}
+                              {r.sourceName && ' · ' + r.sourceName}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge
+                              tone={
+                                r.state === 'posted' ? 'accent' : r.state === 'draft' && r.actual ? 'warn' : 'neutral'
+                              }
+                            >
+                              {state(r)}
+                            </Badge>
+                            <strong className="num">
+                              {money(/^\d{1,16}$/.test(r.amountMinor) ? BigInt(r.amountMinor) : null)}
+                            </strong>
+                          </div>
+                        </div>
+                        <p className="text-xs text-muted">
+                          {r.quantity}
+                          {r.source === 'labor' ? ' min × ' + r.unit + '/' + t('hora', 'hour') : ' × ' + r.unit}{' '}
+                          {r.currency} {r.reference && ' · ' + r.reference}
+                          {r.source === 'labor' &&
+                            ' · ' +
+                              t('Apropriação interna, sem nova folha', 'Internal allocation, no additional payroll')}
+                        </p>
+                        {status && (
+                          <p>
+                            {t('Baixa administrativa', 'Administrative settlement')} · {money(status.admin)} ·{' '}
+                            {t('Em aberto', 'Outstanding')} · {money(status.open)}
+                            {status.external > 0n && ' · ' + t('Externo', 'External') + ' ' + money(status.external)}
+                          </p>
+                        )}
+                        <details className="text-xs text-muted">
+                          <summary className="cursor-pointer text-sky">
+                            {t('Origem e referências', 'Source and references')}
+                          </summary>
+                          <p className="mt-1">
+                            {[
+                              r.id,
+                              stamp?.actor,
+                              stamp?.at,
+                              r.eventId,
+                              r.journalId,
+                              r.reversalId,
+                              r.accountId,
+                              r.employeeId,
+                              r.productId,
+                              r.moveId,
+                              r.returnId,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                          {purchase && (
+                            <p>
+                              {[
+                                purchase.supplierName,
+                                purchase.supplierId,
+                                r.purchaseId,
+                                r.itemRef,
+                                r.shipmentId,
+                                r.receiptId,
+                                r.inboundId,
+                                r.purchaseAccountId,
+                                supplierBill &&
+                                  (supplierBill.status === 'paid'
+                                    ? t('Compra liquidada', 'Purchase settled')
+                                    : t('Compra em aberto', 'Purchase open')),
+                                ...data.ledger.events
+                                  .filter(
+                                    (e) =>
+                                      e.orgId === data.ledger.orgId &&
+                                      e.environment === o.environment &&
+                                      e.payload.purchaseId === r.purchaseId,
+                                  )
+                                  .map((e) => e.id),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </details>
+                        <div className="flex flex-wrap gap-2">
+                          {mutable && r.state === 'draft' && (
+                            <>
+                              <Button small variant="subtle" onClick={() => set({ original: o, draft: r })}>
+                                {t('Editar custo', 'Edit cost')}
+                              </Button>
+                              {r.actual && (
+                                <Button
+                                  small
+                                  disabled={busy}
+                                  onClick={uiAction(async () => {
+                                    await submit({ kind: 'post', id: r.id })
+                                  })}
+                                >
+                                  {actionTitle(r)}
+                                </Button>
+                              )}
+                              <Button
+                                small
+                                variant="ghost"
+                                onClick={uiAction(async () => {
+                                  await submit({ kind: 'discard', id: r.id })
+                                })}
+                              >
+                                {t('Descartar', 'Discard')}
+                              </Button>
+                            </>
+                          )}
+                          {r.journalId && (
+                            <Button small variant="ghost" onClick={() => focusLedger(r.journalId!)}>
+                              {t('Ver lançamento', 'View journal')} · {r.journalId}
+                            </Button>
+                          )}
+                          {status && (
+                            <Button small variant="subtle" onClick={() => go('finance')}>
+                              {t('Contas a pagar', 'Accounts payable')}
+                            </Button>
+                          )}
+                          {r.state === 'posted' && (
+                            <Button
+                              small
+                              variant="ghost"
+                              onClick={() => {
+                                ask(r)
+                                reason('')
+                              }}
+                            >
+                              {r.source === 'bill' ? t('Desvincular', 'Unlink') : t('Estornar custo', 'Reverse cost')}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            )
+          })}
+          {!!file?.audit.length && (
+            <details className="text-xs text-muted">
+              <summary className="cursor-pointer font-semibold">{t('Histórico dos custos', 'Cost history')}</summary>
+              {file.audit.map((h, i) => (
+                <p className="mt-1 break-words" key={i}>
+                  {[
+                    h.at,
+                    h.actor,
+                    auditText(h.action),
+                    h.id,
+                    h.note,
+                    h.before?.description,
+                    h.before && money(BigInt(h.before.amountMinor)),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              ))}
+            </details>
+          )}
+        </div>
+      </details>
+      {edit && <CostEditor o={o} initial={edit.draft} close={() => set(undefined)} submit={submit} />}
+      {reverse && (
+        <Modal
+          open
+          title={t('Correção de custo', 'Cost correction')}
+          subtitle={reverse.description + ' · ' + money(BigInt(reverse.amountMinor))}
+          onClose={() => ask(undefined)}
+        >
+          <form
+            className="space-y-4"
+            onSubmit={uiAction(async (ev) => {
+              ev.preventDefault()
+              if (await submit({ kind: 'reverse', id: reverse.id, note })) ask(undefined)
+            })}
+          >
+            <p className="text-sm">
+              {reverse.source === 'stock'
+                ? t(
+                    'Confirme a devolução física ao estoque e o estorno do consumo.',
+                    'Confirm physical return to stock and reversal of consumption.',
+                  )
+                : reverse.source === 'expense'
+                  ? t(
+                      'Estorna a despesa e cancela a conta somente se estiver intacta e sem baixas.',
+                      'Reverses the expense and cancels only an untouched, unpaid bill.',
+                    )
+                  : t(
+                      'Remove apenas a apropriação nesta ordem. O registro de origem será preservado.',
+                      'Remove only the allocation on this order. The original record is preserved.',
+                    )}
+            </p>
+            <Field label={t('Justificativa', 'Reason')} required>
+              <input
+                name="reason"
+                required
+                minLength={3}
+                maxLength={300}
+                className={inputCls}
+                value={note}
+                onChange={(e) => reason(e.target.value)}
+              />
+            </Field>
+            <Button type="submit" disabled={busy}>
+              {t('Confirmar correção', 'Confirm correction')}
+            </Button>
+          </form>
+        </Modal>
+      )}
+    </>
+  )
+}

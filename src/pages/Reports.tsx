@@ -1,3 +1,4 @@
+import { ServiceReport } from '@/components/ServiceReport'
 import { costCurrency } from '@/lib/inventory-currency'
 import { reportingContext } from '@/lib/reporting-fx'
 import { FxNotice } from '@/components/accounting/FxNotice'
@@ -84,6 +85,11 @@ export function Reports() {
       />
 
       <CashFlowDetails data={data} period={period} />
+      <ServiceReport key={network + range} period={period} />
+      <div>
+        <h2 className="font-semibold">{t('Indicadores gerais da empresa', 'Company indicators')}</h2>
+        <p className="mt-1 text-xs text-muted">{t('O lucro bruto abaixo desconta o CMV das vendas. Para incluir materiais consumidos e horas alocadas à OS, consulte o desempenho dos serviços.', 'Gross profit below deducts cost of goods sold. See service performance for materials consumed and hours allocated to each order.')}</p>
+      </div>
       <FxNotice lines={k.pending} currency={data.settings.currency} />
       {k.unconverted.map(({code, amount}) => <p key={code} className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {amount} {code}</p>)}
       {k.cogsIncomplete ? (

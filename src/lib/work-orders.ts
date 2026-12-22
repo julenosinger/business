@@ -1,3 +1,4 @@
+import { businessDate } from './business-date'
 import { exactAmount, saleTotal } from './sale-pricing'
 import type { WorkAttachment, WorkOrder, SaleItemReference, WorkOrderStatus } from './types'
 
@@ -39,7 +40,9 @@ export function finalizedPrices(order: WorkOrder) {
   )
 }
 
-export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string): WorkOrder | null {
+export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string, zone?: string): WorkOrder | null {
+  if (order.delivered) return null
+  if (next === 'canceled' && order.costing?.rows.some(r => r.actual && (r.state === 'posted' || r.state === 'draft'))) return null
   if (order.saleId || !canMoveWorkOrder(order.status, next)) return null
   if (next === 'approved' && !finalizedPrices(order)) return null
   const reason = note?.trim()
@@ -47,7 +50,13 @@ export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string
     if (!reason || reopenStatus(order) !== next) return null
   }
   if ((next === 'canceled' && !reason) || (reason && reason.length > 400)) return null
-  return { ...order, status: next, history: [...(order.history ?? []), { status: next, at, reason }] }
+  const file = order.costing
+  const costing = next === 'approved' && file && !file.approved
+    ? { ...file, approved: { at, estimates: file.rows.filter(r => !r.actual && r.state === 'draft').map(r => r.id) },
+      rows: file.rows.map(r => !r.actual && r.state === 'draft' ? { ...r, state: 'approved' as const } : r) }
+    : order.status === 'completed' && file?.reviewed ? { ...file, reviewed: undefined } : file
+  const step = { status: next, at, reason, ...(next === 'completed' ? { completedOn: businessDate(at, zone) } : {}) }
+  return { ...order, ...(costing ? { costing } : {}), status: next, history: [...(order.history ?? []), step] }
 }
 
 export const workBytes = 2 * 1024 * 1024

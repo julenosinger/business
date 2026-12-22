@@ -76,6 +76,15 @@ export async function executeCommand<K extends Command>(
     // Reject stale changes to the same record. Unrelated stock/customer commits may
     // finish between form review and submission and must not invalidate an edit.
     if (view.revision !== base.revision) {
+      if (name === 'manageOrder') {
+        const req=args[0] as import('./service-costs').CostRequest
+        const order=(d:AppData)=>d.workOrders.find(o=>o.id===req.orderId&&o.environment===network)
+        if (JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
+      }
+      if ((name==='settleAccount'||name==='settleAccountPartial') && base.data.workOrders.some(o=>o.costing?.rows.some(r=>r.accountId===args[0]&&r.state==='posted'))) {
+        const bill=(d:AppData)=>d.accounts.find(a=>a.id===args[0])
+        if(JSON.stringify(bill(view.data))!==JSON.stringify(bill(base.data))) throw new RevisionConflict('stale_snapshot')
+      }
       if (name === 'submitReceipt') {
         const req = args[0] as ReceiptIntent
         const find = (d: AppData) => req.kind === 'advance'

@@ -293,7 +293,7 @@ function buildEntry(ledger: LedgerState, event: FinancialEvent): { entry: Journa
   if (errors.length > 0) return { errors }
   const links: Record<string, string> = { sourceModule: event.source.module, sourceRecord: event.source.recordId }
   // Vínculos com registros do app (rastreabilidade): só copia chaves conhecidas e textuais.
-  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId', 'workOrderId', 'advanceId'] as const) {
+  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId', 'workOrderId', 'advanceId', 'serviceCostId'] as const) {
     const v = event.payload[key]
     if (typeof v === 'string' && v) links[key] = v
   }
@@ -443,11 +443,18 @@ export function reverseDocumentedCogs(ledger: LedgerState, saleId: string, entry
   return reverseLinkedEntry(ledger, entryId, reason, ctx, false, saleId)
 }
 
-function reverseLinkedEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx, supplierCredit: boolean, cancelingSale?: string): OpResult<{ entryId: string }> {
+/** Only the order transition may return stock or cancel its unpaid bill together with the journal. */
+export function reverseCostEntry(ledger: LedgerState, entryId: string, costId: string, reason: string, ctx: Ctx) {
+  return reverseLinkedEntry(ledger, entryId, reason, ctx, false, undefined, costId)
+}
+
+function reverseLinkedEntry(ledger: LedgerState, entryId: string, reason: string, ctx: Ctx, supplierCredit: boolean, cancelingSale?: string, serviceCostId?: string): OpResult<{ entryId: string }> {
   if (ctx.actor.kind === 'agent') return { ok: false, ledger: withAudit(ledger, ctx, 'event.rejected', 'agent cannot reverse', { entryId }), errors: ['agent_cannot_post'] }
   const original = ledger.journal.find((j) => j.id === entryId)
   if (!original) return { ok: false, ledger, errors: ['not_found'] }
   const originalEvent = ledger.events.find(e => e.id === original.eventId)
+  if (originalEvent?.payload.serviceCostId !== serviceCostId)
+    return {ok:false, ledger, errors:['invalid_obligation_balance']}
   if (originalEvent?.idempotencyKey === 'sale:' + originalEvent?.source.recordId + ':documented-cogs' &&
     originalEvent.source.recordId !== cancelingSale) return {ok:false,ledger,errors:['invalid_obligation_balance']}
   if (!supplierCredit && originalEvent && (typeof originalEvent.payload.supplierCreditSource === 'string' ||

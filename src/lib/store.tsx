@@ -1,3 +1,4 @@
+import { applyCost, linkedCost, planPatch, usedAccount, validDates, type CostRequest, type CostError } from './service-costs'
 import { documentSaleCosts, type CostReview } from './accounting/documented-cogs'
 import { reverseDocumentedCogs } from './accounting/engine'
 import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit, reverseAppliedSupplierCredit, updateSupplierRefund, type SupplierRefundAction } from './supplier-credit'
@@ -636,9 +637,9 @@ export interface Store {
   setAccountEnvironment: (id: string, environment: NetworkId) => ClassifyResult
   /** Reclassifica manualmente o ambiente de um registro operacional legado (`unassigned`), com auditoria. */
   setRecordEnvironment: (kind: EntityKind, id: string, environment: NetworkId) => ClassifyResult
-  settleAccount: (id: string, treasuryTx?: string) => void
+  settleAccount: (id: string, treasuryTx?: string) => void | false
   /** Liquidação parcial: reduz o saldo em aberto sem fechar a conta. Recusa valor acima do saldo. */
-  settleAccountPartial: (id: string, amount: number, treasuryTx?: string) => void
+  settleAccountPartial: (id: string, amount: number, treasuryTx?: string) => void | false
   removeAccount: (id: string) => void
   /** Associa EXPLICITAMENTE uma obrigação a um ambiente de pagamento (preparação). */
   preparePayment: (id: string, network: NetworkId) => void
@@ -651,6 +652,7 @@ export interface Store {
   receiveAdministrative: (input:ReceiptRequest)=>boolean
   reconcileWorkOrder: (input:ReviewRequest)=>boolean
   saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
+  manageOrder: (request: CostRequest) => CostError | null
   moveWorkOrder: (id: string, status: WorkOrderStatus, reason?: string) => boolean
   saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
   closeAppointment: (id: string, status: 'completed' | 'canceled') => boolean
@@ -899,6 +901,25 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       }
     }
 
+    // A linked payable cannot be marked paid unless the corresponding cash and GL legs commit together.
+    const settleLinked = (id:string,amount:number): false | void => {
+      const d=dataRef.current
+      const row=linkedCost(d,id)
+      const account=d.accounts.find(a=>a.id===id && a.environment===getNetwork() && a.kind==='payable')
+      const ctx=ledgerCtx(d)
+      const changed=settle(d,id,amount)
+      const next=changed===d?d:autoPost(d,changed,{today:today(),actorId:ctx.actor.id,now:ctx.now})
+      const entry=next.entries[0]
+      const event=next.ledger.events.find(e=>e.type==='payable.settled'&&e.payload.accountId===id&&e.payload.cashEntryId===entry?.id&&
+        e.payload.settlementId===entry?.settlementId&&e.environment===getNetwork()&&e.currency===account?.currency)
+      if (!row||!account||account.currency!==row.currency||next===d||!event||!billingJournal(next.ledger,event)||entry.amount!==amount||
+          !d.workOrders.some(o=>o.id===row.orderId&&o.environment===getNetwork()&&o.costing?.orgId===d.ledger.orgId)) {
+        toast.error(t('Baixa não registrada. Confira a obrigação, o saldo e o período.', 'Payment not recorded. Check bill, balance and period.'))
+        return false
+      }
+      replace(next)
+    }
+
     const applyAdministrative = (d:AppData, request:ReceiptRequest & {kind:'advance'|'receivable'}, checkout=false) =>
       applyReceipt(d,request,ledgerCtx(d),today(),(state,id,amount,date)=>settle(state,id,amount,undefined,undefined,undefined,date),checkout)
     const submit = (request:ReceiptRequest & {kind:'advance'|'receivable'}) => {
@@ -1122,7 +1143,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         set((d) => ({ ...d, products: d.products.map((p) => (p.id === id ? { ...p, ...patch, environment: cur.environment } : p)) }))
         return true
       },
-      removeProduct: (id) => undoable((d) => ({
+      removeProduct: (id) => undoable((d) => d.workOrders.some(o=>o.costing?.rows.some(r=>r.productId===id&&r.state==='posted')) ? d : ({
         ...d,
         products: d.products.filter(p => p.id !== id || p.environment !== getNetwork()),
         supplierCostTables: d.supplierCostTables.filter(table => table.productId !== id || table.environment !== getNetwork()),
@@ -1419,6 +1440,10 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
           return false
         }
+        if (usedAccount(dataRef.current,id) && Object.keys(patch).some(k=>!['notes','dueDate'].includes(k) && patch[k as keyof Account]!==cur[k as keyof Account])) {
+          toast.error(t('Despesa vinculada. Corrija o custo na ordem de serviço.', 'Linked expense. Correct the cost on its work order.'))
+          return false
+        }
         if (cur.source==='sale' && (['id','source','sourceId','contactId','amount','currency','kind','canceledAt','settlements','status','installments',...(cur.installments?.length?['dueDate'] as const:[])] as const)
           .some(k=>k in patch && patch[k]!==cur[k])) {
           toast.error(t('Preserve cliente, valores e parcelas da venda original.', 'Keep the original customer, amounts and installments.'))
@@ -1506,23 +1531,29 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       },
       settleAccount: (id, treasuryTx) => {
         const acc = data.accounts.find((a) => a.id === id)
-        if (!acc || acc.status === 'paid') return
+        if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
+        if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,accountOutstanding(acc))
         set((d) => settle(d, id, accountOutstanding(acc), treasuryTx))
       },
       settleAccountPartial: (id, amount, treasuryTx) => {
         const acc = data.accounts.find((a) => a.id === id)
-        if (!acc || acc.status === 'paid') return
+        if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
         if (!(amount > 0)) {
           toast.error(t('Informe um valor positivo.', 'Enter a positive amount.'))
-          return
+          return linkedCost(dataRef.current,id) ? false : undefined
         }
         if (amount > accountOutstanding(acc)) {
           toast.error(t('Valor acima do saldo em aberto. Pagamento recusado.', 'Amount exceeds the outstanding balance. Payment rejected.'))
-          return
+          return linkedCost(dataRef.current,id) ? false : undefined
         }
+        if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,amount)
         set((d) => settle(d, id, amount, treasuryTx))
       },
       removeAccount: (id) => {
+        if (usedAccount(dataRef.current,id)) {
+          toast.error(t('Preserve a conta vinculada ao custo.', 'Keep the bill linked to the cost.'))
+          return
+        }
         const account = dataRef.current.accounts.find(a => a.id === id)
         if (account?.source==='sale' && (account.installments || account.settlements?.length || dataRef.current.workOrders.some(o=>o.saleId===account.sourceId))) return
         if (account?.source === 'payroll') {
@@ -1556,6 +1587,10 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         set((d) => ({ ...d, accounts: d.accounts.map((a) => (a.id === id ? { ...a, paymentNetwork: network } : a)) }))
       },
       cancelAccount: (id) => {
+        if (usedAccount(dataRef.current,id)){
+          toast.error(t('Corrija o custo na ordem vinculada.', 'Correct the cost on the linked order.'))
+          return {ok:false, reason:'linked_service_cost'}
+        }
         const decision = canCancel(data.accounts.find((a) => a.id === id), data.treasuryOps)
         if (!decision.ok) {
           toast.error(cancelReasonText(decision.reason))
@@ -1573,6 +1608,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const canceled: string[] = []
         const refused: { id: string; reason: string }[] = []
         for (const id of ids) {
+          if (usedAccount(dataRef.current,id)) { refused.push({id,reason:'linked_service_cost'}); continue }
           const decision = canCancel(data.accounts.find((a) => a.id === id), data.treasuryOps)
           if (decision.ok) canceled.push(id)
           else refused.push({ id, reason: decision.reason })
@@ -1594,12 +1630,21 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         replace({...next,ledger:withAudit(next.ledger,ledgerCtx(d),'record.classified','OS '+input.orderId+' · '+input.saleId+' · '+input.decision)})
         return true
       },
+      manageOrder: (request) => {
+        const d=dataRef.current
+        const result=applyCost(d,request,ledgerCtx(d))
+        if (!result.ok) return result.error
+        if (result.next!==d) replace(result.next)
+        return null
+      },
       saveWorkOrder: (input, id) => {
         const d = dataRef.current
         const environment = getNetwork()
         const currency = d.settings.currency
         const current = id ? d.workOrders.find(item => item.id === id && item.environment === environment) : undefined
         const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
+        if (input.plan && !validDates(input.plan)) return false
+        if (current?.costing && (current.costing.orgId!==d.ledger.orgId || current.costing.rows.some(r=>r.state==='draft' && r.productId && input.items.some(i=>i.productId===r.productId)))) return false
         const description = input.description.trim()
         const employee = d.employees.find(e => e.id === input.employeeId && e.active && e.environment === environment)
         if (input.requestId && d.workOrders.some(o => o.requestId === input.requestId && o.id !== id)) return false
@@ -1631,11 +1676,13 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           if (pricing && pricing !== 'fixed' && (!(item.price > 0) ||
               (pricing === 'starting' && (catalogItem.price === undefined || item.price < catalogItem.price)))) return false
           keys.add(key)
-          lines.push({ ...item, pricing, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
+          lines.push({ ...item, serviceCategory:item.serviceId ? catalogItem.category:undefined, pricing, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
         }
         const total = saleTotal(lines, currency)
         if (total === null || total <= 0) return false
-        const order: WorkOrder = { ...input, ...(appointmentId ? { appointmentId } : {}), schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
+        const order: WorkOrder = { ...current, customerId:input.customerId, employeeId:input.employeeId, scheduled:current?.scheduled??input.scheduled,
+          durationMinutes:input.durationMinutes, priority:input.priority, instructions:input.instructions, internalNotes:input.internalNotes, attachments:input.attachments,
+          ...planPatch(current,input.plan,ledgerCtx(d)), ...(appointmentId ? { appointmentId } : {}), schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
           requestId: current?.requestId ?? input.requestId,
           history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
           employeeName: employee?.name, description, items: lines, total, currency, environment,
@@ -1646,7 +1693,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       moveWorkOrder: (id, status, reason) => {
         const d = dataRef.current
         const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
-        const next = order && advanceOrder(order, status, new Date().toISOString(), reason)
+        const next = order && advanceOrder(order, status, new Date().toISOString(), reason, d.settings.accountingTimeZone)
         if (!next) return false
         if (next.appointmentId && order?.status === 'canceled' &&
             (!d.appointments.some(a => a.id === next.appointmentId && a.environment === next.environment && !a.saleId) ||

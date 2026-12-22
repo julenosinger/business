@@ -278,7 +278,7 @@ function PartialPaymentModal({ account, onClose }: { account: Account | null; on
     if (!account || !(value > 0) || over) return
     if (account.source === 'purchase') {
       if (!await recordPurchaseCash(account.id,value)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
-    } else (await settleAccountPartial(account.id, value))
+    } else if ((await settleAccountPartial(account.id, value)) === false) return
     toast.success(account.kind === 'payable' ? t('Pagamento parcial registrado.', 'Partial payment recorded.') : t('Recebimento parcial registrado.', 'Partial receipt recorded.'))
     onClose()
   }
@@ -424,7 +424,7 @@ export function Finance() {
             if(administrative(a)){openReceipt({account:a,full:true});return}
             if (a.source === 'purchase') {
               if (!await recordPurchaseCash(a.id)) { toast.info(t('Baixa em Caixa não aplicada. Confira a Tesouraria.', 'Cash settlement was not applied. Check Treasury.')); return }
-            } else (await settleAccount(a.id))
+            } else if ((await settleAccount(a.id)) === false) return
             toast.success(a.kind === 'payable' ? t('Pagamento registrado no caixa.', 'Payment recorded in cash.') : t('Recebimento registrado no caixa.', 'Receipt recorded in cash.'))
           })()}
         >
