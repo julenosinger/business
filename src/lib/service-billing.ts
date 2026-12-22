@@ -9,6 +9,7 @@ import type {
   Sale,
   WorkOrder,
 } from './types'
+import {allocationIdentity} from './order-builder'
 import { accountOutstandingMinor } from './account-balances'
 import { isValidIso, addMonthsIso } from './dates'
 import { fromNumber, toDisplayNumber } from './accounting/money'
@@ -136,7 +137,7 @@ export function advanceValid(d: AppData, o: WorkOrder, r: NonNullable<WorkOrder[
 function sameLines(o: WorkOrder, s: Sale) {
   if (s.total !== o.total || s.items.length !== o.items.length) return false
   const prices = (items: Sale['items'] | WorkOrder['items']) =>
-    items.map((i) => JSON.stringify([orderItemKey(i), i.qty, i.price, i.discount ?? 0])).sort()
+    items.map((i) => JSON.stringify([orderItemKey(i), i.qty, i.price, i.discount ?? 0, ...(s.workOrderId ? [allocationIdentity(i.use)] : [])])).sort()
   return JSON.stringify(prices(o.items)) === JSON.stringify(prices(s.items))
 }
 export function potentialSales(d: AppData, o: WorkOrder) {

@@ -117,7 +117,7 @@ export function CostEditor({
   const [loading, loadingFiles] = useState(false)
   const plan = approvedEstimate(o, x.estimateId)
   const progress = plan && realization(o, plan)
-  const link = plan ? { estimateId: plan.id, allocation: x.allocation } : {}
+  const link = {...(plan ? { estimateId: plan.id, allocation: x.allocation } : {}),jobServiceId:x.jobServiceId}
   const [previous, remember] = useState<CostDraft>()
   const [sending, send] = useState(false)
   const [bad, invalid] = useState<CostError>()
@@ -339,6 +339,12 @@ export function CostEditor({
                 ))}
             </select>
           </Field>
+          {(o.items.filter(i=>i.serviceId).length>1||x.jobServiceId)&&<Field label={t('Aplicar custo a','Apply cost to')}>
+            <select className={inputCls} name="jobService" value={x.jobServiceId??''} onChange={e=>patch({jobServiceId:e.target.value||undefined})}>
+              <option value="">{t('Toda a ordem','Whole order')}</option>
+              {o.items.filter(i=>i.serviceId).map(i=><option key={i.serviceId} value={i.serviceId}>{i.name}</option>)}
+            </select>
+          </Field>}
           <Field label={t('Categoria', 'Category')}>
             <select
               name="costCategory"

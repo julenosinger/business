@@ -2217,3 +2217,433 @@ test('separate currencies never consolidate into a margin or a payment', () => {
   expect(x.view().consolidated).toMatchObject({ profit: null, actual: null, margin: null })
   expect(summarize(x.report()).actual).toBeNull()
 })
+
+const { allocationCosts, commercialTotals, pendingWarranty, validPurposes } =
+  await import('../src/lib/order-builder')
+
+function repair(mode: 'included' | 'billed' | 'free' = 'billed', extra = true, currency: 'BRL' | 'USDC' = 'USDC') {
+  const x = setup(false, mode === 'included' ? 350 : 80, 0, currency)
+  const screen = x.product('Panel QA', 250),
+    guard = x.product('Accessory QA', 3)
+  const serviceId = x.input.items[0].serviceId!
+  const material: WorkOrderLine = {
+    productId: screen,
+    qty: 1,
+    price: mode === 'billed' ? 300 : 0,
+    name: 'Panel QA',
+    use: { id: 'a-material', mode, unit: 'un', forService: serviceId },
+  }
+  const accessory: WorkOrderLine = {
+    productId: guard,
+    qty: 1,
+    price: 5,
+    name: 'Accessory QA',
+    use: { id: 'b-addon', mode: 'extra', unit: 'un' },
+  }
+  const items = [...x.input.items, material, ...(extra ? [accessory] : [])]
+  const edit = (lines: WorkOrderLine[], fields = {}) =>
+    x.store().saveWorkOrder({ ...x.input, items: lines, ...fields }, x.orderId)
+  expect(edit(items)).toBeTrue()
+  const checkout = (patch = {}) => x.store().recordSale({ ...x.bill, items: x.o().items, ...patch })
+  const quantity = (id = screen) => x.d().products.find((p) => p.id === id)!.stock
+  const start = () => {
+    x.move('approved')
+    x.move('in_progress')
+  }
+  return { ...x, screen, guard, material, accessory, items, edit, checkout, quantity, start, serviceId }
+}
+for (const [mode, retail, total, cost, services, goods] of [
+  ['billed', true, 385, 253, 80, 305],
+  ['included', true, 355, 253, 350, 5],
+  ['billed', false, 380, 250, 80, 300],
+  ['included', false, 350, 250, 350, 0],
+  ['free', true, 85, 253, 80, 5],
+] as const)
+  test('builder: ' + mode + ' / ' + total + ' single ledger and physical source', () => {
+    const x = repair(mode, retail)
+    const minor = (n: number) => BigInt(n) * 1000000n
+    const unchanged = structuredClone(x.d().moves)
+    expect(x.o().total).toBe(total)
+    expect(commercialTotals(x.o().items, 'USDC')).toMatchObject({
+      services: minor(services),
+      materials: mode === 'billed' ? 300000000n : 0n,
+      extras: retail ? 5000000n : 0n,
+    })
+    expect(x.view().consolidated).toMatchObject({
+      estimate: minor(cost),
+      expected: minor(total - cost),
+      actual: null,
+    })
+    x.start()
+    x.move('completed')
+    expect(x.d().moves).toEqual(unchanged)
+    expect(x.d().accounts).toHaveLength(0)
+    expect(x.checkout().ok).toBeTrue()
+    const snap = JSON.stringify(x.d())
+    expect(x.checkout().ok).toBeFalse()
+    expect(JSON.stringify(x.d())).toBe(snap)
+    const d = x.d()
+    expect(d.sales).toHaveLength(1)
+    expect(d.sales[0]).toMatchObject({ total, cogs: cost, workOrderId: x.orderId })
+    expect(d.sales[0].items[1].use).toEqual(x.material.use)
+    expect(d.moves.filter((m) => m.kind === 'out')).toHaveLength(retail ? 2 : 1)
+    expect(x.quantity()).toBe(3)
+    expect(x.quantity(x.guard)).toBe(retail ? 3 : 4)
+    expect(d.accounts.map((a) => [a.kind, a.amount])).toEqual([['receivable', total]])
+    expect(d.ledger.events.filter((e) => e.type === 'sale.recorded')).toHaveLength(1)
+    const j = d.ledger.journal.find((j) => j.links.saleId === d.sales[0].id)!
+    for (const [code, value] of [
+      ['1100', total],
+      ['4100', -services],
+      ['4000', -goods],
+      ['5000', cost],
+      ['1200', -cost],
+    ] as const) {
+      expect(
+        j.lines
+          .filter((l) => l.accountCode === code)
+          .reduce((n, l) => n + BigInt(l.amountMinor) * (l.side === 'debit' ? 1n : -1n), 0n),
+      ).toBe(minor(value))
+    }
+    expect(x.view().consolidated).toMatchObject({ actual: minor(cost), result: minor(total - cost), profit: null })
+    expect(x.view().sold?.lines.map((l) => l.journalId)).toEqual(x.view().sold!.lines.map(() => j.id))
+    expect(parseBackup(snap).ok).toBeTrue()
+    x.run({ kind: 'review' })
+    expect(x.view().consolidated).toMatchObject({
+      profit: minor(total - cost),
+      margin: marginBps(minor(total - cost), minor(total)),
+      complete: true,
+    })
+    expect(net(x.d(), 'cogs')).toBe(minor(cost))
+    expect(x.d().ledger.journal).toEqual(d.ledger.journal)
+    expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+  })
+test('shared SKU allocated by job and retail, one combined issue, one full reversal', () => {
+  const x = repair('included', false)
+  expect(
+    x.store().saveService({ name: 'Second QA', active: true, category: 'Service', price: 20, pricing: 'fixed' }),
+  ).toBeTrue()
+  const serviceId = x.d().services.find((s) => s.id !== x.serviceId)!.id
+  const lines: WorkOrderLine[] = [
+    ...x.items,
+    { serviceId, qty: 1, price: 20, name: 'Second QA' },
+    {
+      ...x.material,
+      qty: 2,
+      use: { id: 'second-job', unit: 'un', forService: serviceId, mode: 'billed' },
+      price: 301,
+    },
+    { ...x.accessory, productId: x.screen },
+  ]
+  expect(x.edit(lines)).toBeTrue()
+  x.start()
+  x.run({ kind: 'progress', serviceId, completed: 1 })
+  expect(x.doIt({ kind: 'progress', serviceId, completed: 1 })).toBe('state')
+  x.move('completed')
+  expect(x.o().inventoryEstimate!.lines).toHaveLength(1)
+  expect(x.checkout().ok).toBeTrue()
+  expect(x.quantity()).toBe(0)
+  expect(
+    x
+      .d()
+      .moves.filter((m) => m.kind === 'out')
+      .map((m) => m.qty),
+  ).toEqual([4])
+  expect(x.d().sales[0]).toMatchObject({ total: 977, cogs: 1000 })
+  expect(x.view().consolidated.result).toBe(-23000000n)
+  expect([...allocationCosts(x.o().items, x.view().sold!.lines).values()]).toEqual([
+    250000000n,
+    500000000n,
+    250000000n,
+  ])
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+  const id = x.o().saleId!
+  x.store().cancelSale(id)
+  x.store().cancelSale(id)
+  expect(x.quantity()).toBe(4)
+  expect(net(x.d(), 'cogs')).toBe(0n)
+  expect(x.view().consolidated.profit).toBeNull()
+  expect(x.checkout().ok).toBeFalse()
+})
+test('allocation totals validate against stock at commit. No partial financial effects', () => {
+  const x = repair('included', false)
+  expect(x.edit([...x.items, { ...x.accessory, productId: x.screen, qty: 4 }])).toBeTrue()
+  x.start()
+  x.move('completed')
+  const snap = JSON.stringify(x.d())
+  expect(x.checkout().ok).toBeFalse()
+  expect(JSON.stringify(x.d())).toBe(snap)
+})
+test('customer provided material meets required role without a stock item or COGS', () => {
+  const x = repair()
+  const role = { id: 'slot', label: 'Compatible part', qty: 2, required: true, compatibility: 'Fit check' }
+  const task = { provided: [{ id: 'supplied', roleId: role.id, qty: 1, name: 'Supplied QA' }], roles: [role] }
+  const lines = [{ ...x.items[0], task }]
+  expect(x.edit(lines)).toBeTrue()
+  expect(x.store().moveWorkOrder(x.orderId, 'approved')).toBeFalse()
+  expect(x.edit([{ ...lines[0], task: { ...task, provided: [{ ...task.provided[0], qty: 2 }] } }])).toBeTrue()
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  expect(x.d().moves.filter((m) => m.kind === 'out')).toBeEmpty()
+  expect(x.d().sales[0]).toMatchObject({ total: 80, cogs: 0 })
+  expect(net(x.d(), 'cogs')).toBe(0n)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+test('warranty: explicit partial consumption, reversal, retry and no sale or payable', () => {
+  const x = repair('free', false)
+  const lines = [
+    { ...x.items[0], discount: 80 },
+    { ...x.material, qty: 2 },
+  ]
+  expect(x.edit(lines)).toBeFalse()
+  expect(x.edit(lines, { noCharge: 'Documented warranty' })).toBeTrue()
+  x.start()
+  const consume = { kind: 'consume' as const, id: 'part-qa-first', line: 'a-material', quantity: 1 }
+  x.run(consume)
+  x.run(consume)
+  expect(x.quantity()).toBe(3)
+  expect(pendingWarranty(x.o(), x.o().items[1])).toBe(1)
+  expect(x.store().moveWorkOrder(x.orderId, 'completed')).toBeFalse()
+  expect(x.store().moveWorkOrder(x.orderId, 'canceled', 'reason')).toBeFalse()
+  expect(x.doIt({ ...consume, id: 'second-invalid', quantity: 2 })).not.toBeNull()
+  x.run({ kind: 'reverse', id: consume.id, note: 'Returned intact' })
+  expect(x.quantity()).toBe(4)
+  x.run({ ...consume, quantity: 2, id: 'second-valid' })
+  x.move('completed')
+  expect(x.checkout().ok).toBeFalse()
+  expect(x.quantity()).toBe(2)
+  expect(x.d().sales).toBeEmpty()
+  expect(x.d().accounts).toBeEmpty()
+  expect(x.d().entries).toBeEmpty()
+  expect(x.view().consolidated.result).toBe(-500000000n)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+test('draft labor and travel, exact internal hourly cost distinct from service revenue', () => {
+  const x = repair('included')
+  const worker = x.d().employees[0]
+  const labor = x.draft('labor', '45.000001', {
+    actual: false,
+    source: 'labor',
+    category: 'labor',
+    employeeId: worker.id,
+    quantity: '30',
+  })
+  expect(x.edit(x.items, { estimates: [labor, x.draft('travel', '10', { actual: false })] })).toBeTrue()
+  expect(x.d().accounts).toBeEmpty()
+  expect(x.view().consolidated.estimate).toBe(285500001n)
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  x.post({ ...labor, id: 'completed-hours', actual: true })
+  expect(x.d().accounts.map((a) => a.kind)).toEqual(['receivable'])
+  expect(x.view().consolidated.actual).toBe(275500001n)
+  expect(x.view().consolidated.profit).toBeNull()
+})
+test('approved amendment, customer deposit and protected original. Supplement independent of final receipt', () => {
+  const x = repair('included', false)
+  expect(
+    x
+      .store()
+      .submitReceipt({
+        kind: 'advance',
+        id: x.orderId,
+        expected: '350000000',
+        approve: true,
+        operationId: 'deposit-qa',
+        receipt: receipt('150000000', 'DEP-17'),
+      }).ok,
+  ).toBeTrue()
+  const approval = structuredClone(x.o().inventoryEstimate!)
+  expect(x.edit([...x.items, x.accessory])).toBeFalse()
+  expect(x.edit([{ ...x.items[0], price: 149 }], { amendment: 'lower' })).toBeFalse()
+  expect(x.edit([...x.items, x.accessory], { amendment: 'Add guard' })).toBeTrue()
+  expect(x.o().amendments![0]).toMatchObject({ prior: { total: 350 }, estimate: approval })
+  expect(x.o().total).toBe(355)
+  x.move('in_progress')
+  x.move('completed')
+  expect(x.checkout({ terms: { expectedAdvance: '150000000' } }).ok).toBeTrue()
+  expect(x.view().due).toBe(205000000n)
+  const settle = {
+    kind: 'receivable' as const,
+    id: x.d().accounts[0].id,
+    expected: '205000000',
+    operationId: 'final-17',
+    receipt: receipt('205000000', 'REC-17'),
+  }
+  expect(x.store().submitReceipt(settle).ok).toBeTrue()
+  const before = structuredClone(x.o())
+  x.store().cancelSale(x.o().saleId!)
+  expect(x.edit(x.items, { amendment: 'late edit' })).toBeFalse()
+  expect(
+    x
+      .store()
+      .recordSale({
+        customerId: x.customerId,
+        items: [{ qty: 1, productId: x.guard, price: 20 }],
+        method: 'pix',
+        intentId: 'separate-addon',
+      }).ok,
+  ).toBeTrue()
+  expect(x.o()).toEqual(before)
+  expect(x.quantity(x.guard)).toBe(2)
+  expect(x.view().due).toBe(0n)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+
+test('builder role templates are opt-in inventory suggestions and required only on approval', () => {
+  const x = setup()
+  const role = { id: 'panel', label: 'Compatible display', compatibility: 'A or B', qty: 2, required: true }
+  expect(x.store().saveService({ name: 'Panel work', price: 30, active: true, materials: [role] })).toBeTrue()
+  const serviceId = x.d().services.find((s) => s.name === 'Panel work')!.id
+  const line = { serviceId, name: 'Panel work', price: 30, qty: 1 }
+  const task = { roles: [role], provided: [] }
+  expect(x.store().saveWorkOrder({ ...x.input, items: [line] }, x.orderId)).toBeFalse()
+  expect(x.store().saveWorkOrder({ ...x.input, items: [{ ...line, task }] }, x.orderId)).toBeTrue()
+  expect(
+    x
+      .store()
+      .submitReceipt({
+        kind: 'advance',
+        id: x.orderId,
+        expected: '30000000',
+        approve: true,
+        operationId: 'no-role-dep',
+        receipt: receipt('1000000', 'DEP'),
+      }).ok,
+  ).toBeFalse()
+  expect(x.d().entries).toBeEmpty()
+  const use = { id: 'screen-id', mode: 'included' as const, unit: 'un', forService: serviceId, roleId: 'panel' }
+  const picked = { productId: x.part, price: 0, name: 'Component QA', qty: 2, use }
+  const replace = (productId: string) =>
+    x.store().saveWorkOrder(
+      {
+        ...x.input,
+        items: [
+          { ...line, task },
+          { ...picked, productId },
+        ],
+      },
+      x.orderId,
+    )
+  expect(replace(x.part)).toBeTrue()
+  expect(replace(x.sold)).toBeTrue()
+  x.move('approved')
+  expect(x.o().inventoryEstimate?.lines[0].productId).toBe(x.sold)
+  expect(x.store().moveWorkOrder(x.orderId, 'canceled', 'before issue')).toBeTrue()
+  expect(x.d().moves.filter((m) => m.kind === 'out')).toBeEmpty()
+  expect(x.d().accounts).toBeEmpty()
+  expect(x.d().sales).toBeEmpty()
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+test('builder fails closed on orphan use, duplicate identities, duplicate purpose and hidden bundle charges', () => {
+  const x = repair('included')
+  const u = { ...x.material.use!, forService: x.serviceId, mode: 'included' as const }
+  for (const change of [
+    { price: 300 },
+    { discount: 1 },
+    { use: { ...u, id: x.accessory.use!.id } },
+    { use: { ...u, unit: 'kg' } },
+    { use: { ...u, forService: 'absent' } },
+    { use: { ...u, roleId: 'other' } },
+    { qty: 0 },
+  ]) {
+    expect(x.edit([x.items[0], { ...x.material, ...change }, x.accessory])).toBeFalse()
+  }
+  expect(validPurposes([...x.items, { ...x.material, use: { ...u, id: 'different' } }], true)).toBeFalse()
+  expect(
+    x.edit(x.items, { estimates: [x.draft('orphan', '30', { actual: false, jobServiceId: 'unknown' })] }),
+  ).toBeFalse()
+  expect(x.edit(x.items, { estimates: [x.draft('external', '30', { actual: true, payment: 'paid' })] })).toBeFalse()
+  expect(x.o().costing).toBeUndefined()
+  expect(x.d().entries).toHaveLength(0)
+  expect(x.d().sales).toHaveLength(0)
+})
+test('builder cross-currency pending, no replacement by retail, no stock issue while pricing', () => {
+  const x = repair('included')
+  x.d().products.find((p) => p.id === x.screen)!.costCurrency = 'BRL'
+  x.start()
+  expect(x.view().consolidated.expected).toBeNull()
+  expect(x.o().inventoryEstimate?.lines[0].unit).toBeNull()
+  x.move('completed')
+  expect(x.quantity()).toBe(4)
+  expect(x.checkout().ok).toBeTrue()
+  expect(x.quantity()).toBe(3)
+  expect(x.view().consolidated.actual).toBeNull()
+  expect(x.view().consolidated.profit).toBeNull()
+  expect(x.doIt({ kind: 'review' })).toBe('pending')
+  expect(net(x.d(), 'cogs')).toBe(0n)
+})
+test('builder BRL quote, add-on courtesy and price revision keep approved estimate separate from actual', () => {
+  const x = repair('billed', true, 'BRL')
+  expect(x.edit([x.items[0], { ...x.material, price: 300.001 }, x.accessory])).toBeFalse()
+  expect(x.edit([x.items[0], { ...x.material, price: 300.01 }, { ...x.accessory, discount: 5 }])).toBeTrue()
+  x.start()
+  const q = structuredClone(x.o().inventoryEstimate)
+  const p = x.d().products.find((p) => p.id === x.screen)!
+  p.price = 900
+  p.cost = 251
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  expect(x.o().total).toBe(380.01)
+  expect(x.o().inventoryEstimate).toEqual(q)
+  expect(x.view().consolidated).toMatchObject({
+    actual: 25400n,
+    estimate: 25300n,
+    expected: 12701n,
+    result: 12601n,
+    variance: 100n,
+  })
+  expect(x.view().purposes).toMatchObject({ services: 8000n, materials: 30001n, extras: 0n, discount: 500n })
+  expect(x.quantity(x.guard)).toBe(3)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+test('mixed order: exact six decimals, post-checkout labor, one service charge and separate cost tracking', () => {
+  const x = repair('included')
+  expect(x.edit([{ ...x.items[0], price: 350.000001 }, x.material, x.accessory])).toBeTrue()
+  x.start()
+  x.move('completed')
+  expect(x.checkout({ method: 'pix' }).ok).toBeTrue()
+  const { accounts, ledger, sales, moves } = structuredClone(x.d())
+  const worker = x.d().employees[0]
+  const row = x.post(
+    x.draft('internal', '11.000001', {
+      jobServiceId: x.serviceId,
+      employeeId: worker.id,
+      source: 'labor',
+      category: 'labor',
+      quantity: '60',
+    }),
+  )
+  expect(row.jobServiceId).toBe(x.serviceId)
+  expect(
+    x.doIt({
+      kind: 'save',
+      draft: x.draft('duplicate', '0', { source: 'stock', productId: x.screen, category: 'part' }),
+    }),
+  ).toBe('sold')
+  x.run({ kind: 'review' })
+  expect(x.view().consolidated.profit).toBe(91000000n)
+  expect(x.d().ledger.journal).toEqual(ledger.journal)
+  expect(x.d().accounts).toEqual(accounts)
+  expect(x.d().sales).toEqual(sales)
+  expect(x.d().moves).toEqual(moves)
+  expect(summarize(serviceRows(x.d(), 'mainnet', period, day))).toMatchObject({
+    revenue: 355000001n,
+    actual: 264000001n,
+    profit: 91000000n,
+  })
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+test('legacy item relationships stay unspecified after editing the description and reloading', () => {
+  const x = setup(true)
+  const original = structuredClone(x.o().items)
+  expect(x.store().saveWorkOrder({ ...x.input, description: 'Corrected notes' }, x.orderId)).toBeTrue()
+  x.move('approved')
+  const reloaded = hydrateStore(JSON.stringify(x.d())).workOrders[0]
+  expect(reloaded.items).toEqual(original)
+  expect(reloaded.items[1].use).toBeUndefined()
+  expect(commercialTotals(reloaded.items, 'USDC')).toMatchObject({ legacy: 38000000n, extras: 0n, materials: 0n })
+  expect(x.view().purposes).toBeNull()
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})

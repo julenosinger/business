@@ -1,3 +1,4 @@
+import { validPurposes, pendingWarranty } from './order-builder'
 import { captureStockQuote } from './service-stock'
 import type { AppData } from './types'
 import { validQuoteHistory } from './quotation'
@@ -33,19 +34,20 @@ export function reopenStatus(order: WorkOrder) {
 /** Commercial terms come exclusively from the reviewed snapshot, including after repricing. */
 export function finalizedPrices(order: WorkOrder) {
   return (
-    validQuoteHistory(order) &&
+    validQuoteHistory(order) && validPurposes(order.items,true) &&
     order.items.every(
       (i) =>
         Number.isFinite(exactAmount(String(i.price), order.currency)) &&
         (!i.pricing || i.pricing === 'fixed' || i.price > 0),
     ) &&
-    order.total > 0 &&
+    (order.total > 0 || (order.total===0 && !!order.noCharge?.trim())) &&
     saleTotal(order.items, order.currency) === order.total
   )
 }
 
 export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string, zone?: string, data?: AppData): WorkOrder | null {
   if (order.delivered) return null
+  if(next==='completed'&& order.noCharge && order.items.some(i=>i.productId && pendingWarranty(order,i)!==0))return null
   if (next === 'canceled' && order.costing?.rows.some(r => r.actual && (r.state === 'posted' || r.state === 'draft'))) return null
   if (order.saleId || !canMoveWorkOrder(order.status, next)) return null
   if (next === 'approved' && !finalizedPrices(order)) return null

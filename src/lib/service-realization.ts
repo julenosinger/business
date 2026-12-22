@@ -92,6 +92,7 @@ export function startRealization(o: WorkOrder, estimateId: string, date: string)
     unit: plan.unit,
     productId: plan.productId,
     inboundId: plan.inboundId,
+    ...(plan.jobServiceId?{jobServiceId:plan.jobServiceId}:{}),
     employeeId: plan.employeeId,
     supplierId: plan.supplierId,
   }

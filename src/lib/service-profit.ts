@@ -1,3 +1,4 @@
+import {pendingWarranty,commercialTotals} from './order-builder'
 import { effectiveFee, type ServiceFee } from './service-fees'
 import { activeJournal, journalNet } from './accounting/obligations'
 import { fromNumber, minorFromString, parseMinor } from './accounting/money'
@@ -152,7 +153,8 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     (!o.costing || o.costing.orgId === d.ledger.orgId) &&
     (!o.inventoryEstimate || o.inventoryEstimate.orgId === d.ledger.orgId)
   const valid = scoped && o.status !== 'canceled' && !['review', 'reversed'].includes(b.state)
-  const recognized = valid && proof ? proof.services : null
+  const warranty = !!o.noCharge && valid && !sale && o.total===0
+  const recognized = valid && proof ? proof.services : warranty && o.status==='completed'?0n:null
   const quoteValues = quotation(o.items, o.currency, o.total)
   const lines = quoteValues && saleBreakdown(o.items, o.currency)
   const approved = lines ? o.items.reduce((n, i, k) => n + (i.serviceId ? lines.subtotals[k] : 0n), 0n) : null
@@ -161,7 +163,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const hasServices = o.items.some((i) => i.serviceId)
   const stockEstimate = scoped && hasProducts ? estimatedStock(d, o) : undefined
   const sold = hasProducts && valid && sale && proof ? soldInventory(d, o, sale, proof) : undefined
-  const productCost = hasProducts ? (sold?.total ?? null) : proof && valid ? 0n : null
+  const productCost = warranty?0n:hasProducts ? (sold?.total ?? null) : proof && valid ? 0n : null
   const costs = scoped ? activeCosts(o) : []
   const overlap = inventoryOverlap(d, o, costs, sold?.lines ?? [])
   const allocated = costs.filter((r) => !overlap.excluded.has(r.id))
@@ -174,7 +176,9 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       ? rows.reduce((n, r) => n + BigInt(r.amountMinor), 0n)
       : null
   const estimated = sum(estimates)
-  const planned = estimated !== null && approved !== null ? approved - estimated : null
+  // The price of a package does not document a separate labor margin.
+  const bundled = o.items.some(i=>i.use?.mode==='included'||i.use?.mode==='free')
+  const planned = estimated !== null && approved !== null && !bundled ? approved - estimated : null
   const actual = overlap.pending.size ? null : sum(allocated)
   const intact =
     scoped &&
@@ -186,7 +190,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     intact &&
     !o.costing.rows.some((r) => r.actual && r.state === 'draft') &&
     o.status === 'completed'
-  const profit = reviewed && recognized !== null && actual !== null ? recognized - actual : null
+  const profit = reviewed && !bundled && recognized !== null && actual !== null ? recognized - actual : null
   const margin = marginBps(profit, recognized)
   const projected = marginBps(planned, approved)
   const purchases = dedicatedPurchases(d, o, costs)
@@ -214,7 +218,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   })
   // The service-only measures stay available. Combine the sale's proven inventory
   // leg with independent allocations once, never including a planned amount in posted costs.
-  const revenue = proof && valid ? proof.total : null
+  const revenue = proof && valid ? proof.total : warranty&&o.status==='completed'?0n:null
   const net = quoteValues?.net ?? null
   const stockPlan = stockEstimate?.total ?? null
   const estimate = !hasProducts
@@ -223,8 +227,8 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       ? null
       : stockPlan + (estimated ?? 0n)
   const expected = estimate !== null && net !== null ? net - estimate : null
-  const totalCost = !hasProducts
-    ? actual
+  const totalCost = !hasProducts || warranty
+    ? (warranty&&(!valid||!intact||mixed)?null:actual)
     : !intact ||
         !valid ||
         mixed ||
@@ -237,7 +241,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const complete = hasProducts
     ? totalCost !== null &&
       o.status === 'completed' &&
-      !pendingDraft &&
+      !pendingDraft && (!warranty||!o.items.some(i=>i.productId&&pendingWarranty(o,i)!==0)) &&
       (reviewed || (!hasServices && !costs.length && !estimates.length))
     : profit !== null
   const result = revenue !== null && totalCost !== null ? revenue - totalCost : null
@@ -280,7 +284,8 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     return { ...v, received, flow: v.paid === null || received === null ? null : received - v.paid }
   })
   return {
-    currencies,
+    currencies, warranty, bundled,
+    purposes: quoteValues&&o.items.some(i=>i.use)&&!o.items.some(i=>i.productId&&!i.use)?commercialTotals(o.items,o.currency):null,
     fees: intact
       ? costs
           .filter((r) => r.category === 'fee')

@@ -88,7 +88,11 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
-import { quoteRevisions } from './quotation'
+import {canAmend, physicalLines, validBuilder, validRoles, validPurposes} from './order-builder'
+import { captureStockQuote } from './service-stock'
+import {can as hasPermission} from './accounting/auth'
+import {advanceTotal, billing as orderBalance} from './service-billing'
+import { quoteRevisions, snapshot } from './quotation'
 import { exactAmount, saleTotal } from './sale-pricing'
 import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
@@ -653,7 +657,7 @@ export interface Store {
   submitReceipt: (input:ReceiptIntent)=>ReceiptResult
   receiveAdministrative: (input:ReceiptRequest)=>boolean
   reconcileWorkOrder: (input:ReviewRequest)=>boolean
-  saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
+  saveWorkOrder: (input: WorkOrderInput & {amendment?: string; estimates?: import('./service-costs').CostDraft[]}, id?: string) => boolean
   manageOrder: (request: CostRequest) => CostError | null
   moveWorkOrder: (id: string, status: WorkOrderStatus, reason?: string) => boolean
   saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
@@ -1644,7 +1648,14 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const currency = d.settings.currency
         const current = id ? d.workOrders.find(item => item.id === id && item.environment === environment) : undefined
         const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
-        if (input.plan && !validDates(input.plan)) return false
+        const amending=!!(current && input.amendment)
+        const context=ledgerCtx(d)
+        if ((input.plan && !validDates(input.plan)) || !validPurposes(input.items,amending) || (input.amendment && !amending)) return false
+        if (amending && current && (!canAmend(current)|| !input.amendment?.trim()||input.amendment.length>400||
+            !hasPermission(context.actor.role,'posting.approve') || input.customerId!==current.customerId ||
+            input.noCharge || input.estimates?.length || orderBalance(d,current).state!=='unbilled' ||
+            current.costing?.rows.some(r=>r.actual&&['draft','posted'].includes(r.state))||
+            current.progressLog?.some(log=>!input.items.some(i=>i.serviceId===log.serviceId&&i.qty>=log.completed))))return false
         if (current?.costing && (current.costing.orgId!==d.ledger.orgId || current.costing.rows.some(r=>r.state==='draft' && r.productId && input.items.some(i=>i.productId===r.productId)))) return false
         const description = input.description.trim()
         const employee = d.employees.find(e => e.id === input.employeeId && e.active && e.environment === environment)
@@ -1653,7 +1664,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           (input.durationMinutes !== undefined && (!Number.isSafeInteger(input.durationMinutes) || input.durationMinutes <= 0)) ||
           (input.internalNotes?.length ?? 0) > 2000 || (input.instructions?.length ?? 0) > 2000 ||
           !validFiles(input.attachments ?? [])) return false
-        if ((id && (current?.status !== 'draft' || current.currency !== currency)) || !customer ||
+        if ((id && (!current || (!amending && current.status !== 'draft') || current.currency !== currency)) || !customer ||
             !description || description.length > 1000 || !input.items.length) return false
 
         const appointmentId = current?.appointmentId ?? input.appointmentId
@@ -1666,13 +1677,21 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const lines: WorkOrderInput['items'] = []
         const keys = new Set<string>()
         for (const item of input.items) {
-          const key = orderItemKey(item)
+          const key = item.use ? 'allocation:'+item.use.id : orderItemKey(item)
+          if(item.task?.employeeId&&!d.employees.some(e=>e.active&&e.environment===environment&&e.id===item.task?.employeeId))return false
+          if(item.productId && item.use && !d.products.some(p=>p.id===item.productId&&p.environment===environment&&p.unit===item.use?.unit))return false
           const catalogItem = item.serviceId !== undefined
             ? d.services.find(row => row.id === item.serviceId && row.environment === environment && row.active)
             : d.products.find(row => row.id === item.productId && row.environment === environment)
           if (!catalogItem || keys.has(key) || !Number.isSafeInteger(item.qty) || item.qty <= 0 ||
               !Number.isFinite(exactAmount(String(item.price), currency)) ||
               ('currency' in catalogItem && catalogItem.currency && catalogItem.currency !== currency)) return false
+          // An enrolled service keeps its original material roles even if the catalog later changes.
+          if(item.serviceId){
+            const prior=current?.items.find(i=>i.serviceId===item.serviceId)
+            const roles=prior?prior.task?.roles:('materials' in catalogItem?catalogItem.materials:undefined)
+            if(roles?.some(role=>role.required&&!item.task?.roles.some(r=>r.id===role.id&&r.required&&r.qty===role.qty)))return false
+          }
           const pricing = 'pricing' in catalogItem ? catalogItem.pricing : undefined
           if (pricing && pricing !== 'fixed' && (!(item.price > 0) ||
               (pricing === 'starting' && (catalogItem.price === undefined || item.price < catalogItem.price)))) return false
@@ -1680,17 +1699,32 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           lines.push({ ...item, serviceCategory:item.serviceId ? catalogItem.category:undefined, pricing, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
         }
         const total = saleTotal(lines, currency)
-        if (total === null || total <= 0) return false
-        const order: WorkOrder = { ...current, customerId:input.customerId, employeeId:input.employeeId, scheduled:current?.scheduled??input.scheduled,
+        if (total === null || total < 0 || (total===0 && !input.noCharge?.trim()))return false
+        const order: WorkOrder = { ...current, noCharge:input.noCharge?.trim(), customerId:input.customerId, employeeId:input.employeeId, scheduled:current?.scheduled??input.scheduled,
           durationMinutes:input.durationMinutes, priority:input.priority, instructions:input.instructions, internalNotes:input.internalNotes, attachments:input.attachments,
           ...planPatch(current,input.plan,ledgerCtx(d)), ...(appointmentId ? { appointmentId } : {}), schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
           requestId: current?.requestId ?? input.requestId,
           history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
           employeeName: employee?.name, description, items: lines, total, currency, environment,
           id: current?.id ?? uid(), date: current?.date ?? today(), customerName: customer.name, status: 'draft' }
-        const context = ledgerCtx(d)
+        if(!validBuilder(d,order)||(order.noCharge&&!hasPermission(context.actor.role,'posting.approve')))return false
         order.quoteRevisions = quoteRevisions(current, order, context.actor.id, context.now)
-        replace({ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] })
+        if(amending&&current){
+          if(advanceTotal(order)===null || !finalizedPrices(order) || current.quoteRevisions===order.quoteRevisions) return false
+          order.status=current.status
+          if(order.costing?.reviewed)order.costing={...order.costing,reviewed:undefined}
+          order.amendments=[...(current.amendments??[]),{at:context.now,actor:context.actor.id,reason:input.amendment!.trim(),prior:snapshot(current),estimate:current.inventoryEstimate,status:current.status}]
+          order.inventoryEstimate=lines.some(i=>i.productId)? captureStockQuote(d,order,context.now):undefined
+          order.history=[...(order.history??[]),{status:'approved',at:context.now,reason:input.amendment!.trim()}]
+        }
+        let next={ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] }
+        for(const draft of input.estimates??[]){
+          if(draft.actual || !['labor','expense'].includes(draft.source)||next.workOrders.some(w=>w.costing?.rows.some(r=>r.id===draft.id)))return false
+          const res=applyCost(next,{orderId:order.id,orgId:d.ledger.orgId,currency,revision:next.workOrders.find(w=>w.id===order.id)?.costing?.audit.length??0,action:{kind:'save',draft}},context)
+          if(!res.ok)return false
+          next=res.next
+        }
+        replace(amending?{...next,ledger:withAudit(next.ledger,context,'record.classified','OS '+order.id+' · '+input.amendment)}:next)
         return true
       },
       moveWorkOrder: (id, status, reason) => {
@@ -1742,7 +1776,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const duration = input.durationMinutes
         const currency = current?.currency ?? d.settings.currency
         const mode = input.pricing ?? 'fixed'
-        if (!['fixed','starting','quote'].includes(mode)) return false
+        if ((input.materials!==undefined&&!validRoles(input.materials))||!['fixed','starting','quote'].includes(mode)) return false
         if (mode === 'quote' ? input.price !== undefined :
             typeof input.price !== 'number' || !Number.isFinite(exactAmount(String(input.price), currency)) ||
             (mode === 'starting' && input.price <= 0)) return false
@@ -1776,16 +1810,17 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             return d
           }
           const received = acc ? accountPaidAmount(acc) : sale.total
+          const restored = sale.workOrderId ? physicalLines(sale.items) : sale.items
           const next: AppData = {
             ...d,
             ledger,
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
             products: d.products.map((p) => {
-              const it = sale.items.find((i) => i.productId === p.id)
+              const it = restored.find((i) => i.productId === p.id)
               return it ? { ...p, stock: it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, it.qty) : p.stock + it.qty } : p
             }),
             moves: [
-              ...sale.items.flatMap((i) => i.productId === undefined ? [] : [{
+              ...restored.flatMap((i) => i.productId === undefined ? [] : [{
                 id: uid(),
                 productId: i.productId,
                 kind: 'in' as const,
@@ -1824,7 +1859,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         apply((d) => {
           const workOrder = input.workOrderId === undefined ? undefined : d.workOrders.find(item =>
             item.id === input.workOrderId && item.environment === env)
-          if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId || !finalizedPrices(workOrder) ||
+          if (input.workOrderId !== undefined && (!workOrder || workOrder.noCharge || workOrder.status !== 'completed' || workOrder.saleId || !finalizedPrices(workOrder) ||
               d.sales.some(s => s.environment === env && s.workOrderId === workOrder.id) ||
               (input.method === 'prazo' && input.dueDate !== undefined && !isValidIso(input.dueDate)) ||
               input.appointmentId !== undefined || workOrder.customerId !== input.customerId || workOrder.currency !== d.settings.currency ||
@@ -1864,6 +1899,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             const previous = grouped.get(key)
             grouped.set(key, previous ? { ...previous, qty: weighted ? adjustWeightStock(previous.qty, it.qty) : previous.qty + it.qty } : it)
           }
+          // Keep negotiated rows distinct but validate and issue the combined physical quantity.
+          const checkout = workOrder?.items ?? [...grouped.values()]
           const customer = d.contacts.find((c) => c.id === input.customerId)
           if (customer && customer.environment && customer.environment !== env) {
             toast.error(t('Há cliente de outro ambiente neste pedido. Revalide o carrinho.', 'This order has a customer from another environment. Revalidate the cart.'))
@@ -1871,7 +1908,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           }
           const date = today()
           const items: SaleItem[] = []
-          for (const line of grouped.values()) {
+          for (const line of checkout) {
             const { productId, serviceId, qty, price } = line
             const weighted = serviceId === undefined && productId !== undefined && weightedProducts.has(productId)
             if (qty <= 0 || (weighted ? weightInGrams(qty) === null : !Number.isSafeInteger(qty))) {
@@ -1896,7 +1933,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               toast.error(t('Há produtos de outro ambiente neste pedido. Revalide o carrinho.', 'This order has products from another environment. Revalidate the cart.'))
               return d
             }
-            if (qty > p.stock) {
+            if ((grouped.get(JSON.stringify([productId,undefined]))?.qty ?? qty) > p.stock) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
@@ -1912,8 +1949,9 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           }
           const saleId = uid()
           if (workOrder) {
-            for (const item of items) {
-              const source = workOrder.items.find(i => orderItemKey(i) === orderItemKey(item))
+            for (const [index,item] of items.entries()) {
+              const source = workOrder.items[index]
+              if(source.use)item.use=source.use
               if (source?.discount) item.discount = source.discount
               if (source?.description) item.description = source.description
             }
@@ -1925,13 +1963,14 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             return d
           }
           const customerName = workOrder?.customerName ?? customer?.name ?? t('Consumidor final', 'Walk-in customer')
+          const physical=workOrder?physicalLines(items):items
           const next: AppData = {
             ...d,
             products: d.products.map((p) => {
-              const it = items.find((i) => i.productId === p.id)
+              const it = physical.find((i) => i.productId === p.id)
               return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
-            moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
+            moves: [...physical.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
           let accountId: string | undefined
           // USDC e a prazo geram uma OBRIGAÇÃO a receber (não caixa imediato). USDC aguarda a Treasury confirmar o recebimento.

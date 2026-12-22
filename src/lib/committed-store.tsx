@@ -104,6 +104,13 @@ export async function executeCommand<K extends Command>(
         if (!replay && JSON.stringify(find(view.data)) !== JSON.stringify(live))
           throw new RevisionConflict('stale_snapshot')
       }
+      if (name === 'recordSale') {
+        const input=args[0] as SaleInput
+        if(input.workOrderId && !base.data.sales.some(s=>s.workOrderId===input.workOrderId && s.environment===network)){
+          const order=(d: AppData)=>d.workOrders.find(v=>v.id===input.workOrderId && v.environment===network)
+          if(JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) throw new RevisionConflict('stale_snapshot')
+        }
+      }
       if (name === 'recordOrderAdvance' || name === 'reconcileWorkOrder') {
         const input = args[0] as { id?: string; orderId?: string; saleId?: string }
         const order = (d: AppData) => d.workOrders.find(o => o.id === (input.orderId ?? input.id) && o.environment === network)

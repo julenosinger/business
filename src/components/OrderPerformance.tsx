@@ -1,3 +1,4 @@
+import {pendingWarranty} from '@/lib/order-builder'
 import { CompareMaterial, StockTrace } from './StockCost'
 import { FeeRecord, feeLabel } from './ServiceFee'
 import { approvedEstimate, quantityLabel, realization, startRealization } from '@/lib/service-realization'
@@ -65,6 +66,8 @@ const actionTitle = (r: ServiceCost) =>
             : t('Confirmar custo', 'Confirm cost')
 const auditText = (kind: CostAction['kind']) =>
   ({
+    consume: t('Consumo registrado','Consumption recorded'),
+    progress: t('Progresso','Progress'),
     reconcileStock: t('Conferência do CMV', 'COGS review'),
     classify: t('Classificação registrada', 'Classification recorded'),
     save: t('Salvo', 'Saved'),
@@ -242,7 +245,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
         actual: !planned,
       },
     })
-  const changes = rows.some((r) => r.actual && r.state === 'draft')
+  const changes = rows.some((r) => r.actual && r.state === 'draft') || !!(p.warranty && o.items.some(i=>i.productId&&pendingWarranty(o,i)>0))
   const totals = p.consolidated
   const stockPending = t('Custo pendente', 'Cost pending')
   const summary =
@@ -344,7 +347,10 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                 </div>
                 <Measures
                   rows={[
-                    [t('Produtos vendidos', 'Goods sold'), money(p.product)],
+                    ...(p.purposes && p.product!==null ? [
+                      [t('Materiais cobrados','Billed materials'),money(p.purposes.materials)],
+                      [t('Produtos adicionais','Additional products'),money(p.purposes.extras)],
+                    ] as [string,string][] : [[t('Produtos vendidos', 'Goods sold'), money(p.product)] as [string,string]]),
                     [t('Receita de serviços', 'Service revenue'), money(p.recognized)],
                     [t('CMV de produtos', 'Product COGS'), o.saleId && !p.sold ? stockPending : money(p.productCost)],
                     [t('Outros custos diretos', 'Other direct costs'), money(p.actual)],
@@ -368,7 +374,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                   </p>
                 )}
               </div>
-              {p.hasServices && (
+              {p.hasServices && !p.bundled && (
                 <details className="space-y-2 text-xs">
                   <summary className="cursor-pointer font-semibold text-sky">
                     {t('Somente serviços', 'Services only')}
@@ -420,7 +426,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="max-w-xl text-xs text-muted">
-                {planned
+                {p.warranty ? t('Serviço sem cobrança. O consumo confirmado é um custo, sem venda nem recebimento.', 'No charge. Confirmed usage is a cost without a sale or receipt.') : planned
                   ? t('Estimativas ficam fixas ao aprovar o orçamento.', 'Estimates are frozen on quote approval.')
                   : p.mixed
                     ? t(
@@ -454,7 +460,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
               </p>
               {o.status === 'completed' &&
                 !changes &&
-                (p.actual !== null || p.mixed || p.overlap.excluded.size > 0) &&
+                (p.actual !== null || p.mixed || p.overlap.excluded.size > 0 || (p.sold && o.items.some(i=>i.use))) &&
                 !p.reviewed &&
                 !p.overlap.pending.size && (
                   <Button
@@ -543,6 +549,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="font-semibold">{r.description}</p>
+                            {r.jobServiceId&&<p className="text-xs text-muted">{o.items.find(i=>i.serviceId===r.jobServiceId)?.name}</p>}
                             <p className="text-xs text-muted">
                               {categoryName(r.category)} · {sourceName(r.source)} · {fmtDate(r.date)}{' '}
                               {r.sourceName && ' · ' + r.sourceName}

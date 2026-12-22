@@ -1,4 +1,7 @@
-import { StockPreview } from '@/components/StockCost'
+import { Step, OrderLines, useBuilder } from '@/components/OrderBuilder'
+import {LinePurpose} from '@/components/MaterialRoles'
+import { OrderUse } from '@/components/OrderUse'
+import { validPurposes, canAmend, pendingWarranty } from '@/lib/order-builder'
 import { QuoteBreakdown, QuoteHistory } from '@/components/Quotation'
 import { quotation } from '@/lib/quotation'
 import { WorkPlan } from '@/components/WorkPlan'
@@ -11,20 +14,18 @@ import {billing as orderBalance,potentialSales} from '@/lib/service-billing'
 import {BillingFields,OrderBilling,billingLabel,emptyPlan,orderTerms} from '@/components/ServiceBilling'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { useEffect, useState } from 'react'
-import { ClipboardList, Plus, Trash2 } from 'lucide-react'
+import { ClipboardList, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, Modal, inputCls, textareaCls } from '@/components/ui'
 import { fmtDate, formatCurrency, formatMinorCurrency, today, addDays } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { catalogPrice } from '@/lib/service-pricing'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
-import { saleBreakdown, exactAmount } from '@/lib/sale-pricing'
-import { contactsForEnvironment, productsForEnvironment } from '@/lib/selectors'
+import { contactsForEnvironment } from '@/lib/selectors'
 import { useCommittedStore as useStore } from '@/lib/committed-store'
-import type { SaleItemReference, WorkOrder, WorkOrderStatus, WorkOrderInput } from '@/lib/types'
+import type { WorkOrder, WorkOrderStatus } from '@/lib/types'
 import { orderItemKey, reopenStatus } from '@/lib/work-orders'
 
 const statusLabel = (status: WorkOrderStatus) =>
@@ -36,15 +37,6 @@ const statusLabel = (status: WorkOrderStatus) =>
     canceled: t('Cancelada', 'Canceled'),
   })[status]
 
-interface DraftLine {
-  id: string
-  item: string
-  qty: string
-  price: string
-  discount: string
-}
-
-const blankLine = (): DraftLine => ({ id: crypto.randomUUID(), item: '', qty: '1', price: '', discount: '' })
 const folded = (s: string) => s.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 type Quote = Extract<ProfileIntent, {kind:'service-quote'}>
@@ -82,60 +74,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
       [c.name, c.doc, c.internalCode, c.email, c.phone, c.id].some((v) => v && folded(v).includes(folded(query))),
   )
   const staff = data.employees.filter((e) => e.environment === network && e.active)
-  const catalog = [
-    ...data.services
-      .filter((s) => s.environment === network && s.active && (!s.currency || s.currency === currency))
-      .map((s) => ({
-        name: s.name,
-        price: s.price,
-        service: s,
-        minutes: s.durationMinutes,
-        ref: { serviceId: s.id } satisfies SaleItemReference,
-      })),
-    ...productsForEnvironment(data, network).map((p) => ({
-      name: p.name,
-      price: p.price,
-      service: undefined,
-      minutes: undefined,
-      ref: { productId: p.id } satisfies SaleItemReference,
-    })),
-  ]
-  const [lines, setLines] = useState<DraftLine[]>(
-    () =>
-      order?.items.map((item) => ({
-        id: crypto.randomUUID(),
-        item: orderItemKey(item),
-        qty: String(item.qty),
-        price: String(item.price),
-        discount: item.discount?.toString() ?? '',
-      })) ?? [seed ? {...blankLine(),item:orderItemKey({serviceId:seed.id}),price:seed.price?.toString() ?? ''} : blankLine()],
-  )
-  const itemFor = (key: string) => catalog.find((item) => orderItemKey(item.ref) === key)
-  const change = (id: string, patch: Partial<DraftLine>) =>
-    setLines((current) => current.map((line) => (line.id === id ? { ...line, ...patch } : line)))
-  const items: WorkOrderInput['items'] = lines.flatMap((line) => {
-    const item = itemFor(line.item)
-    return item
-      ? [
-          {
-            ...item.ref,
-            name: item.name,
-            qty: Number(line.qty),
-            price: exactAmount(line.price, currency),
-            discount: line.discount.trim() ? exactAmount(line.discount, currency) : 0,
-          },
-        ]
-      : []
-  })
-  const validQuote = (line: DraftLine) => {
-    const s = itemFor(line.item)?.service
-    if (!s || !s.pricing || s.pricing === 'fixed') return true
-    const price = exactAmount(line.price, currency)
-    return price > 0 && (s.pricing !== 'starting' || (s.price !== undefined && price >= s.price))
-  }
-  const complete = lines.every(validQuote) && items.length === lines.length && items.every((i) => Number.isSafeInteger(i.qty) && i.qty > 0)
-  const amounts = complete ? saleBreakdown(items, currency) : null
-  const minutes = lines.reduce((n, l) => n + (itemFor(l.item)?.minutes ?? 0) * Number(l.qty), 0)
+  const builder=useBuilder(data,network,currency,order,seed||undefined)
+  const {items,amounts,minutes}=builder
   const stale =
     currency !== data.settings.currency ||
     (order && JSON.stringify(data.workOrders.find((o) => o.id === order.id)) !== JSON.stringify(order))
@@ -175,10 +115,13 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
               !stale && !invalidPlan && validDates(plan) &&
               customer &&
               amounts &&
-              amounts.total > 0 &&
+              builder.valid &&
               (await saveWorkOrder(
                 {
                   requestId,
+                  estimates:builder.estimates,
+                  amendment:builder.amend?builder.amendment:undefined,
+                  noCharge:amounts.total===0?builder.reason:undefined,
                   appointmentId,
                   customerId,
                   items,
@@ -205,8 +148,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
       >
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-semibold">{t('Cliente', 'Customer')}</h3>
-            <Button type="button" variant="ghost" small onClick={() => setCreating(true)}>
+            <Step index={1} label={t('Cliente e trabalho','Customer and job')}/>
+            <Button type="button" variant="ghost" disabled={builder.amend} small onClick={() => setCreating(true)}>
               <Plus size={15} />
               {t('Novo cliente', 'New customer')}
             </Button>
@@ -214,6 +157,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={t('Buscar por nome, documento ou contato', 'Search by name, ID or contact')}>
               <input
+                disabled={builder.amend}
                 type="search"
                 className={inputCls}
                 value={query}
@@ -226,7 +170,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
             <Field label={t('Cliente da ordem', 'Order customer')} required>
               <select
                 className={inputCls}
-                name="customer"
+                name="customer" disabled={builder.amend}
                 required
                 value={customerId}
                 onChange={(e) => setCustomer(e.target.value)}
@@ -258,145 +202,8 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
             />
           </Field>
         </section>
-        <section className="space-y-3 border-t border-line pt-4">
-          <h3 className="font-semibold">
-            {t('Serviços e produtos', 'Services and products')} · {currency}
-          </h3>
-          {lines.map((line, index) => {
-            const service = itemFor(line.item)?.service
-            const negotiated = service?.pricing === 'quote' || service?.pricing === 'starting'
-            const priceError = !validQuote(line) && (invalid || Boolean(line.price))
-            const subtotal =
-              line.item && itemFor(line.item) && Number.isSafeInteger(Number(line.qty)) && Number(line.qty) > 0
-                ? saleBreakdown(
-                    [
-                      {
-                        qty: Number(line.qty),
-                        price: exactAmount(line.price, currency),
-                        discount: line.discount.trim() ? exactAmount(line.discount, currency) : 0,
-                      },
-                    ],
-                    currency,
-                  )
-                : null
-            return (
-              <fieldset key={line.id} className="space-y-2 rounded-xl border border-line bg-fill/[0.03] p-3">
-                <legend className="sr-only">
-                  {t('Item', 'Item')} {index + 1}
-                </legend>
-                <div className="flex items-end gap-2">
-                  <label className="block min-w-0 flex-1">
-                    <span className="label mb-1.5 block">{t('Serviço ou produto', 'Service or product')}</span>
-                    <select
-                      className={inputCls}
-                      required
-                      value={line.item}
-                      name="item"
-                      onChange={(e) => {
-                        const item = itemFor(e.target.value)
-                        change(line.id, { item: e.target.value, price: item?.price?.toString() ?? '', discount: '' })
-                      }}
-                    >
-                      <option value="">{t('Selecione um item', 'Choose an item')}</option>
-                      {catalog.map((item) => (
-                        <option
-                          key={orderItemKey(item.ref)}
-                          value={orderItemKey(item.ref)}
-                          disabled={lines.some((l) => l.id !== line.id && l.item === orderItemKey(item.ref))}
-                        >
-                          {'serviceId' in item.ref ? t('Serviço', 'Service') : t('Produto', 'Product')} · {item.name}
-                          {item.service?.pricing && item.service.pricing !== 'fixed' && ' · ' + catalogPrice(item.service, currency)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {lines.length > 1 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      aria-label={t('Remover item', 'Remove item')}
-                      onClick={() => setLines((ls) => ls.filter((l) => l.id !== line.id))}
-                    >
-                      <Trash2 size={16} />
-                    </Button>
-                  )}
-                </div>
-                {service && negotiated && (
-                  <p id={'price-' + line.id} role={priceError ? 'alert' : undefined}
-                     className={priceError ? 'text-sm text-bad' : 'text-sm text-muted'}>
-                    {service.pricing === 'quote'
-                      ? t('Sob orçamento. Informe o preço unitário combinado, maior que zero.', 'By quotation. Enter the agreed positive unit price.')
-                      : catalogPrice(service,currency) + t(' por unidade. Registre reduções em Desconto.', ' per unit. Record reductions under Discount.')}
-                  </p>
-                )}
-                <div className="grid grid-cols-[0.65fr_1fr_1fr] gap-2">
-                  <Field label={t('Qtd.', 'Qty')}>
-                    <input
-                      className={inputCls}
-                      name="qty"
-                      required
-                      type="number"
-                      min={1}
-                      step={1}
-                      value={line.qty}
-                      onChange={(e) => change(line.id, { qty: e.target.value })}
-                    />
-                  </Field>
-                  <Field label={t('Unitário', 'Unit price')}>
-                    <input
-                      className={inputCls}
-                      name="price"
-                      aria-describedby={negotiated ? 'price-' + line.id : undefined}
-                      aria-invalid={priceError}
-                      placeholder={negotiated ? currency : undefined}
-                      required
-                      inputMode="decimal"
-                      value={line.price}
-                      onChange={(e) => change(line.id, { price: e.target.value })}
-                    />
-                  </Field>
-                  <Field label={t('Desconto', 'Discount')}>
-                    <input
-                      className={inputCls}
-                      name="discount"
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={line.discount}
-                      onChange={(e) => change(line.id, { discount: e.target.value })}
-                    />
-                  </Field>
-                </div>
-                <p className="text-right text-xs text-muted">
-                  {t('Total do item', 'Line total')} ·{' '}
-                  {subtotal ? formatMinorCurrency(subtotal.subtotals[0], currency) : '—'}
-                </p>
-              </fieldset>
-            )
-          })}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              small
-              variant="subtle"
-              onClick={() => setLines((current) => [...current, blankLine()])}
-            >
-              <Plus size={16} />
-              {t('Adicionar item', 'Add item')}
-            </Button>
-            <strong aria-live="polite">
-              {t('Total líquido', 'Net total')} · {amounts ? formatCurrency(amounts.total, currency) : '—'}
-            </strong>
-          </div>
-          {complete && <StockPreview data={data} day={today()} order={{items,environment:network,currency}}/>}
-          {amounts && <QuoteBreakdown order={{items,currency,total:amounts.total,status:'draft'}} showNet={false}/>}
-          <p className="text-xs text-muted">
-            {t(
-              'Desconto por linha. Os produtos vendidos saem do estoque ao faturar.',
-              'Fixed discount per line. Sold goods leave stock on invoicing.',
-            )}
-          </p>
-        </section>
-        <section className="space-y-3 border-t border-line pt-4">
+        <details data-testid="schedule" className="space-y-3">
+          <summary className="cursor-pointer text-sm font-medium text-sky">{t('Agendamento, responsável e anexos','Scheduling, employee and attachments')}</summary>
           <div className="flex flex-wrap justify-between gap-1">
             <h3 className="font-semibold">{t('Execução', 'Execution')}</h3>
             <span className="text-sm text-muted">
@@ -464,14 +271,17 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
             </Field>
           </div>
           <WorkFiles files={attachments} change={setAttachments} loading={setLoading} />
-        </section>
+        </details>
+        <OrderLines b={builder} invalid={invalid}/>
+        <Step index={7} label={t('Aprovação e execução','Approval and execution')}/>
+        {!builder.amend&&<p className="text-sm text-muted">{t('Salve para revisar, aprovar e iniciar a execução na ordem.','Save to review, approve and start work on the order.')}</p>}
         {(invalid || stale) && (
           <p role="alert" className="text-sm text-bad">
             {stale
               ? t('A ordem ou a moeda mudou. Reabra para revisar.', 'Order or currency changed. Reopen to review.')
               : t(
-                  'Confira o cliente, o texto, os itens e os descontos. O total deve ser positivo.',
-                  'Check customer, text, items and discounts. Total must be positive.',
+                  'Confira o cliente, o texto, os itens e os descontos. Revise custos, materiais e autorizações.',
+                  'Check customer, text, items and discounts. Review costs, materials and permissions.',
                 )}
           </p>
         )}
@@ -480,7 +290,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
             {t('Fechar', 'Close')}
           </Button>
           <Button type="submit" disabled={loading || saving || Boolean(stale)}>
-            {t('Salvar orçamento', 'Save quote')}
+            {builder.amend?t('Aprovar alteração','Approve change'):t('Salvar orçamento', 'Save quote')}
           </Button>
         </div>
       </form>
@@ -564,6 +374,8 @@ export function WorkOrders() {
           {orders.map((order) => {
             const {sale,state}=orderBalance(data,order)
             const label=statusLabel(order.status)
+            const ready=validPurposes(order.items,true)
+            const pending=!!order.noCharge&&order.items.some(i=>i.productId&&pendingWarranty(order,i)>0)
             const amounts = quotation(order.items, order.currency, order.total)
             const reopen = reopenStatus(order)
             return (
@@ -577,7 +389,7 @@ export function WorkOrders() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                   <Badge tone={order.status === 'completed' ? 'ok' : 'neutral'}>{label}</Badge>
-                  <Badge tone={state==='paid'?'ok':state==='unbilled'?'neutral':state==='review'?'warn':'accent'}>{billingLabel(state)}</Badge>
+                  <Badge tone={state==='paid'?'ok':state==='unbilled'?'neutral':state==='review'?'warn':'accent'}>{order.noCharge?t('Sem cobrança','No charge'):billingLabel(state)}</Badge>
                   </div>
                 </div>
                 <p className="whitespace-pre-wrap break-words text-sm text-muted">{order.description}</p>
@@ -597,13 +409,14 @@ export function WorkOrders() {
                   </summary>
                   <ul className="space-y-1 pt-2">
                     {order.items.map((item, index) => (
-                      <li key={orderItemKey(item)}>
+                      <li key={item.use?.id??orderItemKey(item)}>
                         <strong>{item.name}</strong> · {item.qty} × {formatCurrency(item.price, order.currency)}
                         {amounts ? <span className="mt-0.5 block text-xs text-muted">
                           {t('Valor bruto','Gross quotation')} {formatMinorCurrency(amounts.grossLines[index],order.currency)} ·{' '}
                           {t('Desconto','Discount')} {formatMinorCurrency(amounts.grossLines[index]-amounts.netLines[index],order.currency)} ·{' '}
                           {t('Líquido','Net')} {formatMinorCurrency(amounts.netLines[index],order.currency)}
                         </span> : <span> · {t('Detalhamento indisponível','Breakdown unavailable')}</span>}
+                        <LinePurpose item={item} items={order.items}/>
                         {item.description && <p className="text-xs text-muted">{item.description}</p>}
                       </li>
                     ))}
@@ -630,9 +443,14 @@ export function WorkOrders() {
                     ))}
                   </div>
                 </details>
+                <OrderUse order={order}/>
                 <OrderPerformance order={order}/>
-                <OrderBilling order={order}/>
+                {!order.noCharge&&<OrderBilling order={order}/>}
                 {sale && <SaleDisclosure sale={sale} />}
+                {sale&&!sale.canceledAt&&data.contacts.some(c=>c.environment===network&&c.id===order.customerId&&c.kind==='customer')&&
+                  <Button small variant="ghost" onClick={()=>openProfileIntent({kind:'sale',customerId:order.customerId})}>
+                   <Plus size={14}/>{t('Venda adicional no PDV','Separate POS sale')}
+                  </Button>}
                 <div className="flex flex-wrap gap-2">
                   {order.status === 'draft' && (
                     <>
@@ -644,18 +462,21 @@ export function WorkOrders() {
                       >
                         {t('Editar', 'Edit')}
                       </Button>
-                      <Button small onClick={() => setConfirm({ order, status: 'approved' })}>
+                      {!ready&&<span className="text-sm text-warn">{t('Vincule as peças necessárias antes de aprovar.','Link required parts before approval.')}</span>}
+                      <Button small disabled={!ready} onClick={() => setConfirm({ order, status: 'approved' })}>
                         {t('Registrar aprovação', 'Record approval')}
                       </Button>
                     </>
                   )}
+                  {canAmend(order)&&state==='unbilled'&&order.currency===data.settings.currency&&!order.costing?.rows.some(r=>r.actual&&['draft','posted'].includes(r.state))&&
+                    <Button small variant="ghost" onClick={()=>setEditor({environment:network,order})}>{t('Alterar orçamento','Amend quote')}</Button>}
                   {order.status === 'approved' && (
                     <Button small onClick={uiAction(() => move(order, 'in_progress'))}>
                       {t('Iniciar execução', 'Start work')}
                     </Button>
                   )}
                   {order.status === 'in_progress' && (
-                    <Button small onClick={uiAction(() => move(order, 'completed'))}>
+                    <Button small disabled={pending} onClick={uiAction(() => move(order, 'completed'))}>
                       {t('Concluir', 'Complete')}
                     </Button>
                   )}
@@ -684,7 +505,7 @@ export function WorkOrders() {
                     </Button>
                   )}
                   {order.status === 'completed' &&
-                    state==='unbilled' && !potentialSales(data,order).length &&
+                    !order.noCharge && state==='unbilled' && !potentialSales(data,order).length &&
                     (order.currency === data.settings.currency ? (
                       <>
                         <Button
@@ -767,9 +588,10 @@ export function WorkOrders() {
             <QuoteBreakdown order={billing}/>
             <ul className="text-sm">
               {billing.items.map((i) => (
-                <li className="break-words" key={orderItemKey(i)}>
+                <li className="break-words" key={i.use?.id??orderItemKey(i)}>
                   {i.qty} × {i.name} · {formatCurrency(i.price, billing.currency)}{' '}
                   {i.discount ? ' − ' + formatCurrency(i.discount, billing.currency) : ''}
+                  <LinePurpose item={i} items={billing.items}/>
                 </li>
               ))}
             </ul>

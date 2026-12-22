@@ -1,3 +1,4 @@
+import {LinePurpose} from './MaterialRoles'
 import { StockTrace } from './StockCost'
 import { servicePerformance } from '@/lib/service-profit'
 import { quotation } from '@/lib/quotation'
@@ -124,6 +125,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
                 <strong>
                   {item.serviceId ? t('Serviço', 'Service') : t('Produto', 'Product')} · {item.name}
                 </strong>
+                {(item.use||sale.workOrderId)&&<LinePurpose item={item} items={sale.items}/>}
                 {item.description && <p>{item.description}</p>}
                 <p className="num">
                   {num(item.qty)}

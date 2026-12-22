@@ -1,3 +1,4 @@
+import { allocationIdentity, validPurposes } from './order-builder'
 import { isCurrency, minorFromString } from './accounting/money'
 import { saleBreakdown } from './sale-pricing'
 import type { CurrencyCode, WorkOrder, WorkOrderLine } from './types'
@@ -35,6 +36,7 @@ export function quotation(items: readonly Line[], currency: CurrencyCode, record
 }
 
 export interface QuoteSnapshot {
+  noCharge?: string
   at?: string
   actor?: string
   customerId: string
@@ -48,14 +50,16 @@ const terms = (q: QuoteSnapshot) =>
     q.customerId,
     q.currency,
     q.total,
-    q.items.map((i) => [i.serviceId, i.productId, i.name, i.description, i.qty, i.price, i.discount ?? 0]),
+    q.noCharge,
+    q.items.map((i) => [i.serviceId, i.productId, i.name, i.description, i.qty, i.price, i.discount ?? 0, allocationIdentity(i.use),i.task]),
   ])
 
-const snapshot = ({ customerId, currency, items, total }: QuoteSnapshot): QuoteSnapshot => ({
+export const snapshot = ({ customerId, currency, items, total,noCharge }: QuoteSnapshot) => ({
+  ...(noCharge ? {noCharge} : {}),
   customerId,
   currency,
   total,
-  items: items.map((item) => ({ ...item })),
+  items: structuredClone(items),
 })
 
 // Snapshot only commercial edits. A legacy draft edited today may have an older
@@ -86,7 +90,7 @@ export function validQuoteHistory(o: WorkOrder) {
             typeof q.actor === 'string' &&
             !!q.actor)) &&
         Number.isFinite(q.total) &&
-        !!quotation(q.items, q.currency, q.total) &&
+        !!quotation(q.items, q.currency, q.total) && validPurposes(q.items,false) &&
         q.items.every(
           (item) =>
             typeof item.name === 'string' && Number.isSafeInteger(item.qty) && !!(item.productId || item.serviceId),

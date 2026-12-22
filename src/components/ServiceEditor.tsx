@@ -1,3 +1,4 @@
+import {MaterialRoles} from './MaterialRoles'
 import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { Button, Field, Modal, inputCls, textareaCls } from './ui'
@@ -16,6 +17,7 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
     : currency !== data.settings.currency
   const [pricing, setPricing] = useState<ServicePricing>(service?.pricing ?? 'fixed')
   const [price, setPrice] = useState(service?.price?.toString() ?? '')
+  const [roles,setRoles]=useState(service?.materials??[])
   const [saving, setSaving] = useState(false)
   return (
     <Modal
@@ -42,7 +44,7 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
             name: field('name'),
             category: field('category'),
             description: field('description'),
-            pricing,
+            pricing, materials:roles.length?roles:undefined,
             ...(pricing === 'quote' ? {} : { price: exactAmount(field('price'), currency) }),
             durationMinutes: duration ? Number(duration) : undefined,
             active: form.has('active'),
@@ -140,6 +142,7 @@ export function ServiceEditor({ service, onClose }: { service?: CatalogService; 
           <input type="checkbox" name="active" defaultChecked={service?.active ?? true} />
           {t('Disponível para venda', 'Available for sale')}
         </label>
+        <MaterialRoles roles={roles} set={setRoles}/>
         {stale && (
           <p role="alert" className="text-sm text-bad">
             {t('Os dados mudaram. Reabra para revisar.', 'Data changed. Reopen to review.')}

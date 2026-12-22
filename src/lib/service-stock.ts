@@ -1,3 +1,4 @@
+import {physicalLines,validPurposes,sameUse} from './order-builder'
 import type { ServiceCost } from './service-costs'
 import { validateEntry } from './accounting/engine'
 import { activeJournal, journalNet } from './accounting/obligations'
@@ -8,7 +9,7 @@ import { costInCurrency } from './inventory-currency'
 import type { AppData, CurrencyCode, Sale, StockMove, WorkOrder, WorkOrderLine } from './types'
 
 const one = <T>(items: T[]) => (items.length === 1 ? items[0] : undefined)
-const goods = (items: WorkOrderLine[]) => items.filter((i): i is WorkOrderLine & { productId: string } => !!i.productId)
+const goods = (items: WorkOrderLine[]) => physicalLines(items)
 type Valuation = { productId: string; qty: number; unit: number | null; from?: CurrencyCode; fxId?: string }
 type Quote = Pick<WorkOrder, 'environment' | 'currency' | 'items'>
 export interface StockQuote {
@@ -75,7 +76,7 @@ export function validStockQuote(d: AppData, o: WorkOrder) {
     q.currency !== o.currency ||
     o.status === 'draft' ||
     !Number.isFinite(Date.parse(q.at)) ||
-    q.at !== o.history?.find((h) => h?.status === 'approved')?.at
+    q.at !== (o.amendments?.[o.amendments.length-1]?.at ?? o.history?.find((h) => h?.status === 'approved')?.at)
   )
     return false
   const items = goods(o.items)
@@ -215,7 +216,11 @@ export function soldInventory(d: AppData, o: WorkOrder, s: Sale, proof: SaleProo
     d.sales.filter((v) => v.environment === o.environment && v.id === s.id).length !== 1
   )
     return
-  const items = s.items.filter((i) => i.productId !== undefined)
+  if (!validPurposes(o.items,true)) return
+  const raw = s.items.filter(i=>i.productId!==undefined)
+  const items = physicalLines(raw)
+  if(raw.length!==items.length && (!s.workOrderId || !raw.every(i=>i.use && o.items.some(x=>sameUse(x,i)&&x.productId===i.productId&&x.qty===i.qty))))return
+  if(raw.some(i=>!items.some(v=>v.productId===i.productId && v.cost===i.cost && v.costFxId===i.costFxId)))return
   if (
     !items.length ||
     o.status !== 'completed' ||

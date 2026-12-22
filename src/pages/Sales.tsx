@@ -1,3 +1,4 @@
+import { LinePurpose } from '@/components/MaterialRoles'
 import { QuoteBreakdown } from '@/components/Quotation'
 import { BillingFields, billingLabel, orderTerms, emptyPlan, remaining } from '@/components/ServiceBilling'
 import { billing as orderBilling } from '@/lib/service-billing'
@@ -166,14 +167,14 @@ export function Sales() {
   const orderPlan=workOrder&&method==='prazo'?orderTerms(workOrder,plan,dueDate):undefined
   const orderDue = workOrder && method === 'prazo' ? remaining(workOrder, plan) : netDue
   const showDue = workOrder && (prepaid || (method==='prazo' && plan.now))
-  const workOrderUnavailable = workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' ||
+  const workOrderUnavailable = workOrderId !== undefined && (!workOrder || !!workOrder.noCharge || workOrder.status !== 'completed' ||
     status?.state!=='unbilled'||workOrder.customerId!==customerId || orderPlan===null || !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
     !customers.some(item => item.id === workOrder.customerId))
   const breakdown = saleBreakdown(lines, data.settings.currency)
   const total = breakdown?.total ?? null
   const formattedTotal = total === null ? '—' : money(total)
   const changedCart = !workOrderId && lines.length !== Object.keys(cart).length
-  const overStock = changedCart || lines.some((l) => l.qty > l.p.stock)
+  const overStock = changedCart || lines.some(l => (workOrder ? lines.filter(v=>v.p.key===l.p.key).reduce((s,v)=>s+v.qty,0) : l.qty)>l.p.stock)
   const itemCount = lines.reduce((s, l) => s + (l.p.byWeight ? 1 : l.qty), 0)
   // Linhas com quantidade digitada inválida (vazio/zero/negativo/científico/acima do estoque) bloqueiam a finalização.
   const invalidLines = lines.filter((l) => {
@@ -510,10 +511,11 @@ export function Sales() {
               {lines.map((l, index) => {
                 const err = drafts[l.p.key] !== undefined ? cartQuantityError(drafts[l.p.key], l.p.stock, l.p.byWeight) : null
                 return (
-                  <li key={l.p.key} className="rounded-xl bg-fill/5 p-2">
+                  <li key={workOrder?.items[index]?.use?.id??l.p.key} className="rounded-xl bg-fill/5 p-2">
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
+                        {workOrder&&workOrder.items[index]&&<LinePurpose item={workOrder.items[index]} items={workOrder.items}/>}
                         <div className="num text-xs text-subtle">
                           {workOrder?.items[index]?.discount ? t('Desconto', 'Discount') + ' ' + formatCurrency(workOrder.items[index].discount ?? 0, workOrder.currency) + ' · ' : ''}
                           {formatCurrency(l.price, data.settings.currency, 20)} {l.p.byWeight ? '/kg' : t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}

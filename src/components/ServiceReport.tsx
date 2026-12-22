@@ -207,7 +207,10 @@ export function ServiceReport({ period }: { period: Period }) {
                                 ],
                                 ...(job.hasProducts
                                   ? ([
-                                      [t('Produtos vendidos', 'Goods sold'), money(job.product)],
+                                      ...(job.purposes&&job.product!==null?[
+                                        [t('Materiais cobrados','Billed materials'),money(job.purposes.materials)],
+                                        [t('Produtos adicionais','Additional products'),money(job.purposes.extras)],
+                                      ]:[[t('Produtos vendidos', 'Goods sold'), money(job.product)]]),
                                       [t('Receita de serviços', 'Service revenue'), money(job.recognized)],
                                       [
                                         t('Custo estimado dos produtos', 'Estimated inventory cost'),

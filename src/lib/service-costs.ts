@@ -6,6 +6,7 @@ import {
   stockDecision,
   type StockDecision,
 } from './service-stock'
+import {validBuilder,validRoles,pendingWarranty,progressOf} from './order-builder'
 import { saleProof } from './sale-trace'
 import { billing } from './service-billing'
 import { classifyFee, validCorrection, validDecision } from './service-fee-correction'
@@ -59,6 +60,8 @@ export const categories = [
 export type Category = (typeof categories)[number]
 export type Source = 'stock' | 'labor' | 'expense' | 'bill'
 export type CostDraft = {
+  warrantyLine?: string
+  jobServiceId?: string
   id: string
   actual: boolean
   estimateId?: string
@@ -127,6 +130,8 @@ export type CostAction =
   | { kind: 'post'; id: string }
   | { kind: 'discard'; id: string }
   | { kind: 'reverse'; id: string; note: string }
+  | { kind:'progress'; serviceId:string; completed:number }
+  | { kind:'consume'; line:string; quantity:number; id:string }
   | { kind: 'review' }
   | { kind: 'plan'; plan: ServiceDates }
   | { kind: 'deliver' }
@@ -243,6 +248,7 @@ function validTerms(row: ServiceCost) {
 
 // Validate the optional extension before importing a backup. Existing v1 orders without it are untouched.
 export function validServiceExtensions(d: AppData) {
+  if (d.services?.some(s=>s?.materials!==undefined&&!validRoles(s.materials)))return false
   const typed = new Set(d.accounts.filter((a) => a.serviceFee !== undefined).map((a) => a.id))
   for (const event of d.ledger.events) {
     if (
@@ -255,7 +261,7 @@ export function validServiceExtensions(d: AppData) {
   const ids = new Set<string>(),
     accounts = new Set<string>()
   for (const o of d.workOrders) {
-    if (!o || typeof o !== 'object' || !validQuoteHistory(o) || !validStockQuote(d, o)) return false
+    if (!o || typeof o !== 'object' || !validQuoteHistory(o) || !validStockQuote(d, o)||!validBuilder(d,o)) return false
     if (o.plan && !validDates(o.plan)) return false
     if (
       o.scheduleHistory &&
@@ -431,6 +437,7 @@ export function eligibleBill(d: AppData, o: WorkOrder, a: Account) {
 
 export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): ServiceCost | CostError {
   if (!validFeeFields(x)) return 'classification'
+  if (x.jobServiceId!==undefined && !o.items.some(i=>i.serviceId && i.serviceId===x.jobServiceId)) return 'invalid'
   const c = documented(x) ? (x.currency ?? o.currency) : o.currency
   if (!SUPPORTED_CURRENCIES.includes(c) || (!monetary(x) && x.currency !== undefined && x.currency !== o.currency))
     return 'access'
@@ -456,6 +463,7 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
     orderId: o.id,
     currency: c,
     id: x.id,
+    ...(x.jobServiceId?{jobServiceId:x.jobServiceId}:{}),
     category: x.category,
     ...(x.serviceFee ? { serviceFee: x.serviceFee } : {}),
     ...(x.directTax ? { directTax: x.directTax } : {}),
@@ -499,7 +507,11 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
       (p.saleByWeight && p.unit === 'kg' ? weightInGrams(q) === null : !Number.isSafeInteger(q))
     )
       return 'stock'
-    if (o.items.some((i) => i.productId === p.id)) return 'sold'
+    if (x.warrantyLine){
+      const item=o.items.find(i=>i.use?.id===x.warrantyLine&&i.productId===p.id)
+      if(!o.noCharge||!item||!x.actual||o.saleId||o.status!=='in_progress'||q>pendingWarranty(o,item)||p.cost<=0)return 'sold'
+      row.warrantyLine=x.warrantyLine
+    }else if (o.items.some((i) => i.productId === p.id)) return 'sold'
     if (costCurrency(d, p) !== c || !Number.isFinite(p.cost) || p.cost < 0) return 'basis'
     if (x.actual && q > p.stock) return 'stock'
     const valuation = (quantity: number) => {
@@ -923,6 +935,11 @@ function reverse(d: AppData, o: WorkOrder, old: ServiceCost, note: string, ctx: 
   return { data: d, record: row }
 }
 
+function soldInventoryForReview(d:AppData,o:WorkOrder) {
+  const b=billing(d,o)
+  const proof=b.sale && saleProof(d,b.sale)
+  return b.sale&&proof&&b.state!=='review'&&b.state!=='reversed'&&soldInventory(d,o,b.sale,proof)
+}
 export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg): Result {
   const { action: a, orgId } = req
   const o = one(d.workOrders.filter((w) => w.id === req.orderId && w.environment === getNetwork()))
@@ -945,6 +962,16 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
   const id = a.kind === 'save' ? a.draft.id : 'id' in a ? a.id : undefined
   const old = file.rows.find((r) => r.id === id)
   if (old && (old.orderId !== o.id || !approvedCurrency(old, o))) return fail('access')
+  if(a.kind==='consume'){
+    const item=o.items.find(i=>i.use?.id===a.line && i.productId)
+    if(!item ||!o.noCharge||!Number.isSafeInteger(a.quantity)||a.quantity<1)return fail('invalid')
+    if(old)return old.state==='posted'&&old.warrantyLine===a.line&&Number(old.quantity)===a.quantity?{ok:true,next:d}:fail('duplicate')
+    const draft:CostDraft={id:a.id,source:'stock',actual:true,warrantyLine:a.line,productId:item.productId,quantity:String(a.quantity),
+      category:'material',description:item.name,unit:'',reference:'OS-'+o.id+'-'+a.id,date:day}
+    const saved=applyCost(d,{...req,action:{kind:'save',draft}},ctx,leg)
+    if(!saved.ok)return saved
+    return applyCost(saved.next,{...req,revision:req.revision+1,action:{kind:'post',id:a.id}},ctx,leg)
+  }
   if (a.kind === 'classify' && old) {
     const previous = correctionFor(o, old.id)
     if (previous)
@@ -1036,6 +1063,12 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ok: true,
     next: { ...data, workOrders: data.workOrders.map((v) => (v === o ? order : v)) },
   })
+  if(a.kind==='progress'){
+    const task=o.items.find(i=>i.serviceId && i.serviceId===a.serviceId)
+    if(!task||o.status!=='in_progress'||o.saleId||!Number.isSafeInteger(a.completed)||a.completed<=progressOf(o,a.serviceId)||a.completed>task.qty)return fail('state')
+    const progressLog=[...(o.progressLog??[]),{...stamp,serviceId:a.serviceId,completed:a.completed}]
+    return change({...o,progressLog},{...d,ledger:withAudit(d.ledger,ctx,'record.classified','OS '+o.id+' · '+a.serviceId+' · '+a.completed)})
+  }
   if (a.kind === 'reconcileStock') {
     const part = match
     if (!part || !old) return fail('ledger')
@@ -1107,7 +1140,9 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     if (typeof draft === 'string') return fail(draft)
     record = draft
   } else if (a.kind === 'review') {
-    if (!activeCosts(o).length || file.rows.some((r) => r.actual && r.state === 'draft') || o.status !== 'completed')
+    if(o.noCharge&&o.items.some(i=>i.productId&&pendingWarranty(o,i)!==0))return fail('pending')
+    if ((!activeCosts(o).length && !(o.items.some(i=>i.use)&&!o.noCharge&&o.saleId&&
+        soldInventoryForReview(d,o))) || file.rows.some((r) => r.actual && r.state === 'draft') || o.status !== 'completed')
       return fail('pending')
     if (file.reviewed) return { ok: true, next: d }
   } else {

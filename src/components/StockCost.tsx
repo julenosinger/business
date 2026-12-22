@@ -1,3 +1,5 @@
+import {allocationCosts} from '@/lib/order-builder'
+import {LinePurpose} from './MaterialRoles'
 import { useState } from 'react'
 import { fmtDate, formatCurrency, formatMinorCurrency, num } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -46,8 +48,15 @@ export function StockPreview({
 
 export function StockTrace({ p, order, links = false }: { p: Performance; order: WorkOrder; links?: boolean }) {
   const { focusLedger } = useNav()
+  const forecast=allocationCosts(order.items,p.stockEstimate?.lines??[])
+  const actual=allocationCosts(order.items,p.sold?.lines??[])
   if (!p.hasProducts) return null
   const money = (v: bigint | null) => (v === null ? pending() : formatMinorCurrency(v, order.currency))
+  if(p.warranty&&p.intact)for(const item of order.items){
+    if(!item.use)continue
+    const usage=order.costing?.rows.filter(r=>r.warrantyLine===item.use!.id&&r.state==='posted'&&r.currency===order.currency)
+    if(usage?.length)actual.set(item,usage.reduce((s,r)=>s+BigInt(r.amountMinor),0n))
+  }
   return (
     <div className="min-w-0 space-y-2 break-words text-xs" data-testid="stock-trace">
       {p.stockEstimate?.lines.map((q) => {
@@ -63,6 +72,11 @@ export function StockTrace({ p, order, links = false }: { p: Performance; order:
                   : t('Produto da OS', 'Order product')}
               </Badge>
             </div>
+            {order.items.filter(i=>i.productId===q.productId&&i.use).map(i=><div key={i.use!.id}>
+             <LinePurpose item={i} items={order.items}/>
+             {i.qty} × {i.name} · {t('Previsto','Planned')} {money(forecast.get(i)??null)} · {t('Realizado','Actual')} {money(actual.get(i)??null)}
+             {!order.saleId&&!p.warranty&&order.status!=='canceled'&&<p>{t('Saída no faturamento','Stock issue on invoicing')}</p>}
+            </div>)}
             <div className="flex flex-wrap justify-between gap-1 text-muted">
               <span>
                 {t('Estimativa', 'Estimate')} · {num(q.qty)}

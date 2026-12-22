@@ -265,7 +265,28 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
-export type WorkOrderLine = SaleItemReference & { serviceCategory?: string; pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
+export interface MaterialRole {
+  id: string
+  label: string
+  required: boolean
+  qty: number
+  compatibility: string
+}
+export type PartUse = {
+  id: string
+  unit: string
+} & ({mode: 'extra'} | {mode: 'included' | 'billed' | 'free'; forService: string; roleId?: string})
+export interface ServiceTask {
+  roles: MaterialRole[]
+  provided: {id: string; name: string; qty: number; roleId?: string}[]
+  employeeId?: string
+  minutes?: number
+  finish?: string
+  notes?: string
+  requirements?: string
+  work?: string
+}
+export type WorkOrderLine = SaleItemReference & {task?: ServiceTask; use?: PartUse;  serviceCategory?: string; pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
 export interface WorkAttachment { id: string; name: string; size: number; content: string }
 export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string; completedOn?: string }
 
@@ -277,6 +298,7 @@ export interface ServiceDates {
 }
 
 export interface WorkOrderInput {
+  noCharge?: string
   plan?: ServiceDates
   appointmentId?: string
   requestId?: string
@@ -293,6 +315,8 @@ export interface WorkOrderInput {
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  amendments?: {at:string;actor:string;reason:string;prior:import('./quotation').QuoteSnapshot;estimate?:import('./service-stock').StockQuote;status:WorkOrderStatus}[]
+  progressLog?: {at:string;actor:string;serviceId:string;completed:number}[]
   inventoryEstimate?: import('./service-stock').StockQuote
   scheduleHistory?: { at: string; actor: string; previous?: ServiceDates; plan: ServiceDates }[]
   delivered?: { at: string; actor: string; date: string }
@@ -334,6 +358,7 @@ export interface Appointment extends AppointmentInput {
 
 export type ServicePricing = 'fixed' | 'starting' | 'quote'
 export interface CatalogService {
+  materials?: MaterialRole[]
   pricing?: ServicePricing
   currency?: CurrencyCode
   category?: string
@@ -351,6 +376,7 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  use?: PartUse
   discount?: number
   description?: string
   costFxId?: string

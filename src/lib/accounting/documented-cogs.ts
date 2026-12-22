@@ -1,3 +1,4 @@
+import {physicalLines} from '../order-builder'
 import type { AppData, CurrencyCode, SaleItem } from '../types'
 import { costInCurrency } from '../inventory-currency'
 import { can } from './auth'
@@ -89,7 +90,8 @@ export function documentSaleCosts(
     )
   )
     return
-  const pending = sale.items.filter((i) => i.costPending)
+  const rows = sale.items.filter(i=>i.costPending)
+  const pending = sale.workOrderId && rows.every(i=>i.use && i.productId) ? physicalLines(rows) : rows
   if (
     !pending.length ||
     pending.length !== review.evidence.length ||
@@ -102,7 +104,7 @@ export function documentSaleCosts(
       items.push(item)
       continue
     }
-    const row = review.evidence.find((e) => e.productId === item.productId && e.quantity === item.qty)
+    const row = review.evidence.find((e) => e.productId === item.productId && e.quantity === pending.find(r=>r.productId===item.productId)?.qty)
     const product = d.products.find((p) => p.id === item.productId && p.environment === sale.environment)
     if (
       !row ||

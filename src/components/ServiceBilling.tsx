@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { Button, Field, Modal, inputCls, textareaCls } from './ui'
 import { DateField } from './DateField'
 import { t } from '@/lib/i18n'
+import {validPurposes} from '@/lib/order-builder'
 import { uiAction } from '@/lib/ui-action'
 import { fmtDate, formatMinorCurrency, originalMoney, today } from '@/lib/format'
 import { accountOutstandingMinor } from '@/lib/account-balances'
@@ -662,6 +663,7 @@ export function OrderBilling({ order }: { order: WorkOrder }) {
   const { advanced, total, due, account, state, sale } = billing(data, order)
   const money = (n: bigint | null) => (n === null ? '—' : formatMinorCurrency(n, order.currency))
   const q = quotation(order.items, order.currency, order.total)
+  const ready=validPurposes(order.items,true)
   const canceled = order.status === 'canceled'
   const received = total !== null && due !== null ? total - due : null
   const customer = data.contacts.find(
@@ -738,7 +740,7 @@ export function OrderBilling({ order }: { order: WorkOrder }) {
           )}
         </p>
       )}
-      {state === 'unbilled' && order.status !== 'canceled' && due !== null && due > 0n && !candidates.length && (
+      {state === 'unbilled' && order.status !== 'canceled' && ready && due !== null && due > 0n && !candidates.length && (
         <Button small variant="subtle" onClick={() => show(order)}>
           {order.status === 'draft'
             ? t('Aprovar com sinal', 'Approve with deposit')

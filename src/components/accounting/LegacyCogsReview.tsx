@@ -1,3 +1,4 @@
+import {physicalLines} from '@/lib/order-builder'
 import { useState } from 'react'
 import { Button, Field, Modal, inputCls } from '../ui'
 import { useCommittedStore } from '@/lib/committed-store'
@@ -13,10 +14,9 @@ export function LegacyCogsReview({ sale }: { sale: Sale }) {
   const [reason, setReason] = useState('')
   const [message, setMessage] = useState('')
   const [rows, setRows] = useState(() =>
-    sale.items
-      .filter((i) => i.costPending && i.productId)
+    physicalLines(sale.items.filter(i=>i.costPending && i.productId))
       .map((i) => ({
-        productId: i.productId!,
+        productId: i.productId,
         quantity: i.qty,
         document: '',
         unitCost: '',
