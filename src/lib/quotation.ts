@@ -12,7 +12,7 @@ export function quotation(items: readonly Line[], currency: CurrencyCode, record
     !Array.isArray(items) ||
     !items.length ||
     items.some(
-      (i) =>
+      (i: Line) =>
         !i ||
         !Number.isFinite(i.qty) ||
         i.qty <= 0 ||
@@ -25,7 +25,7 @@ export function quotation(items: readonly Line[], currency: CurrencyCode, record
   const net = saleBreakdown(items, currency)
   if (!net || (recorded !== undefined && net.total !== recorded)) return null
   const before = saleBreakdown(
-    items.map(({ price, qty }) => ({ price, qty })),
+    items.map(({ price, qty }: Line) => ({ price, qty })),
     currency,
   )
   if (!before) return null
