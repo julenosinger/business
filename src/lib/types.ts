@@ -87,6 +87,8 @@ export interface Product {
 }
 
 export interface StockMove {
+  /** Explicit sale identity for new work-order issues. Historical movements keep their original notes. */
+  saleId?: string
   workOrderId?: string
   serviceCostId?: string
   purchaseId?: string
@@ -291,6 +293,7 @@ export interface WorkOrderInput {
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  inventoryEstimate?: import('./service-stock').StockQuote
   scheduleHistory?: { at: string; actor: string; previous?: ServiceDates; plan: ServiceDates }[]
   delivered?: { at: string; actor: string; date: string }
   costing?: import('./service-costs').CostFile

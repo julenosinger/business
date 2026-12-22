@@ -1712,3 +1712,508 @@ test('fee estimate carries type but not tax confirmation into realization, appro
   delete tamper.workOrders[0].costing!.rows[1].directTax
   expect(parseBackup(JSON.stringify(tamper)).ok).toBe(false)
 })
+
+// Product sales are already posted. Only budgets and analytical links belong to the order.
+function productOrder(
+  mixed = false,
+  currency: 'USDC' | 'BRL' = 'USDC',
+  cost = 250,
+  qty = 1,
+  price = 300,
+  discount = 0,
+) {
+  const x = setup(false, 100, 0, currency)
+  const id = x.product('Screen QA', cost)
+  const items: WorkOrderLine[] = [
+    { productId: id, name: 'Screen QA', price, qty, discount },
+    ...(mixed ? x.input.items : []),
+  ]
+  const save = () => expect(x.store().saveWorkOrder({ ...x.input, items }, x.orderId)).toBeTrue()
+  save()
+  const bill = { ...x.bill, items }
+  const inventory = () => x.d().products.find((p) => p.id === id)!
+  const complete = () => {
+    x.move('in_progress')
+    x.move('completed')
+  }
+  const sell = () => expect(x.store().recordSale(bill).ok).toBeTrue()
+  const report = () => serviceRows(x.d(), 'mainnet', period, day)
+  return { ...x, id, items, save, bill, inventory, complete, sell, report }
+}
+test('inventory-only 300, advance 150, final 150: one sale, one issue, one journal, immutable reading', () => {
+  const x = productOrder()
+  const { d, o, store, view, report, orderId, inventory } = x
+  const original = JSON.stringify(d())
+  expect(view().consolidated).toMatchObject({
+    estimate: 250000000n,
+    expected: 50000000n,
+    expectedMargin: 1667n,
+    profit: null,
+    actual: null,
+  })
+  expect(JSON.stringify(d())).toBe(original)
+  expect(
+    store().submitReceipt({
+      kind: 'advance',
+      id: orderId,
+      expected: '300000000',
+      approve: true,
+      operationId: 'os-deposit',
+      receipt: receipt('150000000', 'DEP'),
+    }),
+  ).toMatchObject({ ok: true })
+  expect(o().inventoryEstimate?.lines).toEqual([{ productId: x.id, qty: 1, unit: 250, from: 'USDC' }])
+  expect(inventory().stock).toBe(4)
+  expect(d().moves.some((m) => m.kind === 'out')).toBeFalse()
+  expect(net(d(), 'cogs')).toBe(0n)
+  expect(view().cashIn).toBe(150000000n)
+  x.complete()
+  const bill = { ...x.bill, terms: { expectedAdvance: '150000000' } }
+  expect(store().recordSale(bill).ok).toBeTrue()
+  const posted = JSON.stringify(d())
+  store().recordSale(bill)
+  expect(JSON.stringify(d())).toBe(posted)
+  expect(view()).toMatchObject({ cashIn: 150000000n, due: 150000000n, orderProfit: 50000000n, paid: 0n, pending: 0n })
+  expect(
+    store().submitReceipt({
+      kind: 'receivable',
+      id: d().accounts[0].id,
+      expected: '150000000',
+      operationId: 'os-final',
+      receipt: receipt('150000000', 'FINAL'),
+    }),
+  ).toMatchObject({ ok: true })
+  const after = JSON.stringify(d())
+  const moves = d().moves.filter((m) => m.kind === 'out')
+  const event = d().ledger.events.filter((e) => e.type === 'sale.recorded')
+  const j = d().ledger.journal.find((j) => j.id === event[0].journalEntryId)!
+  expect(j.lines.map((l) => [l.accountCode, l.side, l.amountMinor])).toEqual([
+    ['1100', 'debit', '300000000'],
+    ['4000', 'credit', '300000000'],
+    ['5000', 'debit', '250000000'],
+    ['1200', 'credit', '250000000'],
+  ])
+  expect(moves).toHaveLength(1)
+  expect(event).toHaveLength(1)
+  expect(d().sales).toHaveLength(1)
+  expect(moves[0].saleId).toBe(o().saleId!)
+  expect(inventory().stock).toBe(3)
+  expect(d().accounts).toHaveLength(1)
+  expect(d().accounts[0].status).toBe('paid')
+  expect(o().costing).toBeUndefined()
+  expect(view().sold?.lines).toMatchObject([
+    {
+      moveId: moves[0].id,
+      saleId: o().saleId,
+      journalId: j.id,
+      eventId: event[0].id,
+      qty: 1,
+      amount: 250000000n,
+      unit: 250,
+      productId: x.id,
+    },
+  ])
+  expect(view()).toMatchObject({ cashIn: 300000000n, flow: 300000000n, due: 0n, orderProfit: 50000000n })
+  const metrics = { revenue: 300000000n, actual: 250000000n, profit: 50000000n, margin: 1667n }
+  expect(view().consolidated).toMatchObject({ ...metrics, complete: true })
+  expect(report()).toHaveLength(1)
+  expect(summarize(report())).toMatchObject({ ...metrics, due: 0n, missing: 0 })
+  expect(JSON.stringify(d())).toBe(after)
+  const loaded = parseBackup(after)
+  if (!loaded.ok) throw Error(loaded.error)
+  x.ref.current = hydrateStore(JSON.stringify(loaded.data))
+  expect(view().consolidated).toMatchObject(metrics)
+  expect(inventory().stock).toBe(3)
+  expect(net(d(), 'cogs')).toBe(250000000n)
+  expect(d().ledger.journal.map((j) => j.id)).toEqual(JSON.parse(after).ledger.journal.map((j: { id: string }) => j.id))
+})
+test('inventory basis freezes at approval and survives reopening, the actual issue is valued at sale', () => {
+  const x = productOrder(false, 'USDC', 247, 1, 310, 10)
+  const { inventory, view, d, move, o, orderId, store } = x
+  inventory().cost = 250
+  const before = d()
+  move('approved')
+  expect(d().ledger).toEqual(before.ledger)
+  expect(d().moves).toEqual(before.moves)
+  const approved = structuredClone(o().inventoryEstimate)
+  inventory().cost = 260
+  expect(store().moveWorkOrder(orderId, 'canceled', 'QA canceled')).toBeTrue()
+  expect(store().moveWorkOrder(orderId, 'approved', 'QA reopened')).toBeTrue()
+  expect(o().inventoryEstimate).toEqual(approved)
+  expect(view().consolidated).toMatchObject({ estimate: 250000000n, expected: 50000000n })
+  x.complete()
+  x.sell()
+  inventory().cost = 300
+  expect(view().consolidated).toMatchObject({
+    revenue: 300000000n,
+    estimate: 250000000n,
+    actual: 260000000n,
+    variance: 10000000n,
+    profit: 40000000n,
+  })
+  expect(parseBackup(JSON.stringify(d())).ok).toBeTrue()
+  for (const patch of [
+    { orderId: 'wrong' },
+    { orgId: 'wrong' },
+    { at: 'wrong' },
+    { currency: 'BRL' },
+    { lines: [] },
+    { lines: [{ ...approved!.lines[0], qty: 2 }] },
+  ]) {
+    const backup = structuredClone(d())
+    Object.assign(backup.workOrders[0].inventoryEstimate!, patch)
+    expect(parseBackup(JSON.stringify(backup)).ok).toBeFalse()
+  }
+})
+test('mixed work order: inventory plus reviewed labor and transportation, payroll and cash independent', () => {
+  const x = productOrder(true)
+  const { d, move, run, draft, post, view, report } = x
+  expect(view().consolidated.preliminary).toBeTrue()
+  run({ kind: 'save', draft: draft('estimate', '55', { actual: false }) })
+  move('approved')
+  expect(view().consolidated).toMatchObject({ estimate: 305000000n, expected: 95000000n })
+  post(draft('work', '40', { source: 'labor', employeeId: d().employees[0].id, quantity: '60', category: 'labor' }))
+  post(draft('trip', '10'))
+  x.complete()
+  x.sell()
+  expect(view().consolidated).toMatchObject({ result: 100000000n, profit: null, margin: null, complete: false })
+  expect(summarize(report()).profit).toBeNull()
+  run({ kind: 'review' })
+  expect(view()).toMatchObject({
+    product: 300000000n,
+    productCost: 250000000n,
+    recognized: 100000000n,
+    actual: 50000000n,
+    orderProfit: 100000000n,
+    cashIn: 0n,
+    flow: 0n,
+    pending: 10000000n,
+  })
+  const totals = { revenue: 400000000n, estimate: 305000000n, actual: 300000000n, profit: 100000000n, margin: 2500n }
+  expect(view().consolidated).toMatchObject({ ...totals, variance: -5000000n })
+  expect(summarize(report())).toMatchObject({ ...totals, due: 400000000n })
+  expect(net(d(), 'cogs')).toBe(250000000n)
+  expect(d().accounts.filter((a) => a.kind === 'payable')).toHaveLength(1)
+  expect(d().ledger.events.some((e) => e.type === 'payroll.accrued')).toBeFalse()
+})
+test('two inventory items and quantities retain line identities and atomic valuation', () => {
+  const x = productOrder(false, 'USDC', 0.000001, 3, 1)
+  x.items.push({ productId: x.sold, name: 'Product QA', price: 10, qty: 2, discount: 1 })
+  x.save()
+  x.move('approved')
+  expect(x.view().consolidated.estimate).toBe(8000003n)
+  x.complete()
+  x.sell()
+  const v = x.view()
+  expect(v.sold?.lines.map((l) => [l.productId, l.qty, l.amount])).toEqual([
+    [x.id, 3, 3n],
+    [x.sold, 2, 8000000n],
+  ])
+  expect(new Set(v.sold?.lines.map((l) => l.moveId)).size).toBe(2)
+  expect(v.consolidated).toMatchObject({ revenue: 22000000n, profit: 13999997n, actual: 8000003n })
+  expect(net(x.d(), 'cogs')).toBe(8000003n)
+  expect(x.inventory().stock).toBe(1)
+})
+test('BRL cents, negative margin and insufficient stock stay in the existing sales engine', () => {
+  const x = productOrder(false, 'BRL', 10.07, 3, 10)
+  x.move('approved')
+  x.complete()
+  x.inventory().stock = 2
+  const before = JSON.stringify(x.d())
+  expect(x.store().recordSale(x.bill).ok).toBeFalse()
+  expect(JSON.stringify(x.d())).toBe(before)
+  x.inventory().stock = 4
+  x.sell()
+  expect(x.view().consolidated).toMatchObject({
+    revenue: 3000n,
+    actual: 3021n,
+    estimate: 3021n,
+    profit: -21n,
+    margin: -70n,
+  })
+  expect(net(x.d(), 'cogs')).toBe(3021n)
+})
+
+test('old sale is still traceable by its unique stock reference, without reconstructing an estimate', () => {
+  const x = productOrder()
+  x.move('approved')
+  x.complete()
+  x.sell()
+  const old = x.d()
+  delete x.o().inventoryEstimate
+  x.inventory().cost = 950
+  const m = old.moves.find((m) => m.kind === 'out')!
+  delete m.saleId
+  for (const label of ['Sale ', 'Venda ']) {
+    m.note = label + old.sales[0].id
+    const json = JSON.stringify(old)
+    expect(parseBackup(json).ok).toBeTrue()
+    const loaded = hydrateStore(json)
+    expect(servicePerformance(loaded, loaded.workOrders[0]).consolidated).toMatchObject({
+      estimate: null,
+      expected: null,
+      actual: 250000000n,
+      profit: 50000000n,
+    })
+    expect(x.report()[0].profit).toBe(50000000n)
+    expect(JSON.stringify(old)).toBe(json)
+  }
+  m.note = 'random-reference'
+  expect(x.view().productCost).toBeNull()
+  expect(summarize(x.report())).toMatchObject({ actual: null, profit: null, margin: null, missing: 1 })
+})
+test('do not combine missing currency or missing costs with a valid margin, even after re-pricing', () => {
+  for (const basis of ['unknown', 'missing', 'foreign'] as const) {
+    const x = productOrder()
+    if (basis === 'unknown') x.inventory().costCurrency = null
+    if (basis === 'missing') x.inventory().cost = 0
+    if (basis === 'foreign') x.inventory().costCurrency = 'BRL'
+    expect(x.view().stockEstimate?.total).toBeNull()
+    x.move('approved')
+    x.complete()
+    x.sell()
+    x.inventory().cost = 200
+    x.inventory().costCurrency = 'USDC'
+    expect(x.view().consolidated).toMatchObject({
+      estimate: null,
+      expected: null,
+      actual: null,
+      profit: null,
+      margin: null,
+    })
+    expect(x.inventory().stock).toBe(3)
+    expect(x.d().accounts).toHaveLength(1)
+  }
+})
+test('documented FX stays with the estimate and the actual line, missing evidence is pending', () => {
+  const x = productOrder()
+  x.inventory().costCurrency = 'BRL'
+  x.d().ledger.fxRates.push({
+    id: 'fx-evidence',
+    from: 'BRL',
+    to: 'USDC',
+    at: ctx.now,
+    recordedBy: ctx.actor,
+    source: 'QA document',
+    rate: '0.2',
+  })
+  x.move('approved')
+  x.complete()
+  x.sell()
+  expect(x.view().consolidated).toMatchObject({ estimate: 50000000n, actual: 50000000n, profit: 250000000n })
+  expect(x.view().sold?.lines[0].fxId).toBe('fx-evidence')
+  expect(x.o().inventoryEstimate?.lines[0].fxId).toBe('fx-evidence')
+  x.d().ledger.fxRates = []
+  expect(x.view().consolidated).toMatchObject({ estimate: null, actual: null, profit: null })
+})
+test('existing documented COGS adjustment or zero review is reused without reposting', async () => {
+  const { documentSaleCosts } = await import('../src/lib/accounting/documented-cogs')
+  for (const value of ['0', '250']) {
+    const x = productOrder()
+    x.inventory().costCurrency = null
+    x.move('approved')
+    x.complete()
+    x.sell()
+    expect(x.view().sold).toBeUndefined()
+    const sale = x.d().sales[0]
+    const outcome = documentSaleCosts(
+      x.d(),
+      {
+        saleId: sale.id,
+        accountingDate: day,
+        reason: 'QA acquisition record',
+        evidence: [{ productId: x.id, quantity: 1, unitCost: value, currency: 'USDC', document: 'QA history' }],
+      },
+      ctx,
+    )
+    if (!outcome) throw Error('documented recovery')
+    x.ref.current = outcome.data
+    const after = JSON.stringify(x.d())
+    expect(x.view().sold?.total).toBe(BigInt(value) * 1000000n)
+    expect(x.view().consolidated.estimate).toBeNull()
+    expect(x.view().orderProfit).toBe(300000000n - BigInt(value) * 1000000n)
+    const reviewed = x.d().sales[0].cogsZeroReview
+    if (value === '0') {
+      expect(reviewed?.key).toBe(outcome.entryId)
+      expect(x.view().sold?.lines[0].journalId).toBe(reviewed!.originalEntry)
+    } else expect(x.view().sold?.lines[0].journalId).toBe(outcome.entryId)
+    expect(JSON.stringify(x.d())).toBe(after)
+  }
+})
+test('ambiguous, reversed, unbalanced, cross-tenant or inconsistent sale evidence stays incomplete', () => {
+  const x = productOrder()
+  x.move('approved')
+  x.complete()
+  x.sell()
+  const base = x.d()
+  const proof = x.view().sold!.lines[0]
+  for (const mutate of [
+    (d: AppData) => {
+      d.moves = d.moves.filter((m) => m.kind !== 'out')
+    },
+    (d: AppData) => {
+      d.moves.push({ ...d.moves.find((m) => m.kind === 'out')!, id: 'another-issue' })
+    },
+    (d: AppData) => {
+      d.moves.find((m) => m.kind === 'out')!.qty++
+    },
+    (d: AppData) => {
+      d.moves.find((m) => m.kind === 'out')!.date = later
+    },
+    (d: AppData) => {
+      d.moves.find((m) => m.kind === 'out')!.environment = 'testnet'
+    },
+    (d: AppData) => {
+      d.moves.find((m) => m.kind === 'out')!.saleId = 'another-sale'
+    },
+    (d: AppData) => {
+      d.sales[0].cogs = 0
+    },
+    (d: AppData) => {
+      d.sales[0].items[0].cost = 10
+    },
+    (d: AppData) => {
+      d.sales[0].customerId = 'wrong'
+    },
+    (d: AppData) => {
+      d.sales[0].currency = 'BRL'
+    },
+    (d: AppData) => {
+      d.sales[0].canceledAt = day
+    },
+    (d: AppData) => {
+      d.workOrders[0].inventoryEstimate!.orgId = 'foreign'
+    },
+    (d: AppData) => {
+      d.ledger.events.find((e) => e.id === proof.eventId)!.orgId = 'other'
+    },
+    (d: AppData) => {
+      d.ledger.events.find((e) => e.id === proof.eventId)!.payload.cogsMinor = '1'
+    },
+    (d: AppData) => {
+      d.ledger.journal.find((j) => j.id === proof.journalId)!.links.saleId = 'other'
+    },
+    (d: AppData) => {
+      d.ledger.journal.find((j) => j.id === proof.journalId)!.lines[0].amountMinor = '100'
+    },
+    (d: AppData) => {
+      d.ledger.journal.find((j) => j.id === proof.journalId)!.lines[2].accountCode = '5100'
+    },
+    (d: AppData) => {
+      d.ledger.journal.push({
+        ...d.ledger.journal.find((j) => j.id === proof.journalId)!,
+        id: 'reversal',
+        reversalOf: proof.journalId,
+      })
+    },
+  ]) {
+    const copy = structuredClone(base)
+    mutate(copy)
+    const result = servicePerformance(copy, copy.workOrders[0])
+    expect(result.productCost).toBeNull()
+    expect(result.orderProfit).toBeNull()
+    expect(result.sold).toBeUndefined()
+  }
+})
+test('equal descriptions and amounts do not imply identity. Explicit attribution is audited, scoped and idempotent', () => {
+  const x = productOrder()
+  const { d, move, run, post, draft, store, view, o, request } = x
+  move('approved')
+  const a = post(draft('duplicate', '250', { description: 'Screen QA', category: 'part' }))
+  x.complete()
+  x.sell()
+  run({ kind: 'review' })
+  expect(view().orderProfit).toBe(-200000000n)
+  const link = {
+    kind: 'reconcileStock',
+    id: a.id,
+    choice: 'included',
+    moveId: view().sold!.lines[0].moveId,
+    note: 'QA evidence one part',
+  } as const
+  const command = request(link)
+  expect(applyCost(d(), command, { ...ctx, actor: { ...ctx.actor, role: 'auditor' } })).toMatchObject({
+    error: 'access',
+  })
+  expect(store().manageOrder({ ...command, orgId: 'foreign' })).toBe('access')
+  expect(x.doIt({ ...link, note: '' })).toBe('evidence')
+  expect(x.doIt({ ...link, moveId: 'foreign' })).toBe('ledger')
+  const snapshot = structuredClone(d())
+  expect(store().manageOrder(command)).toBeNull()
+  expect(store().manageOrder(command)).toBeNull()
+  expect(store().manageOrder({ ...command, action: { ...link, choice: 'separate' } })).toBe('stale')
+  expect(o().costing!.audit.filter((h) => h.action === 'reconcileStock')).toHaveLength(1)
+  expect(view().consolidated).toMatchObject({ profit: null, actual: 250000000n })
+  run({ kind: 'review' })
+  expect(view()).toMatchObject({ orderProfit: 50000000n, paid: 0n, pending: 250000000n })
+  expect(x.report()[0].actual).toBe(250000000n)
+  const forged = structuredClone(d())
+  forged.workOrders[0].costing!.audit.find((h) => h.stock)!.stock!.moveId = 'no-such-issue'
+  expect(parseBackup(JSON.stringify(forged)).ok).toBeFalse()
+  expect(servicePerformance(forged, forged.workOrders[0]).orderProfit).toBeNull()
+  expect(parseBackup(JSON.stringify(d())).ok).toBeTrue()
+  x.ref.current = hydrateStore(JSON.stringify(d()))
+  expect(view().orderProfit).toBe(50000000n)
+  run({ ...link, choice: 'separate', note: 'Another independent document' })
+  run({ kind: 'review' })
+  expect(view().orderProfit).toBe(-200000000n)
+  const history = d().ledger.audit
+  expect(history.slice(snapshot.ledger.audit.length).map((a) => a.action)).toEqual(Array(4).fill('record.classified'))
+  expect({ ...d().ledger, audit: history.slice(0, snapshot.ledger.audit.length) }).toEqual(snapshot.ledger)
+  for (const key of ['sales', 'accounts', 'products', 'moves', 'entries'] as const)
+    expect(d()[key]).toEqual(snapshot[key])
+})
+test('payable with an explicit movement reference: no double charge before review, partial cash remains real', () => {
+  const x = productOrder()
+  x.move('approved')
+  x.complete()
+  x.sell()
+  const issue = x.view().sold!.lines[0].moveId
+  const accountId = x.store().addAccount({
+    kind: 'payable',
+    description: 'Parts',
+    contactName: 'QA',
+    amount: 250,
+    dueDate: later,
+    category: 'Outras despesas',
+    documentNumber: issue,
+  })
+  x.store().settleAccountPartial(accountId, 60)
+  const before = structuredClone(x.d())
+  const row = x.post(x.draft('bill', '', { source: 'bill', accountId, category: 'part' }))
+  expect(row.reference).toBe(issue)
+  expect(x.view().overlap.pending.has(row.id)).toBeTrue()
+  expect(x.view().consolidated.actual).toBeNull()
+  const link = {
+    kind: 'reconcileStock',
+    id: row.id,
+    moveId: issue,
+    choice: 'included',
+    note: 'QA matched bill',
+  } as const
+  x.run(link)
+  x.run({ kind: 'review' })
+  expect(x.view()).toMatchObject({ orderProfit: 50000000n, paid: 60000000n, pending: 190000000n, flow: -60000000n })
+  const history = x.d().ledger.audit
+  expect(history.slice(before.ledger.audit.length).map((a) => a.action)).toEqual(Array(4).fill('record.classified'))
+  expect({ ...x.d().ledger, audit: history.slice(0, before.ledger.audit.length) }).toEqual(before.ledger)
+  expect(x.d().accounts).toEqual(before.accounts)
+  const extra = x.post(x.draft('other', '250', { category: 'material' }))
+  expect(x.doIt({ ...link, id: extra.id })).toBe('duplicate')
+  const wrong = x.post(x.draft('difference', '20', { category: 'part' }))
+  expect(x.doIt({ ...link, id: wrong.id })).toBe('allocation')
+})
+test('separate currencies never consolidate into a margin or a payment', () => {
+  const x = productOrder()
+  x.move('approved')
+  x.post(x.draft('other-unit', '10', { currency: 'BRL' }))
+  x.complete()
+  x.sell()
+  x.run({ kind: 'review' })
+  expect(x.view().currencies).toMatchObject([
+    { currency: 'USDC', actual: 250000000n },
+    { currency: 'BRL', actual: 1000n },
+  ])
+  expect(x.view().consolidated).toMatchObject({ profit: null, actual: null, margin: null })
+  expect(summarize(x.report()).actual).toBeNull()
+})

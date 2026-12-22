@@ -23,11 +23,22 @@ function groupBy(rows: ServiceRow[], field: 'client' | 'category' | 'id' | 'curr
 }
 function stats(rows: ServiceRow[]): [string, string][] {
   const k = summarize(rows)
+  const goods = rows.some((r) => r.details?.hasProducts)
   const money = (n: bigint | null) => valueOf(n, rows[0].currency)
   return [
-    [t('Receita de serviços', 'Service revenue'), money(k.revenue)],
+    [
+      goods
+        ? t('Receita de serviços e produtos', 'Service and product revenue')
+        : t('Receita de serviços', 'Service revenue'),
+      money(k.revenue),
+    ],
     [t('Custos registrados', 'Recorded costs'), money(k.actual)],
-    [t('Lucro bruto de serviços', 'Gross service profit'), money(k.profit)],
+    [
+      goods
+        ? t('Lucro bruto consolidado', 'Combined gross profit')
+        : t('Lucro bruto de serviços', 'Gross service profit'),
+      money(k.profit),
+    ],
     [t('Margem bruta', 'Gross margin'), percent(k.margin)],
     [t('Custo estimado', 'Estimated cost'), money(k.estimate)],
     [t('Saldo das vendas', 'Sales outstanding'), money(k.due)],
@@ -46,9 +57,11 @@ export function ServiceReport({ period }: { period: Period }) {
     String(rows.filter((r) => !!r.status?.[key]).length)
   function title(r: ServiceRow) {
     if (by === 'category')
-      return r.category === '__mixed'
-        ? t('Várias categorias', 'Multiple categories')
-        : r.category || t('Sem categoria registrada', 'No recorded category')
+      return r.category === '__products'
+        ? t('Somente produtos', 'Products only')
+        : r.category === '__mixed'
+          ? t('Várias categorias', 'Multiple categories')
+          : r.category || t('Sem categoria registrada', 'No recorded category')
     if (by === 'client') return r.name + ' · ' + r.client.slice(-8)
     return (r.status ? 'OS-' : t('Venda ', 'Sale ')) + r.id.slice(-8) + ' · ' + r.name
   }
@@ -192,12 +205,35 @@ export function ServiceReport({ period }: { period: Period }) {
                                     : t('Orçamento aprovado', 'Approved net quotation'),
                                   money(job.quoteValues?.net ?? null),
                                 ],
-                                [t('Lucro previsto', 'Expected profit'), money(job.planned)],
+                                ...(job.hasProducts
+                                  ? ([
+                                      [t('Produtos vendidos', 'Goods sold'), money(job.product)],
+                                      [t('Receita de serviços', 'Service revenue'), money(job.recognized)],
+                                      [
+                                        t('Custo estimado dos produtos', 'Estimated inventory cost'),
+                                        money(job.stockEstimate?.total ?? null),
+                                      ],
+                                      [
+                                        t('CMV de produtos', 'Product COGS'),
+                                        job.productCost === null && subset[0].invoiced
+                                          ? t('Custo pendente', 'Cost pending')
+                                          : money(job.productCost),
+                                      ],
+                                      [t('Outros custos diretos', 'Other direct costs'), money(job.actual)],
+                                    ] as [string, string][])
+                                  : []),
                                 [
-                                  job.reviewed
+                                  job.consolidated.preliminary
+                                    ? t('Previsão parcial', 'Partial projection')
+                                    : t('Lucro previsto', 'Expected profit'),
+                                  money(job.consolidated.expected),
+                                ],
+                                [t('Margem prevista', 'Expected margin'), percent(job.consolidated.expectedMargin)],
+                                [
+                                  job.consolidated.complete
                                     ? t('Variação dos custos', 'Cost variance')
                                     : t('Realizado até agora − previsão total', 'Actual to date − total estimate'),
-                                  money(job.variance),
+                                  money(job.consolidated.variance),
                                 ],
                                 [t('Recebido administrativamente', 'Administrative receipts'), money(job.cashIn)],
                                 [t('Despesas pagas', 'Paid expenses'), money(job.paid)],
@@ -215,8 +251,8 @@ export function ServiceReport({ period }: { period: Period }) {
           })}
           <p className="text-xs leading-5 text-muted">
             {t(
-              'Valores do ERP local. Resultado bruto apenas dos serviços faturados com custos completos. Custos registrados incluem ordens em execução. O saldo inclui produtos em vendas mistas. Filtros selecionam ordens inteiras e categorias múltiplas ficam juntas, sem rateio presumido.',
-              'Local ERP data. Gross result covers invoiced services with complete costs. Recorded costs include work in progress. Outstanding totals include goods on mixed sales. Filters select whole orders. Mixed categories stay together without assumed allocations.',
+              'Valores do ERP local. Resultado bruto das ordens faturadas com custos completos, incluindo produtos e CMV. Custos registrados incluem ordens em execução. O saldo inclui produtos em vendas mistas. Filtros selecionam ordens inteiras e categorias múltiplas ficam juntas, sem rateio presumido.',
+              'Local ERP data. Gross profit includes products and COGS on invoiced work orders with complete costs. Recorded costs include work in progress. Outstanding totals include goods on mixed sales. Filters select whole orders. Mixed categories stay together without assumed allocations.',
             )}
           </p>
         </>

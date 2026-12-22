@@ -1,3 +1,4 @@
+import { CompareMaterial, StockTrace } from './StockCost'
 import { FeeRecord, feeLabel } from './ServiceFee'
 import { approvedEstimate, quantityLabel, realization, startRealization } from '@/lib/service-realization'
 import { marginBps } from '@/lib/service-profit'
@@ -64,6 +65,7 @@ const actionTitle = (r: ServiceCost) =>
             : t('Confirmar custo', 'Confirm cost')
 const auditText = (kind: CostAction['kind']) =>
   ({
+    reconcileStock: t('Conferência do CMV', 'COGS review'),
     classify: t('Classificação registrada', 'Classification recorded'),
     save: t('Salvo', 'Saved'),
     post: t('Confirmado', 'Confirmed'),
@@ -180,7 +182,11 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
   const [reverse, ask] = useState<ServiceCost>()
   const [note, reason] = useState('')
   const [busy, lock] = useState(false)
-  if (o.costing && o.costing.orgId !== data.ledger.orgId) return <p role="alert">{issue('access')}</p>
+  if (
+    (o.costing && o.costing.orgId !== data.ledger.orgId) ||
+    (o.inventoryEstimate && o.inventoryEstimate.orgId !== data.ledger.orgId)
+  )
+    return <p role="alert">{issue('access')}</p>
   const p = servicePerformance(data, o)
   const file = o.costing
   const rows = file?.rows ?? []
@@ -237,15 +243,28 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
       },
     })
   const changes = rows.some((r) => r.actual && r.state === 'draft')
-  const summary = p.mixed
-    ? t('Custos por moeda', 'Costs by currency')
-    : p.profit === null
-      ? p.actual === null
-        ? p.estimated === null
-          ? t('Custos não informados', 'Costs not recorded')
-          : t('Estimativa', 'Estimate') + ' · ' + money(p.estimated)
-        : t('Custos registrados', 'Recorded costs') + ' · ' + money(p.actual)
-      : t('Lucro bruto', 'Gross profit') + ' · ' + money(p.profit) + ' · ' + percent(p.margin)
+  const totals = p.consolidated
+  const stockPending = t('Custo pendente', 'Cost pending')
+  const summary =
+    p.hasProducts && !p.mixed
+      ? totals.profit !== null
+        ? t('Lucro bruto da OS', 'Order gross profit') + ' · ' + money(totals.profit) + ' · ' + percent(totals.margin)
+        : o.saleId
+          ? totals.actual === null
+            ? stockPending
+            : t('Custo parcial', 'Partial cost') + ' · ' + money(totals.actual)
+          : totals.estimate === null
+            ? stockPending
+            : t('Estimativa', 'Estimate') + ' · ' + money(totals.estimate)
+      : p.mixed
+        ? t('Custos por moeda', 'Costs by currency')
+        : p.profit === null
+          ? p.actual === null
+            ? p.estimated === null
+              ? t('Custos não informados', 'Costs not recorded')
+              : t('Estimativa', 'Estimate') + ' · ' + money(p.estimated)
+            : t('Custos registrados', 'Recorded costs') + ' · ' + money(p.actual)
+          : t('Lucro bruto', 'Gross profit') + ' · ' + money(p.profit) + ' · ' + percent(p.margin)
   return (
     <>
       <Delivery o={o} zone={data.settings.accountingTimeZone} submit={submit} />
@@ -254,12 +273,16 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
           <span className="inline-flex max-w-full flex-wrap items-center gap-2 align-middle">
             <Calculator size={16} className="text-sky" />
             {t('Custos e rentabilidade', 'Costs & profitability')}
-            <Badge tone={p.profit === null ? 'neutral' : p.profit < 0n ? 'bad' : 'ok'}>{summary}</Badge>
+            <Badge tone={totals.profit === null ? 'neutral' : totals.profit < 0n ? 'bad' : 'ok'}>{summary}</Badge>
           </span>
         </summary>
         <div className="space-y-4 px-3 pb-4 sm:px-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-            <h3 className="font-semibold">{t('Resultado do serviço', 'Service performance')}</h3>
+            <h3 className="font-semibold">
+              {p.hasProducts
+                ? t('Resultado da ordem', 'Order performance')
+                : t('Resultado do serviço', 'Service performance')}
+            </h3>
             {mutable && (
               <Button small disabled={busy} onClick={add}>
                 <Plus size={15} />
@@ -267,35 +290,126 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
               </Button>
             )}
           </div>
-          <Measures
-            rows={[
-              [t('Primeiro valor líquido registrado', 'First recorded net amount'), money(p.quote)],
-              [
-                planned ? t('Serviços orçados', 'Quoted services') : t('Serviços aprovados', 'Approved services'),
-                money(p.approved),
-              ],
-              [t('Receita reconhecida', 'Recognized revenue'), money(p.recognized)],
-              [t('Lucro bruto do serviço', 'Gross service profit'), money(p.profit)],
-              [t('Custos estimados', 'Estimated costs'), money(p.estimated)],
-              [t('Custos realizados', 'Actual costs'), money(p.actual)],
-              [
-                p.reviewed
-                  ? t('Realizado − previsto', 'Actual − estimate')
-                  : t('Realizado até agora − previsão total', 'Actual to date − total estimate'),
-                money(p.variance),
-              ],
-              [t('Lucro previsto', 'Expected profit'), money(p.planned)],
-              [t('Margem prevista', 'Expected margin'), percent(p.projected)],
-              [t('Margem realizada', 'Actual margin'), percent(p.margin)],
-              [t('Variação da margem', 'Margin change'), percent(p.delta, true)],
-            ]}
-          />
-          {o.items.some((i) => i.productId) && (
+          {p.hasProducts ? (
+            <section className="space-y-3" data-testid="order-profit">
+              <Measures
+                rows={[
+                  [t('Valor bruto', 'Gross quotation'), money(p.quoteValues?.gross ?? null)],
+                  [t('Desconto', 'Discount'), money(p.quoteValues?.discount ?? null)],
+                  [
+                    planned ? t('Orçamento líquido', 'Net quotation') : t('Orçamento aprovado', 'Approved quote'),
+                    money(p.quoteValues?.net ?? null),
+                  ],
+                  [t('Receita reconhecida', 'Recognized revenue'), money(totals.revenue)],
+                ]}
+              />
+              <div className="space-y-2 rounded-xl bg-fill/5 p-3">
+                <h4 className="font-semibold">{t('Previsão', 'Estimate')}</h4>
+                <Measures
+                  rows={[
+                    [
+                      t('Custo estimado dos produtos', 'Estimated inventory cost'),
+                      p.stockEstimate?.total == null ? stockPending : money(p.stockEstimate.total),
+                    ],
+                    [t('Outras estimativas', 'Other estimates'), money(p.estimated)],
+                    [t('Custo total previsto', 'Total estimated cost'), money(totals.estimate)],
+                    [t('Resultado previsto', 'Expected result'), money(totals.expected)],
+                    [t('Margem prevista', 'Expected margin'), percent(totals.expectedMargin)],
+                  ]}
+                />
+                {totals.preliminary && (
+                  <p className="text-xs text-muted">
+                    {t(
+                      'Previsão parcial, sem estimativas de serviço.',
+                      'Partial projection without service estimates.',
+                    )}
+                  </p>
+                )}
+                {!planned && !o.inventoryEstimate && (
+                  <p className="text-xs text-muted">
+                    {t('Sem custo de estoque preservado na aprovação.', 'No inventory estimate was saved at approval.')}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2 rounded-xl border border-line p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-semibold">{t('Realizado', 'Actual')}</h4>
+                  <Badge tone={totals.complete ? 'ok' : 'neutral'}>
+                    {totals.complete
+                      ? t('Documentado', 'Documented')
+                      : o.saleId
+                        ? t('Provisório', 'Provisional')
+                        : t('Sem faturamento', 'Not invoiced')}
+                  </Badge>
+                </div>
+                <Measures
+                  rows={[
+                    [t('Produtos vendidos', 'Goods sold'), money(p.product)],
+                    [t('Receita de serviços', 'Service revenue'), money(p.recognized)],
+                    [t('CMV de produtos', 'Product COGS'), o.saleId && !p.sold ? stockPending : money(p.productCost)],
+                    [t('Outros custos diretos', 'Other direct costs'), money(p.actual)],
+                    [t('Custo direto total', 'Total direct cost'), money(totals.actual)],
+                    [
+                      totals.complete
+                        ? t('Lucro bruto da OS', 'Order gross profit')
+                        : t('Resultado provisório', 'Provisional result'),
+                      money(totals.result),
+                    ],
+                    [t('Margem realizada', 'Actual margin'), percent(totals.margin)],
+                    [t('Realizado − previsto', 'Actual − estimate'), money(totals.variance)],
+                  ]}
+                />
+                {!!p.overlap.pending.size && (
+                  <p role="status" className="text-warn text-xs">
+                    {t(
+                      'Confira a origem das despesas vinculadas antes de consolidar o CMV.',
+                      'Review linked expenses before consolidating COGS.',
+                    )}
+                  </p>
+                )}
+              </div>
+              {p.hasServices && (
+                <details className="space-y-2 text-xs">
+                  <summary className="cursor-pointer font-semibold text-sky">
+                    {t('Somente serviços', 'Services only')}
+                  </summary>
+                  <Measures
+                    rows={[
+                      [t('Serviços orçados', 'Quoted services'), money(p.approved)],
+                      [t('Custo estimado dos serviços', 'Estimated service costs'), money(p.estimated)],
+                      [t('Lucro previsto', 'Expected profit'), money(p.planned)],
+                      [t('Margem prevista', 'Expected margin'), percent(p.projected)],
+                      [t('Lucro bruto do serviço', 'Gross service profit'), money(p.profit)],
+                      [t('Margem realizada', 'Actual margin'), percent(p.margin)],
+                      [t('Variação da margem', 'Margin change'), percent(p.delta, true)],
+                    ]}
+                  />
+                </details>
+              )}
+              <StockTrace p={p} order={o} links />
+            </section>
+          ) : (
             <Measures
               rows={[
-                [t('Produtos vendidos', 'Goods sold'), money(p.product)],
-                [t('CMV de produtos', 'Product COGS'), money(p.productCost)],
-                [t('Lucro bruto da OS', 'Order gross profit'), money(p.orderProfit)],
+                [t('Primeiro valor líquido registrado', 'First recorded net amount'), money(p.quote)],
+                [
+                  planned ? t('Serviços orçados', 'Quoted services') : t('Serviços aprovados', 'Approved services'),
+                  money(p.approved),
+                ],
+                [t('Receita reconhecida', 'Recognized revenue'), money(p.recognized)],
+                [t('Lucro bruto do serviço', 'Gross service profit'), money(p.profit)],
+                [t('Custos estimados', 'Estimated costs'), money(p.estimated)],
+                [t('Custos realizados', 'Actual costs'), money(p.actual)],
+                [
+                  p.reviewed
+                    ? t('Realizado − previsto', 'Actual − estimate')
+                    : t('Realizado até agora − previsão total', 'Actual to date − total estimate'),
+                  money(p.variance),
+                ],
+                [t('Lucro previsto', 'Expected profit'), money(p.planned)],
+                [t('Margem prevista', 'Expected margin'), percent(p.projected)],
+                [t('Margem realizada', 'Actual margin'), percent(p.margin)],
+                [t('Variação da margem', 'Margin change'), percent(p.delta, true)],
               ]}
             />
           )}
@@ -313,32 +427,46 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                         'Há custos em outra moeda. Sem taxa validada, lucro e margem consolidados ficam indisponíveis.',
                         'Costs include another currency. Consolidated profit and margin are unavailable without a verified rate.',
                       )
-                    : p.actual === null
-                      ? t(
-                          'Custos não informados. Para custo zero, registre o motivo e a referência.',
-                          'Costs not recorded. For zero cost, record a reason and reference.',
-                        )
-                      : p.reviewed
+                    : p.hasProducts
+                      ? totals.complete
                         ? t(
-                            'Custos conferidos. O lucro usa a receita faturada do serviço, líquida de descontos.',
-                            'Costs reviewed. Profit uses invoiced service revenue net of discounts.',
+                            'O CMV já está incluído. Conferir a ordem não altera estoque nem caixa.',
+                            'COGS is already included. Reviewing the order does not change stock or cash.',
                           )
                         : t(
-                            'Total parcial. Conclua o trabalho, confirme todos os custos e confira o total para calcular a margem após o faturamento.',
-                            'Partial total. Complete the work, confirm all costs and review the total to calculate margin after invoicing.',
-                          )}
+                            'A venda registra automaticamente o CMV. Confira os demais custos da execução em separado.',
+                            'The sale records COGS automatically. Review other job costs separately.',
+                          )
+                      : p.actual === null
+                        ? t(
+                            'Custos não informados. Para custo zero, registre o motivo e a referência.',
+                            'Costs not recorded. For zero cost, record a reason and reference.',
+                          )
+                        : p.reviewed
+                          ? t(
+                              'Custos conferidos. O lucro usa a receita faturada do serviço, líquida de descontos.',
+                              'Costs reviewed. Profit uses invoiced service revenue net of discounts.',
+                            )
+                          : t(
+                              'Total parcial. Conclua o trabalho, confirme todos os custos e confira o total para calcular a margem após o faturamento.',
+                              'Partial total. Complete the work, confirm all costs and review the total to calculate margin after invoicing.',
+                            )}
               </p>
-              {o.status === 'completed' && !changes && (p.actual !== null || p.mixed) && !p.reviewed && (
-                <Button
-                  small
-                  variant="subtle"
-                  onClick={uiAction(async () => {
-                    await submit({ kind: 'review' })
-                  })}
-                >
-                  {t('Confirmar custos completos', 'Confirm all costs recorded')}
-                </Button>
-              )}
+              {o.status === 'completed' &&
+                !changes &&
+                (p.actual !== null || p.mixed || p.overlap.excluded.size > 0) &&
+                !p.reviewed &&
+                !p.overlap.pending.size && (
+                  <Button
+                    small
+                    variant="subtle"
+                    onClick={uiAction(async () => {
+                      await submit({ kind: 'review' })
+                    })}
+                  >
+                    {t('Confirmar custos completos', 'Confirm all costs recorded')}
+                  </Button>
+                )}
             </div>
           )}
           <div className="space-y-3 rounded-xl bg-fill/5 p-3">
@@ -433,6 +561,9 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                             </strong>
                           </div>
                         </div>
+                        {p.sold && (
+                          <CompareMaterial row={r} order={o} parts={p.sold.lines} busy={busy} submit={submit} />
+                        )}
                         <p className="text-xs text-muted">
                           {r.quantity}
                           {r.source === 'labor' ? ' min × ' + r.unit + '/' + t('hora', 'hour') : ' × ' + r.unit}{' '}
@@ -608,6 +739,16 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                     auditText(h.action),
                     h.id,
                     h.note,
+                    h.stock &&
+                      [
+                        h.stock.saleId,
+                        h.stock.productId,
+                        h.stock.moveId,
+                        h.stock.journalId,
+                        h.stock.choice === 'included'
+                          ? t('Incluído no CMV', 'Included in COGS')
+                          : t('Independente', 'Independent'),
+                      ].join(' · '),
                     h.correction &&
                       [
                         h.correction.originalCategory,

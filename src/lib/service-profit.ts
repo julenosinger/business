@@ -7,10 +7,12 @@ import { quotation, originalNet } from './quotation'
 import { validAllocations } from './service-realization'
 import { billing } from './service-billing'
 import { activeCosts, type ServiceCost } from './service-costs'
-import { saleBreakdown, serviceRevenueMinor } from './sale-pricing'
+import { saleBreakdown } from './sale-pricing'
+import { saleProof } from './sale-trace'
+import { estimatedStock, soldInventory, inventoryOverlap } from './service-stock'
 import { expenseStatus, payments } from './service-payments'
 export { expenseStatus, payments } from './service-payments'
-import type { AppData, CurrencyCode, WorkOrder, Sale } from './types'
+import type { AppData, CurrencyCode, WorkOrder } from './types'
 import type { NetworkId } from './network'
 import type { Period } from './selectors'
 
@@ -20,34 +22,6 @@ export function marginBps(profit: bigint | null, revenue: bigint | null) {
   return ((abs * 10000n + revenue / 2n) / revenue) * (profit < 0n ? -1n : 1n)
 }
 const one = <T>(rows: T[]) => (rows.length === 1 ? rows[0] : undefined)
-function saleProof(d: AppData, s: Sale) {
-  if (s.canceledAt || !s.currency) return
-  const event = one(
-    d.ledger.events.filter(
-      (e) =>
-        e.type === 'sale.recorded' &&
-        e.environment === s.environment &&
-        e.source.recordId === s.id &&
-        e.currency === s.currency &&
-        e.orgId === d.ledger.orgId &&
-        activeJournal(d.ledger, e),
-    ),
-  )
-  const journal = event && activeJournal(d.ledger, event)
-  const services = serviceRevenueMinor(s.items, s.total, s.currency)
-  const total = fromNumber(s.total, s.currency)
-  if (
-    !event ||
-    !journal ||
-    services === null ||
-    total === null ||
-    String(total) !== event.amountMinor ||
-    journalNet(d.ledger, journal, 'revenue_services') !== -services ||
-    journalNet(d.ledger, journal, 'revenue_sales') !== services - total
-  )
-    return
-  return { services, total, journal, event }
-}
 
 // Attribute supplier cash once, only when the whole documented purchase was
 // consumed by this order. Never prorate a shared order, payroll or general stock.
@@ -174,15 +148,23 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const b = billing(d, o),
     sale = b.sale
   const proof = sale && saleProof(d, sale)
-  const scoped = !o.costing || o.costing.orgId === d.ledger.orgId
+  const scoped =
+    (!o.costing || o.costing.orgId === d.ledger.orgId) &&
+    (!o.inventoryEstimate || o.inventoryEstimate.orgId === d.ledger.orgId)
   const valid = scoped && o.status !== 'canceled' && !['review', 'reversed'].includes(b.state)
   const recognized = valid && proof ? proof.services : null
   const quoteValues = quotation(o.items, o.currency, o.total)
   const lines = quoteValues && saleBreakdown(o.items, o.currency)
   const approved = lines ? o.items.reduce((n, i, k) => n + (i.serviceId ? lines.subtotals[k] : 0n), 0n) : null
   const product = proof && valid ? proof.total - proof.services : null
-  const productCost = proof && valid && !sale?.cogsStatus ? journalNet(d.ledger, proof.journal, 'cogs') : null
+  const hasProducts = o.items.some((i) => i.productId)
+  const hasServices = o.items.some((i) => i.serviceId)
+  const stockEstimate = scoped && hasProducts ? estimatedStock(d, o) : undefined
+  const sold = hasProducts && valid && sale && proof ? soldInventory(d, o, sale, proof) : undefined
+  const productCost = hasProducts ? (sold?.total ?? null) : proof && valid ? 0n : null
   const costs = scoped ? activeCosts(o) : []
+  const overlap = inventoryOverlap(d, o, costs, sold?.lines ?? [])
+  const allocated = costs.filter((r) => !overlap.excluded.has(r.id))
   const estimates = scoped
     ? (o.costing?.rows.filter((r) => !r.actual && (r.state === 'approved' || r.state === 'draft')) ?? [])
     : []
@@ -193,7 +175,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       : null
   const estimated = sum(estimates)
   const planned = estimated !== null && approved !== null ? approved - estimated : null
-  const actual = sum(costs)
+  const actual = overlap.pending.size ? null : sum(allocated)
   const intact =
     scoped &&
     validAllocations(o) &&
@@ -218,12 +200,61 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       intact && bills.every((p) => p !== null) ? bills.reduce((sum, p) => sum + p[key], 0n) : null
     return {
       currency,
-      actual: intact ? rows.reduce((sum, r) => sum + BigInt(r.amountMinor), 0n) : null,
+      actual:
+        !intact || overlap.pending.size || (currency === o.currency && hasProducts && productCost === null)
+          ? null
+          : rows.reduce(
+              (sum, r) => (overlap.excluded.has(r.id) ? sum : sum + BigInt(r.amountMinor)),
+              currency === o.currency ? (productCost ?? 0n) : 0n,
+            ),
       paid: total('admin'),
       pending: total('open'),
       external: total('external'),
     }
   })
+  // The service-only measures stay available. Combine the sale's proven inventory
+  // leg with independent allocations once, never including a planned amount in posted costs.
+  const revenue = proof && valid ? proof.total : null
+  const net = quoteValues?.net ?? null
+  const stockPlan = stockEstimate?.total ?? null
+  const estimate = !hasProducts
+    ? estimated
+    : !valid || stockPlan === null || (estimates.length && estimated === null)
+      ? null
+      : stockPlan + (estimated ?? 0n)
+  const expected = estimate !== null && net !== null ? net - estimate : null
+  const totalCost = !hasProducts
+    ? actual
+    : !intact ||
+        !valid ||
+        mixed ||
+        overlap.pending.size ||
+        productCost === null ||
+        (allocated.length && actual === null)
+      ? null
+      : productCost + (actual ?? 0n)
+  const pendingDraft = o.costing?.rows.some((r) => r.actual && r.state === 'draft')
+  const complete = hasProducts
+    ? totalCost !== null &&
+      o.status === 'completed' &&
+      !pendingDraft &&
+      (reviewed || (!hasServices && !costs.length && !estimates.length))
+    : profit !== null
+  const result = revenue !== null && totalCost !== null ? revenue - totalCost : null
+  const orderProfit = complete ? result : null
+  const consolidated = {
+    revenue,
+    estimate,
+    expected,
+    expectedMargin: marginBps(expected, net),
+    actual: totalCost,
+    result,
+    profit: orderProfit,
+    margin: marginBps(orderProfit, revenue),
+    variance: estimate !== null && totalCost !== null ? totalCost - estimate : null,
+    complete,
+    preliminary: hasProducts && hasServices && !estimates.length,
+  }
   const paid = mixed ? null : groups[0].paid
   const pending = mixed ? null : groups[0].pending
   const externalCosts = mixed ? null : groups[0].external
@@ -268,7 +299,13 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     margin,
     projected,
     planned,
-    orderProfit: profit !== null && product !== null && productCost !== null ? profit + product - productCost : null,
+    orderProfit,
+    consolidated,
+    stockEstimate,
+    sold,
+    hasProducts,
+    hasServices,
+    overlap,
     variance: estimated !== null && actual !== null ? actual - estimated : null,
     delta: margin !== null && projected !== null ? margin - projected : null,
     exclusivePurchases: purchases.bills.length,
@@ -309,10 +346,15 @@ export function serviceRows(d: AppData, env: NetworkId, period: Period, day: str
   const inside = (date: string) => date >= period.from && date <= period.to
   const linked = new Set<string>()
   for (const o of d.workOrders) {
-    if (o.environment !== env || (o.costing && o.costing.orgId !== d.ledger.orgId)) continue
+    if (
+      o.environment !== env ||
+      (o.costing && o.costing.orgId !== d.ledger.orgId) ||
+      (o.inventoryEstimate && o.inventoryEstimate.orgId !== d.ledger.orgId)
+    )
+      continue
     if (o.saleId) linked.add(o.saleId)
     const items = o.items.filter((i) => i.serviceId !== undefined)
-    if (o.status === 'canceled' || !items.length) continue
+    if (o.status === 'canceled' || !o.items.length) continue
     const p = servicePerformance(d, o)
     const sale = d.sales.find((s) => s.id === o.saleId && s.environment === env)
     if (!inside(p.revenueDate ?? sale?.date ?? o.date) || sale?.canceledAt) continue
@@ -323,12 +365,12 @@ export function serviceRows(d: AppData, env: NetworkId, period: Period, day: str
       client: o.customerId,
       currency: o.currency,
       serviceIds: items.map((i) => i.serviceId),
-      category: categories.size > 1 ? '__mixed' : (items[0].serviceCategory ?? ''),
+      category: !items.length ? '__products' : categories.size > 1 ? '__mixed' : (items[0].serviceCategory ?? ''),
       invoiced: !!o.saleId,
-      revenue: p.recognized,
-      actual: p.actual,
-      estimate: p.estimated,
-      profit: p.profit,
+      revenue: p.consolidated.revenue,
+      actual: p.consolidated.actual,
+      estimate: p.consolidated.estimate,
+      profit: p.consolidated.profit,
       due: p.due,
       status: progress(o, day, d.settings.accountingTimeZone),
       details: p,
@@ -396,8 +438,15 @@ export function summarize(rows: ServiceRow[]) {
     items.reduce((n, r) => n + (r[key] ?? 0n), 0n)
   const revenue = invoices.some((r) => r.revenue === null) ? null : sum(invoices, 'revenue')
   const profit = complete ? sum(invoices, 'profit') : null
-  const actual = !rows.some((r) => r.details?.mixed) && rows.some((r) => r.actual !== null) ? sum(rows, 'actual') : null
-  const estimate = rows.some((r) => r.estimate !== null) ? sum(rows, 'estimate') : null
+  const missingStock = invoices.some((r) => r.details?.hasProducts && r.actual === null)
+  const actual =
+    !missingStock && !rows.some((r) => r.details?.mixed) && rows.some((r) => r.actual !== null)
+      ? sum(rows, 'actual')
+      : null
+  const estimate =
+    !rows.some((r) => r.details?.hasProducts && r.estimate === null) && rows.some((r) => r.estimate !== null)
+      ? sum(rows, 'estimate')
+      : null
   return {
     revenue,
     profit,

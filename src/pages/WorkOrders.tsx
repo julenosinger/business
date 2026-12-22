@@ -1,3 +1,4 @@
+import { StockPreview } from '@/components/StockCost'
 import { QuoteBreakdown, QuoteHistory } from '@/components/Quotation'
 import { quotation } from '@/lib/quotation'
 import { WorkPlan } from '@/components/WorkPlan'
@@ -386,6 +387,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
               {t('Total líquido', 'Net total')} · {amounts ? formatCurrency(amounts.total, currency) : '—'}
             </strong>
           </div>
+          {complete && <StockPreview data={data} day={today()} order={{items,environment:network,currency}}/>}
           {amounts && <QuoteBreakdown order={{items,currency,total:amounts.total,status:'draft'}} showNet={false}/>}
           <p className="text-xs text-muted">
             {t(

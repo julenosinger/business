@@ -317,7 +317,7 @@ export function recordAdvance(
   )
     return null
   const order =
-    request.approve && o.status === 'draft' ? advanceOrder(o, 'approved', ctx.now) : request.approve ? null : o
+    request.approve && o.status === 'draft' ? advanceOrder(o, 'approved', ctx.now, undefined, d.settings.accountingTimeZone, d) : request.approve ? null : o
   if (!order || !['approved', 'in_progress', 'completed'].includes(order.status) || potentialSales(d, order).length)
     return null
   const id = crypto.randomUUID(),

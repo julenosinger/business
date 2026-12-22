@@ -1696,7 +1696,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       moveWorkOrder: (id, status, reason) => {
         const d = dataRef.current
         const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
-        const next = order && advanceOrder(order, status, new Date().toISOString(), reason, d.settings.accountingTimeZone)
+        const next = order && advanceOrder(order, status, new Date().toISOString(), reason, d.settings.accountingTimeZone, d)
         if (!next) return false
         if (next.appointmentId && order?.status === 'canceled' &&
             (!d.appointments.some(a => a.id === next.appointmentId && a.environment === next.environment && !a.saleId) ||
@@ -1931,7 +1931,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               const it = items.find((i) => i.productId === p.id)
               return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
-            moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
+            moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
           let accountId: string | undefined
           // USDC e a prazo geram uma OBRIGAÇÃO a receber (não caixa imediato). USDC aguarda a Treasury confirmar o recebimento.

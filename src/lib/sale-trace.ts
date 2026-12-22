@@ -1,4 +1,6 @@
-import { saleBreakdown } from './sale-pricing'
+import { activeJournal, journalNet } from './accounting/obligations'
+import { fromNumber } from './accounting/money'
+import { serviceRevenueMinor, saleBreakdown } from './sale-pricing'
 import type { AppData, Entry, Sale } from './types'
 
 function unique<T>(matches: T[]) {
@@ -51,4 +53,33 @@ export function traceSale(d: AppData, s: Sale) {
     ),
   )
   return { kind, currency, gross, net, account: account || undefined, event }
+}
+
+export function saleProof(d: AppData, s: Sale) {
+  if (s.canceledAt || !s.currency) return
+  const event = unique(
+    d.ledger.events.filter(
+      (e) =>
+        e.type === 'sale.recorded' &&
+        e.environment === s.environment &&
+        e.source.recordId === s.id &&
+        e.currency === s.currency &&
+        e.orgId === d.ledger.orgId &&
+        activeJournal(d.ledger, e),
+    ),
+  )
+  const journal = event && activeJournal(d.ledger, event)
+  const services = serviceRevenueMinor(s.items, s.total, s.currency)
+  const total = fromNumber(s.total, s.currency)
+  if (
+    !event ||
+    !journal ||
+    services === null ||
+    total === null ||
+    String(total) !== event.amountMinor ||
+    journalNet(d.ledger, journal, 'revenue_services') !== -services ||
+    journalNet(d.ledger, journal, 'revenue_sales') !== services - total
+  )
+    return
+  return { services, total, journal, event }
 }

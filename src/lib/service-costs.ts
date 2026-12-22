@@ -1,3 +1,13 @@
+import {
+  validStockQuote,
+  saleIssue,
+  materialBill,
+  soldInventory,
+  stockDecision,
+  type StockDecision,
+} from './service-stock'
+import { saleProof } from './sale-trace'
+import { billing } from './service-billing'
 import { classifyFee, validCorrection, validDecision } from './service-fee-correction'
 import {
   correctionFor,
@@ -102,6 +112,7 @@ export interface CostFile {
   approved?: { at: string; estimates: string[] }
   reviewed?: Stamp
   audit: (Stamp & {
+    stock?: StockDecision
     action: CostAction['kind']
     id?: string
     note?: string
@@ -110,6 +121,7 @@ export interface CostFile {
   })[]
 }
 export type CostAction =
+  | { kind: 'reconcileStock'; id: string; moveId: string; choice: StockDecision['choice']; note: string }
   | ({ kind: 'classify'; id: string } & FeeDecision)
   | { kind: 'save'; draft: CostDraft; confirm?: boolean }
   | { kind: 'post'; id: string }
@@ -243,7 +255,7 @@ export function validServiceExtensions(d: AppData) {
   const ids = new Set<string>(),
     accounts = new Set<string>()
   for (const o of d.workOrders) {
-    if (!o || typeof o !== 'object' || !validQuoteHistory(o)) return false
+    if (!o || typeof o !== 'object' || !validQuoteHistory(o) || !validStockQuote(d, o)) return false
     if (o.plan && !validDates(o.plan)) return false
     if (
       o.scheduleHistory &&
@@ -264,6 +276,37 @@ export function validServiceExtensions(d: AppData) {
     if (!f || f.version !== 1 || f.orgId !== d.ledger.orgId || !Array.isArray(f.rows) || !Array.isArray(f.audit))
       return false
     if (f.audit.some((a) => !a?.actor || !a.at || !a.action)) return false
+    for (const h of f.audit) {
+      if (h.action !== 'reconcileStock' && !h.stock) continue
+      if (
+        h.action !== 'reconcileStock' ||
+        !h.stock ||
+        !h.stock.saleId ||
+        h.stock.saleId !== o.saleId ||
+        !h.stock.moveId ||
+        !h.stock.journalId ||
+        !d.moves.some(
+          (m) =>
+            m.id === h.stock!.moveId &&
+            m.productId === h.stock!.productId &&
+            m.environment === o.environment &&
+            saleIssue(m, h.stock!.saleId),
+        ) ||
+        !d.ledger.journal.some(
+          (j) =>
+            j.id === h.stock!.journalId &&
+            j.orgId === f.orgId &&
+            j.environment === o.environment &&
+            j.currency === o.currency,
+        ) ||
+        !o.items.some((i) => i.productId && i.productId === h.stock!.productId) ||
+        !['included', 'separate'].includes(h.stock.choice) ||
+        typeof h.note !== 'string' ||
+        h.note.trim().length < 3 ||
+        !f.rows.some((r) => r?.id === h.id && materialBill(r))
+      )
+        return false
+    }
     const decisions = new Set<string>()
     for (const h of f.audit) {
       if (h.action !== 'classify' && h.correction === undefined) continue
@@ -888,9 +931,11 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ctx.actor.kind !== 'user' ||
     !ctx.actor.id.trim() ||
     !can(ctx.actor.role, a.kind === 'reverse' ? 'entry.reverse' : 'entry.post') ||
+    (a.kind === 'reconcileStock' && !can(ctx.actor.role, 'reconciliation.review')) ||
     (a.kind === 'classify' && !can(ctx.actor.role, 'fee.record')) ||
     orgId !== d.ledger.orgId ||
     req.currency !== o.currency ||
+    (o.inventoryEstimate && o.inventoryEstimate.orgId !== orgId) ||
     (o.costing && (o.costing.orgId !== orgId || o.costing.version !== 1))
   )
     return fail('access')
@@ -955,12 +1000,76 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     const retry = inputCost(d, o, a.draft, day)
     if (typeof retry !== 'string' && sameCost(old, retry)) return { ok: true, next: d }
   }
+  let match: import('./service-stock').SoldPart | undefined
+  if (a.kind === 'reconcileStock') {
+    if (
+      !old ||
+      old.state !== 'posted' ||
+      !materialBill(old) ||
+      !expenseStatus(d, o, old) ||
+      (a.choice !== 'included' && a.choice !== 'separate') ||
+      typeof a.note !== 'string' ||
+      a.note.trim().length < 3 ||
+      a.note.length > 400
+    )
+      return fail('evidence')
+    const b = billing(d, o)
+    const proof = b.sale && saleProof(d, b.sale)
+    const parts = b.sale && proof && soldInventory(d, o, b.sale, proof)
+    const part = parts?.lines.find((l) => l.moveId === a.moveId)
+    match = part
+    if (!part || b.state === 'review' || b.state === 'reversed') return fail('ledger')
+    const previous = file.audit
+      .slice()
+      .reverse()
+      .find((h) => h.action === 'reconcileStock' && h.id === old.id)
+    if (
+      previous?.stock?.moveId === part.moveId &&
+      previous.stock.choice === a.choice &&
+      previous.note === a.note.trim()
+    )
+      return { ok: true, next: d }
+  }
   if (req.revision !== file.audit.length) return fail('stale')
   if (o.status === 'canceled') return fail('state')
   const change = (order: WorkOrder, data = d): Result => ({
     ok: true,
     next: { ...data, workOrders: data.workOrders.map((v) => (v === o ? order : v)) },
   })
+  if (a.kind === 'reconcileStock') {
+    const part = match
+    if (!part || !old) return fail('ledger')
+    if (a.choice === 'included') {
+      if (old.amountMinor !== String(part.amount) || old.currency !== o.currency) return fail('allocation')
+      if (
+        activeCosts(o).some((r) => {
+          const link = stockDecision(o, r.id)
+          return r.id !== old.id && link?.choice === 'included' && link.moveId === part.moveId
+        })
+      )
+        return fail('duplicate')
+    }
+    const stock: StockDecision = {
+      choice: a.choice,
+      moveId: part.moveId,
+      productId: part.productId,
+      saleId: part.saleId,
+      journalId: part.journalId,
+    }
+    const costing: CostFile = {
+      ...file,
+      reviewed: undefined,
+      audit: [...file.audit, { ...stamp, action: 'reconcileStock', id: old.id, note: a.note.trim(), stock }],
+    }
+    const ledger = withAudit(
+      d.ledger,
+      ctx,
+      'record.classified',
+      [o.id, old.id, part.saleId, part.moveId, a.choice, a.note.trim()].join(' · '),
+      { entryId: part.journalId, eventId: part.eventId },
+    )
+    return change({ ...o, costing }, { ...d, ledger })
+  }
   if (a.kind === 'classify') {
     if (!old) return fail('state')
     const result = classifyFee(d, o, old, a, day, ctx)

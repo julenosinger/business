@@ -1,3 +1,5 @@
+import { captureStockQuote } from './service-stock'
+import type { AppData } from './types'
 import { validQuoteHistory } from './quotation'
 import { businessDate } from './business-date'
 import { exactAmount, saleTotal } from './sale-pricing'
@@ -42,7 +44,7 @@ export function finalizedPrices(order: WorkOrder) {
   )
 }
 
-export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string, zone?: string): WorkOrder | null {
+export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string, note?: string, zone?: string, data?: AppData): WorkOrder | null {
   if (order.delivered) return null
   if (next === 'canceled' && order.costing?.rows.some(r => r.actual && (r.state === 'posted' || r.state === 'draft'))) return null
   if (order.saleId || !canMoveWorkOrder(order.status, next)) return null
@@ -58,7 +60,8 @@ export function advanceOrder(order: WorkOrder, next: WorkOrderStatus, at: string
       rows: file.rows.map(r => !r.actual && r.state === 'draft' ? { ...r, state: 'approved' as const } : r) }
     : order.status === 'completed' && file?.reviewed ? { ...file, reviewed: undefined } : file
   const step = { status: next, at, reason, ...(next === 'completed' ? { completedOn: businessDate(at, zone) } : {}) }
-  return { ...order, ...(costing ? { costing } : {}), status: next, history: [...(order.history ?? []), step] }
+  const capture = next === 'approved' && order.status === 'draft' && order.items.some(i => i.productId) && data
+  return { ...order, ...(capture ? { inventoryEstimate: captureStockQuote(capture, order, at) } : {}), ...(costing ? { costing } : {}), status: next, history: [...(order.history ?? []), step] }
 }
 
 export const workBytes = 2 * 1024 * 1024

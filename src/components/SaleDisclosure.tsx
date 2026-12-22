@@ -1,3 +1,5 @@
+import { StockTrace } from './StockCost'
+import { servicePerformance } from '@/lib/service-profit'
 import { quotation } from '@/lib/quotation'
 import { AccountHistory } from './ServiceBilling'
 import { accountOutstandingMinor } from '@/lib/account-balances'
@@ -67,6 +69,18 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
       : null
   const workId =
     sale.workOrderId ?? data.workOrders.find((o) => o.environment === sale.environment && o.saleId === sale.id)?.id
+  const order =
+    open && workId
+      ? data.workOrders.find(
+          (o) =>
+            o.id === workId &&
+            o.environment === network &&
+            o.saleId === sale.id &&
+            (!o.costing || o.costing.orgId === data.ledger.orgId) &&
+            (!o.inventoryEstimate || o.inventoryEstimate.orgId === data.ledger.orgId),
+        )
+      : undefined
+  const performance = order?.items.some((i) => i.productId) ? servicePerformance(data, order) : undefined
   const method = {
     pix: 'Pix',
     cartao: t('Cartão', 'Card'),
@@ -140,6 +154,23 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
               </div>
               <AccountHistory a={account} />
             </>
+          )}
+          {order && performance && (
+            <div className="space-y-2 border-t border-line pt-2">
+              <strong>
+                {t('CMV de produtos', 'Product COGS')} ·{' '}
+                {performance.productCost === null
+                  ? t('Custo pendente', 'Cost pending')
+                  : formatMinorCurrency(performance.productCost, currency)}
+              </strong>
+              <StockTrace p={performance} order={order} />
+              {performance.orderProfit !== null && (
+                <p>
+                  {t('Lucro bruto da OS', 'Order gross profit')} ·{' '}
+                  {formatMinorCurrency(performance.orderProfit, currency)}
+                </p>
+              )}
+            </div>
           )}
           <div className="break-all text-muted">
             <p>
