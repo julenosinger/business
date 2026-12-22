@@ -74,6 +74,7 @@ def workflow(browser, args, width, lang):
         dialog.locator('[name=description]').fill('Instalação e material')
         dialog.locator('[name=item]').first.select_option(index=1)
         dialog.locator('[name=price]').first.fill('240')
+        dialog.locator('[data-testid=schedule] > summary').click()
         def date(pt,en,day):
             loc=dialog.get_by_label(t(pt,en),exact=True).first
             loc.fill(f'{day}012027' if lang=='pt' else f'01{day}2027')
