@@ -2,6 +2,8 @@ import { activeJournal, journalNet } from './accounting/obligations'
 import { fromNumber, minorFromString, parseMinor } from './accounting/money'
 import { businessDate } from './business-date'
 import { tracePurchase } from './purchase-trace'
+import { quotation, originalNet } from './quotation'
+import { validAllocations } from './service-realization'
 import { billing } from './service-billing'
 import { activeCosts, type ServiceCost } from './service-costs'
 import { saleBreakdown, serviceRevenueMinor } from './sale-pricing'
@@ -174,7 +176,8 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const scoped = !o.costing || o.costing.orgId === d.ledger.orgId
   const valid = scoped && o.status !== 'canceled' && !['review', 'reversed'].includes(b.state)
   const recognized = valid && proof ? proof.services : null
-  const lines = saleBreakdown(o.items, o.currency)
+  const quoteValues = quotation(o.items, o.currency, o.total)
+  const lines = quoteValues && saleBreakdown(o.items, o.currency)
   const approved = lines ? o.items.reduce((n, i, k) => n + (i.serviceId ? lines.subtotals[k] : 0n), 0n) : null
   const product = proof && valid ? proof.total - proof.services : null
   const productCost = proof && valid && !sale?.cogsStatus ? journalNet(d.ledger, proof.journal, 'cogs') : null
@@ -190,7 +193,11 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const estimated = sum(estimates)
   const planned = estimated !== null && approved !== null ? approved - estimated : null
   const actual = sum(costs)
-  const intact = scoped && new Set(costs.map((v) => v.id)).size === costs.length && costs.every((r) => proven(d, o, r))
+  const intact =
+    scoped &&
+    validAllocations(o) &&
+    new Set(costs.map((v) => v.id)).size === costs.length &&
+    costs.every((r) => proven(d, o, r))
   const reviewed =
     !!o.costing?.reviewed &&
     intact &&
@@ -268,7 +275,9 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     flow,
     due,
     revenueDate: proof?.event.accountingDate,
-    quote: o.originalQuoteMinor ? minorFromString(o.originalQuoteMinor) : null,
+    quote: originalNet(o),
+    quoteValues,
+    draft: o.status === 'draft',
   }
 }
 

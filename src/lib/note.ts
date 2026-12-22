@@ -11,6 +11,7 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
+import { quotation } from './quotation'
 import { saleBreakdown } from './sale-pricing'
 import type { ReceiptPaper } from './pos-equipment'
 import type { Account, Environment, PurchaseRef, Sale, Settings } from './types'
@@ -163,9 +164,14 @@ function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a
       </table>`
     : ''
 
+  const quote = p.kind === 'sale' ? quotation(p.items.map(i => ({ qty:i.qty, price:i.unitValue, discount:i.discount })),settings.currency,p.total) : null
+  const quoteSummary = quote
+    ? `<div class="row sub"><span>${t('Valor bruto', 'Gross amount')}</span><span class="num">${formatMinorCurrency(quote.gross,settings.currency)}</span></div>
+       <div class="row sub"><span>${t('Desconto', 'Discount')}</span><span class="num">${formatMinorCurrency(quote.discount,settings.currency)}</span></div>`
+    : ''
   const summarySection = p.items.length
-    ? `<div class="summary">
-        <div class="row sub"><span>${t('Soma dos itens', 'Items total')}</span><span class="num">${amounts === null ? '—' : fmt(settings, integrity.itemsTotal)}</span></div>
+    ? `<div class="summary">${quoteSummary}
+        <div class="row sub"><span>${quote ? t('Soma dos itens (líquido)','Items total (net)') : t('Soma dos itens', 'Items total')}</span><span class="num">${amounts === null ? '—' : fmt(settings, integrity.itemsTotal)}</span></div>
         <div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div>
       </div>`
     : `<div class="summary"><div class="row grand"><span>${t('Total', 'Total')}</span><span class="num">${fmt(settings, p.total)}</span></div></div>`
@@ -242,7 +248,8 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
     status,
     total: sale.total,
     items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, discount: i.discount, total: i.qty * i.price - (i.discount ?? 0) })),
-    extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel }],
+    extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel },
+      ...(sale.workOrderId ? [{label: t('Ordem de serviço','Work order'),value:sale.workOrderId}] : [])],
     environment: sale.environment,
   }, paper)
 }

@@ -88,6 +88,7 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
+import { quoteRevisions } from './quotation'
 import { exactAmount, saleTotal } from './sale-pricing'
 import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
@@ -1687,6 +1688,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
           employeeName: employee?.name, description, items: lines, total, currency, environment,
           id: current?.id ?? uid(), date: current?.date ?? today(), customerName: customer.name, status: 'draft' }
+        const context = ledgerCtx(d)
+        order.quoteRevisions = quoteRevisions(current, order, context.actor.id, context.now)
         replace({ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] })
         return true
       },

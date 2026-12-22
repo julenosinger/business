@@ -20,7 +20,8 @@ import {
   validSchedule,
 } from '@/lib/service-billing'
 import { receiptIssue, type ReceiptError } from '@/lib/admin-receipts'
-import { saleBreakdown } from '@/lib/sale-pricing'
+import { quotation } from '@/lib/quotation'
+import { QuoteBreakdown } from './Quotation'
 import type { Account, AdminMethod, CurrencyCode, OrderTerms, ReceiptInput, Sale, WorkOrder } from '@/lib/types'
 
 const methodNames = () => ({
@@ -500,10 +501,12 @@ export function AccountHistory({ a }: { a: Account }) {
       <p>
         {a.contactName} · {a.documentNumber ?? a.id} · {fmtDate(a.dueDate)}
       </p>
+      {sale && order && billing(data, order).sale?.id === sale.id && <QuoteBreakdown order={order} />}
       {total !== null && due !== null && c && (
         <p>
-          {t('Original', 'Original')} {formatMinorCurrency(total, c)} · {t('Recebido', 'Received')}{' '}
-          {formatMinorCurrency(total - due, c)} · {t('Saldo', 'Balance')} {formatMinorCurrency(due, c)}
+          {order ? t('Valor faturado', 'Invoice amount') : t('Original', 'Original')} {formatMinorCurrency(total, c)} ·{' '}
+          {t('Recebido', 'Received')} {formatMinorCurrency(total - due, c)} · {t('Saldo', 'Balance')}{' '}
+          {formatMinorCurrency(due, c)}
         </p>
       )}
       {sale && (
@@ -656,12 +659,11 @@ export function billingLabel(state: string) {
 export function OrderBilling({ order }: { order: WorkOrder }) {
   const { data } = useCommittedStore()
   const [target, show] = useState<Account | WorkOrder>()
-  const { advanced, total, due, account, state } = billing(data, order)
+  const { advanced, total, due, account, state, sale } = billing(data, order)
   const money = (n: bigint | null) => (n === null ? '—' : formatMinorCurrency(n, order.currency))
-  const gross = saleBreakdown(
-    order.items.map(({ price, qty }) => ({ price, qty })),
-    order.currency,
-  )?.subtotals.reduce((a, b) => a + b, 0n)
+  const q = quotation(order.items, order.currency, order.total)
+  const canceled = order.status === 'canceled'
+  const received = total !== null && due !== null ? total - due : null
   const customer = data.contacts.find(
     (c) => c.environment === order.environment && c.id === order.customerId && c.kind === 'customer',
   )
@@ -673,20 +675,24 @@ export function OrderBilling({ order }: { order: WorkOrder }) {
           {[customer.internalCode, customer.phone, customer.email].filter(Boolean).join(' · ')}
         </p>
       )}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div data-testid="order-quote" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[
+          [t('Valor bruto', 'Gross quotation'), money(q?.gross ?? null)],
+          [t('Desconto', 'Discount'), money(q?.discount ?? null)],
           [
-            t('Orçamento inicial', 'Initial quote'),
-            order.originalQuoteMinor && /^\d+$/.test(order.originalQuoteMinor)
-              ? money(BigInt(order.originalQuoteMinor))
-              : '—',
+            order.status === 'draft'
+              ? t('Orçamento líquido', 'Net quotation')
+              : canceled
+                ? t('Líquido registrado', 'Recorded net amount')
+                : t('Orçamento aprovado', 'Approved net quotation'),
+            money(total),
           ],
-          [t('Desconto', 'Discount'), gross !== undefined && total !== null ? money(gross - total) : '—'],
-          [order.status === 'draft' ? t('Orçamento', 'Quote') : t('Aprovado', 'Approved'), money(total)],
           [
-            order.status === 'canceled' ? t('Adiantado', 'Advanced') : t('Saldo a receber', 'Balance due'),
-            money(order.status === 'canceled' ? advanced : due),
+            t('Valor faturado', 'Invoice amount'),
+            sale && !sale.canceledAt && state !== 'reversed' ? money(fromNumber(sale.total, order.currency)) : '—',
           ],
+          [canceled ? t('Adiantado', 'Advanced') : t('Recebido', 'Received'), money(canceled ? advanced : received)],
+          [t('Saldo a receber', 'Balance due'), money(canceled ? null : due)],
         ].map(([k, v]) => (
           <div key={k} className="min-w-0 break-words">
             <div className="text-xs text-muted">{k}</div>

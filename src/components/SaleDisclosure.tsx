@@ -1,3 +1,4 @@
+import { quotation } from '@/lib/quotation'
 import { AccountHistory } from './ServiceBilling'
 import { accountOutstandingMinor } from '@/lib/account-balances'
 import { useState } from 'react'
@@ -58,6 +59,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
   if (!sale || !row)
     return <span className="block text-xs text-muted">{t('Detalhes indisponíveis', 'Details unavailable')}</span>
   const { kind, currency, gross, net, account, event } = row
+  const amounts = quotation(sale.items, currency, sale.total)
   const outstanding = account ? accountOutstandingMinor(account) : null
   const due =
     account && outstanding !== null && outstanding >= 0n && (account.status === 'paid') === (outstanding === 0n)
@@ -119,9 +121,11 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
             ))}
           </ul>
           <p className="num">
-            {t('Bruto', 'Gross')} {formatCurrency(gross.total, currency)} ·{' '}
+            {t('Valor bruto', 'Gross amount')} {formatCurrency(gross.total, currency)} · {t('Desconto', 'Discount')}{' '}
+            {amounts ? formatMinorCurrency(amounts.discount, currency) : '—'} ·{' '}
             <strong>
-              {t('Líquido', 'Net')} {formatCurrency(net.total, currency)}
+              {workId ? t('Valor faturado', 'Invoice amount') : t('Líquido', 'Net')}{' '}
+              {formatCurrency(net.total, currency)}
             </strong>
           </p>
           <p>

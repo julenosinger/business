@@ -1,4 +1,6 @@
 import { expenseStatus, methods, payExpense, type CashLeg } from './service-payments'
+import { assignEstimate, validAllocations } from './service-realization'
+import { validQuoteHistory } from './quotation'
 import { validFiles } from './work-orders'
 import type { AdminMethod, WorkAttachment } from './types'
 import { can } from './accounting/auth'
@@ -38,6 +40,8 @@ export type Source = 'stock' | 'labor' | 'expense' | 'bill'
 export type CostDraft = {
   id: string
   actual: boolean
+  estimateId?: string
+  allocation?: number
   category: Category
   source: Source
   description: string
@@ -64,6 +68,7 @@ export type ServiceCost = CostDraft & {
   orderId: string
   currency: CurrencyCode
   amountMinor: string
+  plannedQuantity?: string
   state: 'draft' | 'approved' | 'posted' | 'reversed' | 'discarded'
   purchaseId?: string
   receiptId?: string
@@ -101,6 +106,7 @@ export interface CostRequest {
   action: CostAction
 }
 export type CostError =
+  | 'allocation'
   | 'payment'
   | 'access'
   | 'stale'
@@ -207,7 +213,7 @@ export function validServiceExtensions(d: AppData) {
   const ids = new Set<string>(),
     accounts = new Set<string>()
   for (const o of d.workOrders) {
-    if (!o || typeof o !== 'object') return false
+    if (!o || typeof o !== 'object' || !validQuoteHistory(o)) return false
     if (o.plan && !validDates(o.plan)) return false
     if (
       o.scheduleHistory &&
@@ -284,6 +290,7 @@ export function validServiceExtensions(d: AppData) {
         JSON.stringify(f.rows.filter((r) => r.state === 'approved').map((r) => r.id))
     )
       return false
+    if (!validAllocations(o)) return false
     if (
       f.reviewed &&
       (!f.reviewed.actor || !f.reviewed.at || !f.audit.some((a) => a.action === 'review' && a.at === f.reviewed!.at))
@@ -521,6 +528,7 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
   }
   if (amount === null || amount < 0n || amount > minorLimit || fromNumber(toDisplayNumber(amount, c), c) !== amount)
     return 'invalid'
+  if (!assignEstimate(o, x, row)) return 'allocation'
   row.amountMinor = String(amount)
   if (!validTerms(row)) return 'payment'
   return row
@@ -824,9 +832,12 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     if (!monetary(a.draft)) return fail('state')
     // One committed-store transaction. A retry of the same intent cannot save a second draft.
     if (old?.state === 'posted') {
+      if (!a.draft.actual || old.estimateId !== a.draft.estimateId || old.allocation !== a.draft.allocation)
+        return fail('duplicate')
       if (old.source === 'bill')
         return a.draft.source === 'bill' &&
           old.accountId === a.draft.accountId &&
+          !!expenseStatus(d, o, old) &&
           old.description === a.draft.description.trim() &&
           old.category === a.draft.category
           ? { ok: true, next: d }
@@ -855,6 +866,10 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     (old?.state === 'reversed' && a.kind === 'reverse' && file.audit.some((h) => h.id === id && h.note === a.note))
   )
     return { ok: true, next: d }
+  if (a.kind === 'save' && old?.state === 'draft' && old.estimateId) {
+    const retry = inputCost(d, o, a.draft, day)
+    if (typeof retry !== 'string' && sameCost(old, retry)) return { ok: true, next: d }
+  }
   if (req.revision !== file.audit.length) return fail('stale')
   if (o.status === 'canceled') return fail('state')
   const change = (order: WorkOrder, data = d): Result => ({
@@ -911,6 +926,7 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     reviewed: a.kind === 'review' ? stamp : undefined,
     audit: [...file.audit, audit],
   }
+  if (!validAllocations({ ...o, costing })) return fail('allocation')
   const ledger = withAudit(data.ledger, ctx, 'record.classified', 'OS ' + o.id + ' · ' + a.kind + ' ' + (id ?? ''), {
     eventId: record?.eventId,
     entryId: record?.reversalId ?? record?.journalId,

@@ -79,7 +79,14 @@ export async function executeCommand<K extends Command>(
       if (name === 'manageOrder') {
         const req=args[0] as import('./service-costs').CostRequest
         const order=(d:AppData)=>d.workOrders.find(o=>o.id===req.orderId&&o.environment===network)
-        if (JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
+        // A committed conversion can safely be checked by applyCost for exact
+        // replay. All other edits remain subject to the full snapshot check.
+        const action = req.action
+        const replayId = action.kind === 'post' ? action.id :
+          action.kind === 'save' && action.confirm ? action.draft.id : undefined
+        const replay = replayId && order(base.data)?.costing?.rows.some(r =>
+          r.id === replayId && r.estimateId && r.state === 'posted')
+        if (!replay && JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
       }
       if ((name==='settleAccount'||name==='settleAccountPartial') && base.data.workOrders.some(o=>o.costing?.rows.some(r=>r.accountId===args[0]&&r.state==='posted'))) {
         const bill=(d:AppData)=>d.accounts.find(a=>a.id===args[0])

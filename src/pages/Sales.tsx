@@ -1,3 +1,4 @@
+import { QuoteBreakdown } from '@/components/Quotation'
 import { BillingFields, billingLabel, orderTerms, emptyPlan, remaining } from '@/components/ServiceBilling'
 import { billing as orderBilling } from '@/lib/service-billing'
 import { saleIntent, type SaleInput } from '@/lib/store'
@@ -604,8 +605,9 @@ export function Sales() {
             ) : null}
           </div>
 
+          {workOrder && <div className="mt-3"><QuoteBreakdown order={workOrder} showNet={false}/></div>}
           <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-            <span className="text-sm text-muted">{workOrder?t('Total aprovado','Approved total'):'Total'}</span>
+            <span className="text-sm text-muted">{workOrder?t('Orçamento aprovado','Approved net quotation'):'Total'}</span>
             <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
           {showDue && <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-base font-semibold text-sky"><span>{t('Saldo a receber','Balance due')}</span><span className="num">{orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)}</span></div>}

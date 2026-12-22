@@ -149,6 +149,37 @@ export function ServiceReport({ period }: { period: Period }) {
                     <section key={id} className="mt-3 space-y-2 border-t border-line pt-3">
                       <h4 className="break-words font-semibold">{title(subset[0])}</h4>
                       <Measures rows={stats(subset)} />
+                      {by === 'id' &&
+                        subset[0].details &&
+                        (() => {
+                          const job = subset[0].details
+                          const money = (n: bigint | null) => valueOf(n, subset[0].currency)
+                          return (
+                            <Measures
+                              rows={[
+                                [t('Valor bruto', 'Gross quotation'), money(job.quoteValues?.gross ?? null)],
+                                [t('Desconto', 'Discount'), money(job.quoteValues?.discount ?? null)],
+                                [
+                                  job.draft
+                                    ? t('Orçamento líquido', 'Net quotation')
+                                    : t('Orçamento aprovado', 'Approved net quotation'),
+                                  money(job.quoteValues?.net ?? null),
+                                ],
+                                [t('Lucro previsto', 'Expected profit'), money(job.planned)],
+                                [
+                                  job.reviewed
+                                    ? t('Variação dos custos', 'Cost variance')
+                                    : t('Realizado até agora − previsão total', 'Actual to date − total estimate'),
+                                  money(job.variance),
+                                ],
+                                [t('Recebido administrativamente', 'Administrative receipts'), money(job.cashIn)],
+                                [t('Despesas pagas', 'Paid expenses'), money(job.paid)],
+                                [t('Despesas em aberto', 'Open expenses'), money(job.pending)],
+                                [t('Caixa administrativo da OS', 'Administrative cash flow'), money(job.flow)],
+                              ]}
+                            />
+                          )
+                        })()}
                     </section>
                   ))}
                 </details>

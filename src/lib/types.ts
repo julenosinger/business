@@ -295,6 +295,7 @@ export interface WorkOrder extends WorkOrderInput {
   costing?: import('./service-costs').CostFile
   advances?: ServiceAdvance[]
   originalQuoteMinor?: string
+  quoteRevisions?: import('./quotation').QuoteSnapshot[]
   reviews?: { saleId: string; decision: 'distinct' | 'linked'; evidence: string; at: string; actor: string }[]
   schema?: 1
   employeeName?: string

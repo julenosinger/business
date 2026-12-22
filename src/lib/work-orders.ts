@@ -1,3 +1,4 @@
+import { validQuoteHistory } from './quotation'
 import { businessDate } from './business-date'
 import { exactAmount, saleTotal } from './sale-pricing'
 import type { WorkAttachment, WorkOrder, SaleItemReference, WorkOrderStatus } from './types'
@@ -30,6 +31,7 @@ export function reopenStatus(order: WorkOrder) {
 /** Commercial terms come exclusively from the reviewed snapshot, including after repricing. */
 export function finalizedPrices(order: WorkOrder) {
   return (
+    validQuoteHistory(order) &&
     order.items.every(
       (i) =>
         Number.isFinite(exactAmount(String(i.price), order.currency)) &&

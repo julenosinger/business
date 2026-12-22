@@ -1,3 +1,5 @@
+import { QuoteBreakdown, QuoteHistory } from '@/components/Quotation'
+import { quotation } from '@/lib/quotation'
 import { WorkPlan } from '@/components/WorkPlan'
 import { OrderPerformance } from '@/components/OrderPerformance'
 import {validDates} from '@/lib/service-costs'
@@ -384,6 +386,7 @@ function WorkOrderEditor({ order, quote, onClose }: { order?: WorkOrder; quote?:
               {t('Total líquido', 'Net total')} · {amounts ? formatCurrency(amounts.total, currency) : '—'}
             </strong>
           </div>
+          {amounts && <QuoteBreakdown order={{items,currency,total:amounts.total,status:'draft'}} showNet={false}/>}
           <p className="text-xs text-muted">
             {t(
               'Desconto por linha. Os produtos vendidos saem do estoque ao faturar.',
@@ -559,7 +562,7 @@ export function WorkOrders() {
           {orders.map((order) => {
             const {sale,state}=orderBalance(data,order)
             const label=statusLabel(order.status)
-            const amounts = saleBreakdown(order.items, order.currency)
+            const amounts = quotation(order.items, order.currency, order.total)
             const reopen = reopenStatus(order)
             return (
               <li key={order.id} className="space-y-2 py-4">
@@ -593,13 +596,17 @@ export function WorkOrders() {
                   <ul className="space-y-1 pt-2">
                     {order.items.map((item, index) => (
                       <li key={orderItemKey(item)}>
-                        {item.qty} × {item.name} · {formatCurrency(item.price, order.currency)}
-                        {item.discount ? ' − ' + formatCurrency(item.discount, order.currency) : ''} ·{' '}
-                        {amounts ? formatMinorCurrency(amounts.subtotals[index], order.currency) : '—'}
+                        <strong>{item.name}</strong> · {item.qty} × {formatCurrency(item.price, order.currency)}
+                        {amounts ? <span className="mt-0.5 block text-xs text-muted">
+                          {t('Valor bruto','Gross quotation')} {formatMinorCurrency(amounts.grossLines[index],order.currency)} ·{' '}
+                          {t('Desconto','Discount')} {formatMinorCurrency(amounts.grossLines[index]-amounts.netLines[index],order.currency)} ·{' '}
+                          {t('Líquido','Net')} {formatMinorCurrency(amounts.netLines[index],order.currency)}
+                        </span> : <span> · {t('Detalhamento indisponível','Breakdown unavailable')}</span>}
                         {item.description && <p className="text-xs text-muted">{item.description}</p>}
                       </li>
                     ))}
                   </ul>
+                  <QuoteHistory order={order}/>
                   <div className="mt-2 space-y-2 break-words text-sm">
                     <p className="text-xs text-muted">OS-{order.id}</p>
                     {order.instructions && (
@@ -755,6 +762,7 @@ export function WorkOrders() {
             <p className="font-semibold">
               {billing.customerName} · {formatCurrency(billing.total, billing.currency)}
             </p>
+            <QuoteBreakdown order={billing}/>
             <ul className="text-sm">
               {billing.items.map((i) => (
                 <li className="break-words" key={orderItemKey(i)}>
@@ -786,6 +794,7 @@ export function WorkOrders() {
           <p className="text-sm text-muted">
             {confirm.order.customerName} · {formatCurrency(confirm.order.total, confirm.order.currency)}
           </p>
+          {confirm.status === 'approved' && <QuoteBreakdown order={confirm.order}/>}
           {confirm.status === 'canceled' && !!confirm.order.advances?.length && (
             <p className="mt-2 text-sm text-warn">{t('O sinal ficará registrado como obrigação para revisão. Cancelar a ordem não devolve dinheiro.', 'The deposit remains a liability for review. Canceling the order does not refund money.')}</p>
           )}

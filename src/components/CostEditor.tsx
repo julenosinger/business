@@ -1,3 +1,4 @@
+import { approvedEstimate, realization, quantityLabel, wholeAllocation } from '@/lib/service-realization'
 import { SUPPORTED_CURRENCIES, fromNumber } from '@/lib/accounting/money'
 import { accountOutstandingMinor } from '@/lib/account-balances'
 import { WorkFiles } from './WorkFiles'
@@ -44,6 +45,10 @@ export const sourceName = (kind: Source) =>
   })[kind]
 export const issue = (code: CostError) =>
   ({
+    allocation: t(
+      'Confira a quantidade restante da estimativa e as realizações já registradas.',
+      'Check the remaining estimated quantity and previously recorded actual costs.',
+    ),
     payment: t(
       'Confira a forma de pagamento e o valor. A baixa parcial deve ser maior que zero e menor que o custo, na precisão da moeda.',
       'Check the payment method and amount. Partial payment must be positive, below the cost and within currency precision.',
@@ -104,6 +109,9 @@ export function CostEditor({
     reference: initial.evidence === 'generated' ? '' : initial.reference,
   }))
   const [loading, loadingFiles] = useState(false)
+  const plan = approvedEstimate(o, x.estimateId)
+  const progress = plan && realization(o, plan)
+  const link = plan ? { estimateId: plan.id, allocation: x.allocation } : {}
   const [previous, remember] = useState<CostDraft>()
   const [sending, send] = useState(false)
   const [bad, invalid] = useState<CostError>()
@@ -132,10 +140,11 @@ export function CostEditor({
       if (!bill) remember(x)
       set({
         id: x.id,
+        ...link,
         source: 'bill',
         actual: true,
         date: today(),
-        description: '',
+        description: plan ? x.description : '',
         category: x.category,
         unit: '',
         quantity: '1',
@@ -146,14 +155,16 @@ export function CostEditor({
       set({
         ...(z ?? {
           id: x.id,
+          ...link,
           source: 'expense',
           actual: true,
           date: today(),
-          description: '',
+          description: plan?.description ?? '',
           category: x.category,
-          unit: '',
-          quantity: '1',
-          reference: '',
+          unit: plan?.source === 'expense' ? plan.unit : '',
+          quantity: plan && progress && plan.source !== 'labor' ? quantityLabel(progress.left) : '1',
+          reference: plan ? initial.reference : '',
+          supplierId: plan?.source === 'expense' ? plan.supplierId : undefined,
         }),
         payment: target as CostDraft['payment'],
         paidOn: target === 'later' ? undefined : z?.paidOn || today(),
@@ -227,6 +238,33 @@ export function CostEditor({
           }
         })}
       >
+        {plan && progress && (
+          <section data-testid="estimate-context" className="rounded-xl border border-line bg-fill/5 p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong>
+                {t('Estimativa aprovada', 'Approved estimate')} · {plan.description}
+              </strong>
+              <span className="num font-semibold">{formatMinorCurrency(BigInt(plan.amountMinor), plan.currency)}</span>
+            </div>
+            <p className="mt-1 break-words text-xs text-muted">
+              {sourceName(plan.source)} · {plan.quantity} {plan.source === 'labor' ? 'min' : ''} × {plan.unit}{' '}
+              {plan.currency}
+              {plan.source === 'labor' && t('/hora', '/hour')} · {plan.reference || plan.id}
+            </p>
+            <p className="mt-1 text-xs font-medium">
+              {t('Quantidade prevista restante', 'Remaining planned quantity')} · {quantityLabel(progress.left)}
+              {plan.source === 'labor' && ' min'}
+            </p>
+            {wholeAllocation(plan.source, x.source) && (
+              <p role="status" className="mt-1 text-xs text-warn">
+                {t(
+                  'Esta origem será vinculada a todo o saldo de quantidade da estimativa.',
+                  'This source will cover the entire remaining planned quantity.',
+                )}
+              </p>
+            )}
+          </section>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('Origem', 'Source')}>
             <select
@@ -245,16 +283,31 @@ export function CostEditor({
                   files: undefined,
                   evidence: undefined,
                   source,
-                  category: source === 'labor' ? 'labor' : source === 'stock' ? 'part' : 'other',
-                  quantity: source === 'labor' ? '60' : '1',
-                  unit: '',
-                  productId: undefined,
-                  employeeId: source === 'labor' ? staff.find((e) => e.id === o.employeeId)?.id : undefined,
-                  inboundId: undefined,
-                  supplierId: undefined,
+                  category:
+                    source === 'labor'
+                      ? 'labor'
+                      : source === 'stock'
+                        ? plan?.category === 'material'
+                          ? 'material'
+                          : 'part'
+                        : plan && plan.category !== 'labor'
+                          ? plan.category
+                          : 'other',
+                  quantity:
+                    plan && progress && !wholeAllocation(plan.source, source)
+                      ? quantityLabel(progress.left)
+                      : source === 'labor'
+                        ? '60'
+                        : '1',
+                  unit: plan && plan.source === source ? plan.unit : '',
+                  productId: source === 'stock' ? plan?.productId : undefined,
+                  employeeId:
+                    source === 'labor' ? (plan?.employeeId ?? staff.find((e) => e.id === o.employeeId)?.id) : undefined,
+                  inboundId: source === 'stock' ? plan?.inboundId : undefined,
+                  supplierId: source === 'expense' ? plan?.supplierId : undefined,
                   accountId: undefined,
-                  description: '',
-                  reference: '',
+                  description: plan ? x.description : '',
+                  reference: plan ? initial.reference : '',
                   due: today(),
                 })
               }}
@@ -300,7 +353,12 @@ export function CostEditor({
                     name="expenseCurrency"
                     className={inputCls}
                     value={c}
-                    onChange={(e) => patch({ currency: e.target.value as CostDraft['currency'] })}
+                    onChange={(e) =>
+                      patch({
+                        currency: e.target.value as CostDraft['currency'],
+                        ...(plan ? { unit: '', paidAmount: undefined } : {}),
+                      })
+                    }
                   >
                     {SUPPORTED_CURRENCIES.map((code) => (
                       <option key={code}>{code}</option>

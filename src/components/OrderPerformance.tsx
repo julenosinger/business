@@ -1,3 +1,5 @@
+import { approvedEstimate, quantityLabel, realization, startRealization } from '@/lib/service-realization'
+import { marginBps } from '@/lib/service-profit'
 import { ExpenseHistory } from './ExpensePayment'
 import { WorkFiles } from './WorkFiles'
 import { useState } from 'react'
@@ -69,6 +71,106 @@ const auditText = (kind: CostAction['kind']) =>
     plan: t('Prazos', 'Schedule'),
     deliver: t('Entrega', 'Delivery'),
   })[kind]
+function focusCost(id: string) {
+  const row = document.getElementById('order-cost-' + id)
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView({ block: 'center' })
+}
+
+function EstimateProgress({
+  o,
+  plan,
+  open,
+  busy,
+}: {
+  o: WorkOrder
+  plan: ServiceCost
+  open: (draft: CostDraft) => void
+  busy: boolean
+}) {
+  const s = realization(o, plan)
+  const money = (n: bigint | null) => valueOf(n, plan.currency)
+  const label = {
+    pending: t('Não realizada', 'Not yet realized'),
+    partial: t('Realização parcial', 'Partially realized'),
+    full: t('Realização completa', 'Fully realized'),
+    reversed: t('Realização estornada', 'Reversed'),
+  }[s.status]
+  const targets =
+    o.costing?.rows.filter((r) => r.estimateId === plan.id && ['posted', 'reversed'].includes(r.state)) ?? []
+  const variance = s.variance
+  return (
+    <div className="space-y-2 rounded-xl border border-line bg-fill/[.025] p-3" data-realization={s.status}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Badge tone={s.status === 'full' ? 'ok' : s.status === 'partial' ? 'warn' : 'neutral'}>{label}</Badge>
+          {s.corrected && !!s.used && <span>{t('Com correção', 'Corrected')}</span>}
+          <span className="num text-muted">
+            {t('Quantidade', 'Quantity')} · {quantityLabel(s.used)} / {quantityLabel(s.capacity)}
+            {plan.source === 'labor' ? ' min' : ''}
+          </span>
+        </div>
+        {o.status !== 'canceled' && s.left > 0n && (
+          <Button
+            small
+            disabled={busy}
+            variant={s.draft ? 'subtle' : 'primary'}
+            onClick={() => {
+              const x = startRealization(o, plan.id, today())
+              if (x) open(x)
+              else toast.error(issue('allocation'))
+            }}
+          >
+            {s.draft ? t('Retomar rascunho', 'Resume draft') : t('Registrar realização', 'Record actual cost')}
+          </Button>
+        )}
+      </div>
+      {s.active.length > 0 && (
+        <>
+          <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+            <div>
+              <dt className="text-muted">{t('Previsto para a quantidade', 'Planned for quantity')}</dt>
+              <dd className="num font-semibold">{money(s.allocated)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">{t('Custo realizado', 'Actual cost')}</dt>
+              <dd className="num font-semibold">{Array.from(s.amounts, ([c, n]) => valueOf(n, c)).join(' + ')}</dd>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <dt className="text-muted">{t('Variação do custo', 'Cost variance')}</dt>
+              <dd className="num font-semibold">
+                {variance === null ? (
+                  t('Moedas distintas', 'Different currencies')
+                ) : (
+                  <>
+                    {money(variance)} · {percent(marginBps(variance, s.allocated))}
+                  </>
+                )}
+              </dd>
+            </div>
+          </dl>
+          {s.left > 0n && s.estimated !== null && s.allocated !== null && (
+            <p className="text-xs text-muted">
+              {t('Ainda previsto', 'Still planned')} · {quantityLabel(s.left)}
+              {plan.source === 'labor' ? ' min' : ''} · {money(s.estimated - s.allocated)}
+            </p>
+          )}
+        </>
+      )}
+      {targets.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {targets.map((r) => (
+            <Button small variant="ghost" key={r.id} onClick={() => focusCost(r.id)}>
+              {r.state === 'reversed' ? t('Ver estorno', 'View reversal') : t('Ver realização', 'View actual')} · #
+              {r.allocation} · {valueOf(BigInt(r.amountMinor), r.currency)}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function OrderPerformance({ order: o }: { order: WorkOrder }) {
   const { data, manageOrder } = useCommittedStore()
   const { go, focusLedger } = useNav()
@@ -165,7 +267,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
           </div>
           <Measures
             rows={[
-              [t('Orçamento original da OS', 'Original order quote'), money(p.quote)],
+              [t('Primeiro valor líquido registrado', 'First recorded net amount'), money(p.quote)],
               [
                 planned ? t('Serviços orçados', 'Quoted services') : t('Serviços aprovados', 'Approved services'),
                 money(p.approved),
@@ -174,7 +276,12 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
               [t('Lucro bruto do serviço', 'Gross service profit'), money(p.profit)],
               [t('Custos estimados', 'Estimated costs'), money(p.estimated)],
               [t('Custos realizados', 'Actual costs'), money(p.actual)],
-              [t('Realizado − previsto', 'Actual − estimate'), money(p.variance)],
+              [
+                p.reviewed
+                  ? t('Realizado − previsto', 'Actual − estimate')
+                  : t('Realizado até agora − previsão total', 'Actual to date − total estimate'),
+                money(p.variance),
+              ],
               [t('Lucro previsto', 'Expected profit'), money(p.planned)],
               [t('Margem prevista', 'Expected margin'), percent(p.projected)],
               [t('Margem realizada', 'Actual margin'), percent(p.margin)],
@@ -296,7 +403,13 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                       ? data.accounts.find((a) => a.id === r.purchaseAccountId && a.environment === o.environment)
                       : undefined
                     return (
-                      <div key={r.id} className="space-y-2 break-words py-3" data-cost={r.id}>
+                      <div
+                        key={r.id}
+                        id={'order-cost-' + r.id}
+                        tabIndex={-1}
+                        className="scroll-mt-24 space-y-2 break-words rounded-lg py-3 focus-visible:outline-sky"
+                        data-cost={r.id}
+                      >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="font-semibold">{r.description}</p>
@@ -326,6 +439,15 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                             ' · ' +
                               t('Apropriação interna, sem nova folha', 'Internal allocation, no additional payroll')}
                         </p>
+                        {r.state === 'approved' && !r.actual && (
+                          <EstimateProgress o={o} plan={r} open={(draft) => set({ original: o, draft })} busy={busy} />
+                        )}
+                        {r.estimateId && approvedEstimate(o, r.estimateId) && (
+                          <Button small variant="subtle" onClick={() => focusCost(r.estimateId!)}>
+                            {t('Ver estimativa', 'View estimate')} · {approvedEstimate(o, r.estimateId)?.description} ·
+                            #{r.allocation}
+                          </Button>
+                        )}
                         {r.actual && r.state === 'draft' && r.source === 'expense' && r.payment && (
                           <p className="text-xs text-muted">
                             {r.payment === 'paid'
@@ -357,6 +479,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                           <p className="mt-1">
                             {[
                               r.id,
+                              r.estimateId,
                               stamp?.actor,
                               stamp?.at,
                               r.eventId,

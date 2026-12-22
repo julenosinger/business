@@ -881,3 +881,418 @@ test('settling requires separate permission from posting an accrual and fails at
   expect(parseBackup(JSON.stringify(edited)).ok).toBe(false)
   expect(parseBackup(stored).ok).toBe(true)
 })
+
+const { quotation, validQuoteHistory } = await import('../src/lib/quotation')
+const { startRealization, realization, validAllocations } = await import('../src/lib/service-realization')
+const { getLang, setLang } = await import('../src/lib/i18n')
+const { saleNote } = await import('../src/lib/note')
+function balanced(data: AppData) {
+  for (const j of data.ledger.journal) {
+    expect(
+      j.lines.reduce((total, line) => total + (line.side === 'debit' ? 1n : -1n) * BigInt(line.amountMinor), 0n),
+    ).toBe(0n)
+  }
+}
+function withPlan(patch: Partial<CostDraft> = {}, currency: 'BRL' | 'USDC' = 'USDC') {
+  const x = setup(false, 250, 30, currency)
+  const p = x.draft('estimate', '100', { actual: false, category: 'part', ...patch })
+  x.run({ kind: 'save', draft: p })
+  x.move('approved')
+  const plan = () => x.o().costing!.rows[0]
+  const start = () => startRealization(x.o(), p.id, day)!
+  const progress = () => realization(x.o(), plan())
+  return { ...x, plan, start, progress }
+}
+
+test('quotation separates saved, gross, discount, approved and invoice using only document prices', () => {
+  const { o, input, orderId, store, move, d } = setup(false, 250, 10)
+  const revised = { ...input, items: [{ ...input.items[0], discount: 30 }] }
+  expect(store().saveWorkOrder(revised, orderId)).toBe(true)
+  expect(store().saveWorkOrder({ ...revised, description: 'edit notes' }, orderId)).toBe(true)
+  expect(o().originalQuoteMinor).toBe('240000000')
+  expect(o().quoteRevisions!.map((q) => q.total)).toEqual([240, 220])
+  expect(o().quoteRevisions![0].items[0].discount).toBe(10)
+  expect(validQuoteHistory(o())).toBe(true)
+  move('approved')
+  const approved = JSON.stringify(o())
+  expect(
+    store().saveService({ name: 'Updated', active: true, price: 990, category: 'Repair' }, d().services[0].id),
+  ).toBe(true)
+  expect(store().saveWorkOrder(input, orderId)).toBe(false)
+  expect(JSON.stringify(o())).toBe(approved)
+  expect(quotation(o().items, o().currency, o().total)).toMatchObject({
+    gross: 250000000n,
+    discount: 30000000n,
+    net: 220000000n,
+  })
+  expect(validQuoteHistory({ ...o(), total: 240, items: input.items })).toBe(false)
+  expect(quotation([{ qty: 2, price: 125, discount: 30 }], 'USDC', 220)?.gross).toBe(250000000n)
+  expect(quotation([{ qty: 1, price: 250 }], 'USDC', 220)).toBeNull()
+  expect(quotation([], 'USDC', 220)).toBeNull()
+  expect(quotation([{ qty: 1, price: NaN }], 'USDC', 220)).toBeNull()
+  const legacy = structuredClone(d())
+  delete legacy.workOrders[0].quoteRevisions
+  const loaded = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: legacy }))
+  expect(loaded.ok).toBe(true)
+  if (loaded.ok) expect(loaded.data.workOrders[0].quoteRevisions).toBeUndefined()
+})
+
+test('December case B: three approved estimates preserve 115 planned, 105 expected profit and no accrual', () => {
+  const { draft, o, d, view, run, move, invoice } = setup(false, 250, 30)
+  const lines = [
+    draft('part', '100', { category: 'part', actual: false }),
+    draft('trip', '5', { actual: false }),
+    draft('fee', '10', { category: 'fee', actual: false }),
+  ]
+  const before = d()
+  for (const line of lines) run({ kind: 'save', draft: line })
+  expect(startRealization(o(), lines[0].id, day)).toBeUndefined()
+  move('approved')
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  expect(d().entries).toEqual(before.entries)
+  expect(d().accounts).toHaveLength(0)
+  expect(view()).toMatchObject({
+    estimated: 115000000n,
+    planned: 105000000n,
+    approved: 220000000n,
+    actual: null,
+    recognized: null,
+    profit: null,
+  })
+  const frozen = structuredClone(o().costing!.rows)
+  const actual = startRealization(o(), lines[0].id, day)!
+  expect(actual).toMatchObject({
+    estimateId: lines[0].id,
+    allocation: 1,
+    category: 'part',
+    description: 'part',
+    unit: '100.000000',
+    quantity: '1',
+    reference: lines[0].reference,
+  })
+  expect(actual.id).not.toBe(lines[0].id)
+  move('in_progress')
+  run(confirmCost({ ...actual, unit: '90', ...paidTerms }))
+  expect(o().costing!.rows.slice(0, 3)).toEqual(frozen)
+  const s = realization(o(), frozen[0])
+  expect(s).toMatchObject({ allocated: 100000000n, actual: 90000000n, variance: -10000000n, status: 'full' })
+  expect(marginBps(s.variance, s.allocated)).toBe(-1000n)
+  expect(realization(o(), frozen[1]).status).toBe('pending')
+  expect(startRealization(o(), lines[0].id, day)).toBeUndefined()
+  expect(view()).toMatchObject({
+    estimated: 115000000n,
+    actual: 90000000n,
+    paid: 90000000n,
+    planned: 105000000n,
+    profit: null,
+  })
+  move('completed')
+  invoice()
+  expect(view().recognized).toBe(220000000n)
+  expect(view().profit).toBeNull()
+  expect(d().sales[0].items[0].discount).toBe(30)
+  const initialLanguage = getLang()
+  try {
+    for (const lang of ['pt', 'en'] as const) {
+      setLang(lang)
+      const note = saleNote(d().sales[0], d().settings)
+      expect(note).toContain(lang === 'pt' ? 'Valor bruto' : 'Gross amount')
+      expect(note).toContain(lang === 'pt' ? 'Desconto' : 'Discount')
+      expect(note).toContain(o().id)
+    }
+  } finally {
+    setLang(initialLanguage)
+  }
+  for (const line of lines.slice(1)) run(confirmCost({ ...startRealization(o(), line.id, day)!, payment: 'later' }))
+  run({ kind: 'review' })
+  expect(view()).toMatchObject({
+    recognized: 220000000n,
+    actual: 105000000n,
+    variance: -10000000n,
+    profit: 115000000n,
+    planned: 105000000n,
+    pending: 15000000n,
+  })
+  expect(net(d(), 'revenue_services')).toBe(-220000000n)
+  balanced(d())
+})
+
+test('December case A: a cost after checkout leaves the 10 + 10 customer receipts intact', () => {
+  const { store, orderId, d, bill, move, run, view, draft } = setup(false, 20)
+  expect(
+    store().submitReceipt({
+      kind: 'advance',
+      id: orderId,
+      approve: true,
+      operationId: 'deposit-test',
+      expected: '20000000',
+      receipt: receipt('10000000', 'A-DEP'),
+    }).ok,
+  ).toBe(true)
+  move('in_progress')
+  move('completed')
+  expect(
+    store().recordSale({
+      ...bill,
+      dueDate: undefined,
+      terms: { expectedAdvance: '10000000', receipt: receipt('10000000', 'A-FINAL') },
+    }).ok,
+  ).toBe(true)
+  const before = d()
+  const expense = confirmCost({ ...draft('post-sale', '10'), ...paidTerms })
+  run(expense)
+  run(expense)
+  run({ kind: 'review' })
+  expect(d().sales).toEqual(before.sales)
+  expect(view()).toMatchObject({
+    actual: 10000000n,
+    recognized: 20000000n,
+    cashIn: 20000000n,
+    due: 0n,
+    flow: 10000000n,
+    paid: 10000000n,
+    profit: 10000000n,
+  })
+  expect(net(d(), 'customer_advance')).toBe(0n)
+  balanced(d())
+})
+
+for (const mode of ['paid', 'partial', 'later'] as const) {
+  test('linked ' + mode + ': BRL, reload, stale submission and duplicate protection', () => {
+    const { progress, store, request, start, d, ref, o, plan, view, doIt } = withPlan(
+      { unit: '150', reference: '' },
+      'BRL',
+    )
+    const original = structuredClone(plan())
+    const charge = {
+      ...start(),
+      ...(mode === 'paid' ? paidTerms : mode === 'partial' ? partialTerms : { payment: mode }),
+    }
+    const req = request(confirmCost(charge))
+    const concurrent = request(confirmCost({ ...start(), ...charge }))
+    expect(store().manageOrder(req)).toBeNull()
+    const after = d()
+    expect(store().manageOrder(concurrent)).toBeNull()
+    expect(d()).toBe(after)
+    const stored = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: d() }))
+    if (!stored.ok) throw Error(stored.error)
+    ref.current = hydrateStore(JSON.stringify(stored.data))
+    const once = d()
+    expect(store().manageOrder(req)).toBeNull()
+    expect(doIt(confirmCost({ ...charge, unit: '151' }))).toBe('duplicate')
+    expect(doIt(confirmCost({ ...charge, id: 'second-request', allocation: 2 }))).toBe('allocation')
+    expect(d()).toBe(once)
+    expect(progress().left).toBe(0n)
+    expect(d().accounts).toHaveLength(1)
+    const settled = mode === 'paid' ? 15000n : mode === 'partial' ? 6000n : 0n
+    expect(view()).toMatchObject({ actual: 15000n, paid: settled, pending: 15000n - settled, flow: -settled })
+    expect(d().entries).toHaveLength(mode === 'later' ? 0 : 1)
+    if (mode !== 'paid') store().settleAccount(d().accounts[0].id)
+    expect(view()).toMatchObject({ actual: 15000n, paid: 15000n, pending: 0n })
+    expect(d().ledger.events.filter((e) => e.type === 'payable.created')).toHaveLength(1)
+    expect(o().costing!.rows[0]).toEqual(original)
+    balanced(d())
+  })
+}
+
+test('partial quantities consume exact capacity and allow only remaining budget after reversal', () => {
+  const { o, start, progress, run, doIt, d, view } = withPlan({ quantity: '4', unit: '25' })
+  const first = { ...start(), quantity: '1.5', unit: '20', payment: 'later' as const }
+  run(confirmCost(first))
+  expect(progress()).toMatchObject({
+    status: 'partial',
+    allocated: 37500000n,
+    actual: 30000000n,
+    variance: -7500000n,
+    left: 2500000n,
+  })
+  const next = start()
+  expect(next.quantity).toBe('2.5')
+  expect(next.id).not.toBe(first.id)
+  const snapshot = d()
+  expect(doIt(confirmCost({ ...next, quantity: '2.500001' }))).toBe('allocation')
+  expect(doIt(confirmCost({ ...next, allocation: 1 }))).toBe('allocation')
+  expect(d()).toBe(snapshot)
+  run({ kind: 'save', draft: next })
+  const pending = d()
+  run(confirmCost(first))
+  expect(d()).toBe(pending)
+  expect(doIt(confirmCost({ ...first, unit: '21' }))).toBe('duplicate')
+  expect(d()).toBe(pending)
+  run(confirmCost({ ...next, unit: '24', payment: 'later' }))
+  expect(progress()).toMatchObject({ status: 'full', actual: 90000000n, allocated: 100000000n, variance: -10000000n })
+  run({ kind: 'reverse', id: first.id, note: 'QA correction' })
+  expect(progress()).toMatchObject({ status: 'partial', corrected: true, left: 1500000n })
+  expect(start().quantity).toBe('1.5')
+  run(confirmCost({ ...start(), unit: '26', payment: 'later' }))
+  expect(view().actual).toBe(99000000n)
+  expect(progress().variance).toBe(-1000000n)
+  expect(o().costing!.rows[1].state).toBe('reversed')
+  expect(validAllocations(o())).toBe(true)
+  balanced(d())
+})
+
+test('draft reopens without another allocation and discarded or reversed attempts keep their identities', () => {
+  const { d, run, start, progress, doIt, plan } = withPlan()
+  const x = start()
+  run({ kind: 'save', draft: x })
+  const saved = d()
+  run({ kind: 'save', draft: x })
+  expect(d()).toBe(saved)
+  expect(start().id).toBe(x.id)
+  expect(doIt({ kind: 'save', draft: { ...x, id: 'other-draft' } })).toBe('allocation')
+  expect(doIt({ kind: 'save', draft: { ...x, estimateId: undefined, allocation: undefined } })).toBe('allocation')
+  run({ kind: 'discard', id: x.id })
+  const next = start()
+  expect(next.id).not.toBe(x.id)
+  run(confirmCost(next))
+  expect(progress().status).toBe('full')
+  run({ kind: 'reverse', id: next.id, note: 'Cost canceled' })
+  expect(progress().status).toBe('reversed')
+  expect(start().allocation).toBe(3)
+  expect(plan().state).toBe('approved')
+  expect(doIt(confirmCost(next))).toBe('state')
+})
+
+test('stock plan has no effect until posting, duplicate confirmation and correction preserve quantities', () => {
+  const { d, part, run, move, stock, draft, o, view, doIt } = setup()
+  const x = draft('part', '', { actual: false, source: 'stock', productId: part, quantity: '2', category: 'part' })
+  const before = d()
+  run({ kind: 'save', draft: x })
+  move('approved')
+  const frozen = structuredClone(o().costing!.rows[0])
+  expect(d().moves).toEqual(before.moves)
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  const first = { ...startRealization(o(), x.id, day)!, quantity: '1' }
+  expect(first.productId).toBe(part)
+  run({ kind: 'save', draft: first })
+  expect(stock()).toBe(4)
+  run({ kind: 'post', id: first.id })
+  const after = d()
+  run({ kind: 'post', id: first.id })
+  expect(d()).toBe(after)
+  expect(stock()).toBe(3)
+  expect(d().moves.length).toBe(before.moves.length + 1)
+  expect(net(d(), 'cogs') - net(before, 'cogs')).toBe(60000000n)
+  const second = startRealization(o(), x.id, day)!
+  expect(doIt({ kind: 'save', draft: { ...second, quantity: '2' } })).toBe('allocation')
+  run({ kind: 'save', draft: { ...second, reference: 'REF-PART-2' } })
+  run({ kind: 'post', id: second.id })
+  expect(stock()).toBe(2)
+  expect(view().actual).toBe(120000000n)
+  expect(view().estimated).toBe(120000000n)
+  expect(startRealization(o(), x.id, day)).toBeUndefined()
+  run({ kind: 'reverse', id: first.id, note: 'QA returned material' })
+  expect(stock()).toBe(3)
+  expect(startRealization(o(), x.id, day)!.quantity).toBe('1')
+  expect(o().costing!.rows[0]).toEqual(frozen)
+  expect(d().accounts).toEqual(before.accounts)
+  balanced(d())
+})
+
+test('labor plan carries minutes and internal rate, even with adjusted allocation no payroll or cash is posted', () => {
+  const { d, o, draft, run, move, view, post } = setup()
+  const x = draft('labor', '40', {
+    actual: false,
+    employeeId: d().employees[0].id,
+    quantity: '90',
+    category: 'labor',
+    source: 'labor',
+  })
+  run({ kind: 'save', draft: x })
+  move('approved')
+  const before = d()
+  const first = startRealization(o(), x.id, day)!
+  expect(first).toMatchObject({ employeeId: x.employeeId, quantity: '90', unit: '40.000000' })
+  post({ ...first, quantity: '60', unit: '30' })
+  expect(view().actual).toBe(30000000n)
+  expect(view().estimated).toBe(60000000n)
+  const next = startRealization(o(), x.id, day)!
+  expect(next.quantity).toBe('30')
+  post({ ...next, reference: 'TIME-2' })
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  expect(d().ledger.events).toEqual(before.ledger.events)
+  expect(d().accounts).toEqual(before.accounts)
+  expect(d().employees).toEqual(before.employees)
+  expect(d().entries).toEqual(before.entries)
+  expect(view().actual).toBe(50000000n)
+  expect(realization(o(), o().costing!.rows[0]).variance).toBe(-10000000n)
+})
+
+test('existing bill covers the reviewed remainder once, retaining original evidence without duplicate payables', () => {
+  const { d, run, doIt, start, plan, store, progress, view } = withPlan({ quantity: '2', unit: '50' })
+  const accountId = store().addAccount({
+    kind: 'payable',
+    description: 'QA',
+    contactName: 'External',
+    amount: 90,
+    dueDate: later,
+    category: 'Outras despesas',
+  })
+  store().settleAccountPartial(accountId, 60)
+  const before = d()
+  const link = confirmCost({ ...start(), source: 'bill', accountId })
+  run(link)
+  run(link)
+  expect(progress()).toMatchObject({ left: 0n, status: 'full', variance: -10000000n })
+  expect(plan().amountMinor).toBe('100000000')
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  expect(d().entries).toEqual(before.entries)
+  expect(d().accounts).toEqual(before.accounts)
+  expect(view()).toMatchObject({ pending: 30000000n, paid: 60000000n, actual: 90000000n })
+  expect(doIt(confirmCost({ ...progress().active[0], id: 'link-again', allocation: 2 }))).toBe('bill')
+  store().settleAccount(accountId)
+  expect(view()).toMatchObject({ pending: 0n, paid: 90000000n, actual: 90000000n })
+})
+
+test('estimate allocations preserve micro amounts, distinguish zero variance, unavailable FX and unsupported precision', () => {
+  const x = withPlan({ unit: '0.000001' })
+  expect(x.doIt(confirmCost({ ...x.start(), unit: '0.0000001' }))).toBe('invalid')
+  x.run(confirmCost({ ...x.start(), unit: '0.000002', ...paidTerms }))
+  expect(x.progress()).toMatchObject({ variance: 1n, actual: 2n, estimated: 1n })
+  const y = withPlan({ unit: '0.01' }, 'BRL')
+  expect(y.doIt(confirmCost({ ...y.start(), unit: '0.001' }))).toBe('invalid')
+  y.run(confirmCost({ ...y.start(), unit: '0.000001', currency: 'USDC', ...paidTerms }))
+  expect(y.progress()).toMatchObject({ variance: null, actual: null, status: 'full' })
+  expect(y.view()).toMatchObject({ profit: null, variance: null, actual: null, flow: null, mixed: true })
+  expect(y.view().currencies).toMatchObject([
+    { currency: 'BRL', paid: 0n },
+    { currency: 'USDC', paid: 1n },
+  ])
+  const z = withPlan({ unit: '0' })
+  z.run(confirmCost({ ...z.start(), unit: '0', payment: 'later' }))
+  expect(z.progress()).toMatchObject({ variance: 0n, actual: 0n })
+  expect(marginBps(z.progress().variance, z.progress().allocated)).toBeNull()
+  expect(z.d().accounts).toHaveLength(0)
+})
+
+test('a linked draft cannot change order, tenant, role, estimate or backup allocation', () => {
+  const x = withPlan()
+  const draft = x.start()
+  const req = x.request(confirmCost({ ...draft, ...paidTerms }))
+  const before = x.d()
+  expect(x.store().manageOrder({ ...req, orgId: 'other' })).toBe('access')
+  expect(x.store().manageOrder({ ...req, orderId: 'other' })).toBe('access')
+  expect(applyCost(before, req, { ...ctx, actor: { ...ctx.actor, role: 'auditor' } })).toEqual({
+    ok: false,
+    error: 'access',
+  })
+  expect(x.doIt(confirmCost({ ...draft, estimateId: 'foreign-plan' }))).toBe('allocation')
+  expect(x.doIt(confirmCost({ ...draft, allocation: 3 }))).toBe('allocation')
+  expect(x.d()).toBe(before)
+  x.run(confirmCost(draft))
+  const load = (data: AppData) => parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data })).ok
+  expect(load(x.d())).toBe(true)
+  for (const tamper of [
+    { plannedQuantity: '0' },
+    { plannedQuantity: '2', quantity: '2' },
+    { estimateId: 'orphan' },
+    { allocation: 2 },
+    { actual: false },
+  ]) {
+    const copy = structuredClone(x.d())
+    Object.assign(copy.workOrders[0].costing!.rows[1], tamper)
+    expect(load(copy)).toBe(false)
+  }
+  expect(load(x.d())).toBe(true)
+})
