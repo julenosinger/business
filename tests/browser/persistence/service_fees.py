@@ -183,6 +183,10 @@ def workflow(browser, args, width, lang):
         assert sorted(a['amount'] for a in read()['accounts'] if a['kind']=='payable' and a['status']=='open')==[20,50]
         row=order()['costing']['rows'][2]
         click(t('Ver lançamento','View journal')+' · '+row['journalId'])
+        # The work-order action filters the ledger. Open the matching journal row.
+        journal=page.get_by_role('button',name=re.compile(re.escape(row['journalId']))).first
+        expect(journal).to_be_visible()
+        journal.click()
         expect(dialog).to_contain_text(t('Taxa de processamento','Processing fee'))
         expect(dialog).to_contain_text('5130')
         photo('journal')
