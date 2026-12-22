@@ -5,6 +5,7 @@
  */
 import type { AccountSubtype, EventDraft, EventType, FeeKind, LedgerState, PostErrorCode, Side } from './types'
 import { accountBySubtype } from './chart'
+import { documentedFee, isServiceFee, serviceFees } from '../service-fees'
 import { isUnsupportedCategory } from '../financial-categories'
 
 export interface LineSpec {
@@ -75,6 +76,21 @@ const cashbookExpense: Rule = (d, ledger, amount) => {
 /** Obrigação a pagar criada manualmente (aluguel, frete lançado, etc.): despesa (ou estoque) a crédito de contas a pagar. */
 const payableCreated: Rule = (d, ledger, amount) => {
   if (isUnsupportedCategory(str(d, 'category'))) return fail('unsupported_category')
+  // Only explicit service fees take this route. The legacy generic fallback is
+  // not a valid substitute for a missing/disabled fee account or a conflicting mapping.
+  const kind = d.payload.serviceFee
+  if (kind !== undefined || d.payload.costCategory === 'fee') {
+    if (!isServiceFee(kind) || d.payload.costCategory !== 'fee' || !str(d,'serviceCostId') || !str(d,'workOrderId') ||
+        !documentedFee(kind, d.payload.reference, d.payload.directTax)) return fail('missing_payload')
+    const { category, account } = serviceFees[kind]
+    const configured = ledger.categoryMap[category]
+    if (str(d, 'category') !== category || (configured && configured !== account) ||
+        accountBySubtype(ledger, account)?.class !== 'expense') return fail('unsupported_category')
+    return ok(str(d, 'description') || category, [
+      { subtype: account, side: 'debit', amount },
+      { subtype: 'payable', side: 'credit', amount },
+    ])
+  }
   const mapped = accountBySubtype(ledger, ledger.categoryMap[str(d, 'category')] ?? 'expense_operating')
   const okTarget = mapped && (mapped.class === 'expense' || mapped.subtype === 'inventory')
   return ok(str(d, 'description') || 'Conta a pagar', [

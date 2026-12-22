@@ -1,3 +1,5 @@
+import { feeLabel } from '@/components/ServiceFee'
+import { effectiveFee } from '@/lib/service-fees'
 import { ExpenseHistory, PaymentMethod } from '@/components/ExpensePayment'
 import { activeCosts, linkedCost } from '@/lib/service-costs'
 import { accountOutstandingMinor } from '@/lib/account-balances'
@@ -394,6 +396,8 @@ export function Finance() {
 
   const costAccounts = new Set(data.workOrders.filter(o => o.environment === network && o.costing?.orgId === data.ledger.orgId)
     .flatMap(activeCosts).map(c => c.accountId).filter(Boolean))
+  const feeLabels = new Map(data.workOrders.filter(o => o.environment === network && o.costing?.orgId === data.ledger.orgId)
+    .flatMap(o=>activeCosts(o).filter(c=>c.category==='fee'&&c.accountId).map(c=>[c.accountId,feeLabel(effectiveFee(o,c))] as const)))
   const scoped = data.accounts.filter((a) => a.environment === network)
   const openAll = scoped.filter((a) => a.status === 'open' && !a.canceledAt)
   const openReceivable = openAll.filter((a) => a.kind === 'receivable')
@@ -601,7 +605,8 @@ export function Finance() {
                       <td className={`${td} max-w-[260px]`}>
                         <div className="truncate">{a.description}</div>
                         <div className="truncate text-xs text-subtle">{a.contactName}</div>
-                        {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
+                        {feeLabels.has(a.id)&&<p className="mt-1 text-xs font-medium text-muted">{feeLabels.get(a.id)}</p>}
+                  {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                       </td>
                       <td className={td}>{statusBadge(a)}</td>
                       <td className={`${td} num text-right font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
@@ -634,6 +639,7 @@ export function Finance() {
                     {statusBadge(a)}
                     {rowActions(a)}
                   </div>
+                  {feeLabels.has(a.id)&&<p className="mt-1 text-xs font-medium text-muted">{feeLabels.get(a.id)}</p>}
                   {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                 </li>
               ))}

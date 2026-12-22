@@ -1,3 +1,4 @@
+import { FeeRecord, feeLabel } from './ServiceFee'
 import { approvedEstimate, quantityLabel, realization, startRealization } from '@/lib/service-realization'
 import { marginBps } from '@/lib/service-profit'
 import { ExpenseHistory } from './ExpensePayment'
@@ -63,6 +64,7 @@ const actionTitle = (r: ServiceCost) =>
             : t('Confirmar custo', 'Confirm cost')
 const auditText = (kind: CostAction['kind']) =>
   ({
+    classify: t('Classificação registrada', 'Classification recorded'),
     save: t('Salvo', 'Saved'),
     post: t('Confirmado', 'Confirmed'),
     discard: t('Descartado', 'Discarded'),
@@ -439,6 +441,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                             ' · ' +
                               t('Apropriação interna, sem nova folha', 'Internal allocation, no additional payroll')}
                         </p>
+                        {r.category === 'fee' && <FeeRecord o={o} r={r} submit={submit} busy={busy} />}
                         {r.state === 'approved' && !r.actual && (
                           <EstimateProgress o={o} plan={r} open={(draft) => set({ original: o, draft })} busy={busy} />
                         )}
@@ -605,6 +608,18 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                     auditText(h.action),
                     h.id,
                     h.note,
+                    h.correction &&
+                      [
+                        h.correction.originalCategory,
+                        h.correction.originalJournal,
+                        h.correction.fromCode + ' → ' + h.correction.toCode,
+                        feeLabel(h.correction.serviceFee),
+                        h.correction.reason,
+                        h.correction.evidence,
+                        h.correction.journalId,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
                     h.before?.description,
                     h.before && valueOf(BigInt(h.before.amountMinor), h.before.currency),
                   ]

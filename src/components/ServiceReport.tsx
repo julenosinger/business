@@ -1,3 +1,4 @@
+import { feeLabel } from './ServiceFee'
 import { useState } from 'react'
 import { ChartNoAxesCombined } from 'lucide-react'
 import { t } from '@/lib/i18n'
@@ -5,7 +6,7 @@ import { today } from '@/lib/format'
 import { useCommittedStore } from '@/lib/committed-store'
 import type { Period } from '@/lib/selectors'
 import { useNetwork } from '@/lib/network'
-import { serviceRows, summarize, type ServiceRow } from '@/lib/service-profit'
+import { feeBreakdown, serviceRows, summarize, type ServiceRow } from '@/lib/service-profit'
 import { Measures, percent, valueOf } from './OrderPerformance'
 import { PanelTitle, TCard } from './ds/Panel'
 import { Field, inputCls } from './ui'
@@ -40,6 +41,7 @@ export function ServiceReport({ period }: { period: Period }) {
   const [by, group] = useState<'id' | 'client' | 'category'>('id')
   const all = serviceRows(data, env, period, today())
   const rows = all.filter((r) => (!customer || customer === r.client) && (!service || r.serviceIds.includes(service)))
+  const fees = feeBreakdown(rows)
   const count = (key: 'finished' | 'awaiting' | 'delivered' | 'lateFinish' | 'lateDelivery') =>
     String(rows.filter((r) => !!r.status?.[key]).length)
   function title(r: ServiceRow) {
@@ -104,6 +106,31 @@ export function ServiceReport({ period }: { period: Period }) {
               [t('Entrega em atraso', 'Delivery overdue'), count('lateDelivery')],
             ]}
           />
+          {fees === null ? (
+            <p className="text-xs text-warn">
+              {t(
+                'Confira os comprovantes antes de totalizar as taxas.',
+                'Check the supporting entries before totaling fees.',
+              )}
+            </p>
+          ) : (
+            fees.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-line p-3" data-testid="fee-report">
+                <h3 className="text-sm font-semibold">
+                  {t('Taxas e tributos nos custos diretos', 'Fees and taxes in direct costs')}
+                </h3>
+                <Measures
+                  rows={fees.map((f) => [feeLabel(f.kind) + ' · ' + f.currency, valueOf(f.amount, f.currency)])}
+                />
+                <p className="text-xs text-muted">
+                  {t(
+                    'Incluídos nos custos registrados, independentemente das baixas.',
+                    'Included in recorded costs regardless of settlement.',
+                  )}
+                </p>
+              </div>
+            )
+          )}
           {groupBy(rows, 'currency').map(([c, items]) => {
             const k = summarize(items)
             return (

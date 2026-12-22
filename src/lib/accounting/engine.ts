@@ -1,3 +1,4 @@
+import { recordedNetworkFee } from '../service-fees'
 import { commercialOrder, isObligationSettlement, purchasePosition, settlementCapacity } from './obligations'
 /**
  * Motor contábil central (funcional e imutável).
@@ -293,7 +294,7 @@ function buildEntry(ledger: LedgerState, event: FinancialEvent): { entry: Journa
   if (errors.length > 0) return { errors }
   const links: Record<string, string> = { sourceModule: event.source.module, sourceRecord: event.source.recordId }
   // Vínculos com registros do app (rastreabilidade): só copia chaves conhecidas e textuais.
-  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId', 'workOrderId', 'advanceId', 'serviceCostId'] as const) {
+  for (const key of ['cashEntryId', 'accountId', 'saleId', 'purchaseId', 'opId', 'txHash', 'chain', 'receiptId', 'stockMoveId', 'productId', 'correctsEntryId', 'settlementId', 'workOrderId', 'advanceId', 'serviceCostId', 'serviceFee'] as const) {
     const v = event.payload[key]
     if (typeof v === 'string' && v) links[key] = v
   }
@@ -553,6 +554,11 @@ function postFeeEvent(ledger: LedgerState, fee: FeeRecord, accountingDate: strin
   return postEvent(ledger, draft, ctx)
 }
 
+function duplicateGas(ledger: LedgerState, input: Pick<FeeInput, 'kind' | 'relatedRef' | 'environment'>) {
+  const hash = input.relatedRef?.split('/').pop()?.toLowerCase()
+  return input.kind === 'network' && hash && /^0x[0-9a-f]{64}$/.test(hash) && recordedNetworkFee(ledger, hash, input.environment)
+}
+
 /** Registra uma taxa. Estimada: só guarda. Confirmada: guarda e lança. Nunca duplica a mesma taxa. */
 export function registerFee(ledger: LedgerState, input: FeeInput, ctx: Ctx): OpResult<{ feeId: string; duplicate: boolean; entryId: string | null }> {
   const amount = minorFromString(input.amountMinor)
@@ -566,6 +572,9 @@ export function registerFee(ledger: LedgerState, input: FeeInput, ctx: Ctx): OpR
   if (existing) {
     return { ok: true, ledger: withAudit(ledger, ctx, 'event.duplicate', `duplicate fee:${dedupeKey}`), value: { feeId: existing.id, duplicate: true, entryId: null } }
   }
+  // A declared service cost and a later gas receipt must not expense the same hash twice.
+  if (input.status === 'confirmed' && duplicateGas(ledger, input))
+    return { ok: false, ledger, errors: ['duplicate_fee'] }
   const fee: FeeRecord = {
     id: nextSeq(ledger.fees, 'FEE'),
     ...(input.environment ? {environment:input.environment} : {}),
@@ -600,6 +609,7 @@ export function confirmFee(ledger: LedgerState, dedupeKey: string, patch: { amou
     if (amount === null || amount <= 0n) return { ok: false, ledger, errors: ['invalid_amount'] }
   }
   const confirmed: FeeRecord = { ...fee, status: 'confirmed', confirmedAt: ctx.now, amountMinor: patch.amountMinor ?? fee.amountMinor, ...(patch.relatedRef ? { relatedRef: patch.relatedRef } : {}) }
+  if (duplicateGas(ledger, confirmed)) return { ok: false, ledger, errors: ['duplicate_fee'] }
   let next: LedgerState = withAudit({ ...ledger, fees: ledger.fees.map((f) => (f.id === fee.id ? confirmed : f)) }, ctx, 'fee.confirmed', `${fee.id} confirmed`)
   const posted = postFeeEvent(next, confirmed, patch.accountingDate, ctx)
   next = posted.ledger

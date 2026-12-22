@@ -1,3 +1,14 @@
+import { classifyFee, validCorrection, validDecision } from './service-fee-correction'
+import {
+  correctionFor,
+  documentedFee,
+  networkAlreadyRecorded,
+  serviceFees,
+  validFeeFields,
+  type ServiceFee,
+  type FeeDecision,
+  type FeeCorrection,
+} from './service-fees'
 import { expenseStatus, methods, payExpense, type CashLeg } from './service-payments'
 import { assignEstimate, validAllocations } from './service-realization'
 import { validQuoteHistory } from './quotation'
@@ -43,6 +54,8 @@ export type CostDraft = {
   estimateId?: string
   allocation?: number
   category: Category
+  serviceFee?: ServiceFee
+  directTax?: true
   source: Source
   description: string
   reference: string
@@ -88,9 +101,16 @@ export interface CostFile {
   rows: ServiceCost[]
   approved?: { at: string; estimates: string[] }
   reviewed?: Stamp
-  audit: (Stamp & { action: CostAction['kind']; id?: string; note?: string; before?: ServiceCost })[]
+  audit: (Stamp & {
+    action: CostAction['kind']
+    id?: string
+    note?: string
+    before?: ServiceCost
+    correction?: FeeCorrection
+  })[]
 }
 export type CostAction =
+  | ({ kind: 'classify'; id: string } & FeeDecision)
   | { kind: 'save'; draft: CostDraft; confirm?: boolean }
   | { kind: 'post'; id: string }
   | { kind: 'discard'; id: string }
@@ -106,6 +126,7 @@ export interface CostRequest {
   action: CostAction
 }
 export type CostError =
+  | 'classification'
   | 'allocation'
   | 'payment'
   | 'access'
@@ -210,6 +231,15 @@ function validTerms(row: ServiceCost) {
 
 // Validate the optional extension before importing a backup. Existing v1 orders without it are untouched.
 export function validServiceExtensions(d: AppData) {
+  const typed = new Set(d.accounts.filter((a) => a.serviceFee !== undefined).map((a) => a.id))
+  for (const event of d.ledger.events) {
+    if (
+      event.type === 'payable.created' &&
+      event.payload.serviceFee !== undefined &&
+      typeof event.payload.accountId === 'string'
+    )
+      typed.add(event.payload.accountId)
+  }
   const ids = new Set<string>(),
     accounts = new Set<string>()
   for (const o of d.workOrders) {
@@ -234,6 +264,20 @@ export function validServiceExtensions(d: AppData) {
     if (!f || f.version !== 1 || f.orgId !== d.ledger.orgId || !Array.isArray(f.rows) || !Array.isArray(f.audit))
       return false
     if (f.audit.some((a) => !a?.actor || !a.at || !a.action)) return false
+    const decisions = new Set<string>()
+    for (const h of f.audit) {
+      if (h.action !== 'classify' && h.correction === undefined) continue
+      const row = f.rows.find((r) => r?.id === h.id)
+      if (
+        h.action !== 'classify' ||
+        !row ||
+        !h.correction ||
+        decisions.has(row.id) ||
+        !validCorrection(d, o, row, h.correction)
+      )
+        return false
+      decisions.add(row.id)
+    }
     for (const r of f.rows) {
       if (
         !r ||
@@ -252,6 +296,7 @@ export function validServiceExtensions(d: AppData) {
         BigInt(r.amountMinor) > minorLimit ||
         !isValidIso(r.date) ||
         !validTerms(r) ||
+        !validFeeFields(r) ||
         typeof r.reference !== 'string' ||
         typeof r.description !== 'string' ||
         typeof r.quantity !== 'string' ||
@@ -262,6 +307,12 @@ export function validServiceExtensions(d: AppData) {
       ids.add(r.id)
       if (r.state === 'posted') {
         if (!r.reference.trim() || !f.audit.some((a) => a.id === r.id && a.action === 'post')) return false
+        if (
+          (r.serviceFee || decisions.has(r.id) || (r.accountId && typed.has(r.accountId))) &&
+          r.amountMinor !== '0' &&
+          !expenseStatus(d, o, r)
+        )
+          return false
         if (r.payment && r.amountMinor !== '0' && !r.accountId) return false
         if (r.accountId) {
           if (accounts.has(r.accountId)) return false
@@ -336,6 +387,7 @@ export function eligibleBill(d: AppData, o: WorkOrder, a: Account) {
 }
 
 export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): ServiceCost | CostError {
+  if (!validFeeFields(x)) return 'classification'
   const c = documented(x) ? (x.currency ?? o.currency) : o.currency
   if (!SUPPORTED_CURRENCIES.includes(c) || (!monetary(x) && x.currency !== undefined && x.currency !== o.currency))
     return 'access'
@@ -362,6 +414,8 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
     currency: c,
     id: x.id,
     category: x.category,
+    ...(x.serviceFee ? { serviceFee: x.serviceFee } : {}),
+    ...(x.directTax ? { directTax: x.directTax } : {}),
     actual: x.actual,
     state: 'draft',
     source: x.source,
@@ -534,7 +588,8 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
   return row
 }
 
-function expenseCategory(c: Category) {
+function expenseCategory(c: Category, fee?: ServiceFee) {
+  if (fee) return serviceFees[fee].category
   return c === 'contractor'
     ? 'Serviços terceirizados'
     : c === 'transport'
@@ -632,6 +687,10 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
       : old
   if (!sameCost(reviewed, row)) return 'stale'
   if (!row.reference) return 'evidence'
+  if (documented(row) && row.category === 'fee' && row.amountMinor !== '0') {
+    if (!documentedFee(row.serviceFee, row.reference, row.directTax)) return 'classification'
+    if (row.serviceFee === 'network' && networkAlreadyRecorded(d, o, row.reference)) return 'duplicate'
+  }
   const same = d.workOrders.filter((w) => w.environment === o.environment).flatMap(activeCosts)
   if (
     same.some(
@@ -693,7 +752,8 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
       contactId: row.supplierId,
       contactName: row.sourceName ?? row.description,
       description: 'OS-' + o.id + ' · ' + row.description,
-      category: expenseCategory(row.category),
+      category: expenseCategory(row.category, row.serviceFee),
+      ...(row.serviceFee ? { serviceFee: row.serviceFee } : {}),
       documentNumber: row.reference,
       issuedAt: row.date,
       amount: toDisplayNumber(BigInt(row.amountMinor), row.currency),
@@ -722,6 +782,8 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
         workOrderId: o.id,
         serviceCostId: row.id,
         reference: row.reference,
+        ...(row.serviceFee ? { costCategory: row.category, serviceFee: row.serviceFee } : {}),
+        ...(row.directTax ? { directTax: row.directTax } : {}),
         ...(stock
           ? {
               debit: 'cogs',
@@ -732,7 +794,7 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
             }
           : {
               accountId: row.accountId!,
-              category: expenseCategory(row.category),
+              category: expenseCategory(row.category, row.serviceFee),
               description: row.description,
               revision: 0,
             }),
@@ -801,6 +863,15 @@ function reverse(d: AppData, o: WorkOrder, old: ServiceCost, note: string, ctx: 
         e.amountMinor === row.amountMinor,
     )
     if (!row.journalId || !e || activeJournal(d.ledger, e)?.id !== row.journalId) return 'ledger'
+    const correction = correctionFor(o, row.id)
+    if (correction) {
+      if (!validCorrection(d, o, old, correction)) return 'ledger'
+      if (correction.journalId) {
+        const adjustment = reverseCostEntry(d.ledger, correction.journalId, row.id, note, ctx)
+        if (!adjustment.ok) return 'ledger'
+        d = { ...d, ledger: adjustment.ledger }
+      }
+    }
     const reversed = reverseCostEntry(d.ledger, row.journalId, row.id, note, ctx)
     if (!reversed.ok) return 'ledger'
     d = { ...d, ledger: reversed.ledger }
@@ -817,6 +888,7 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ctx.actor.kind !== 'user' ||
     !ctx.actor.id.trim() ||
     !can(ctx.actor.role, a.kind === 'reverse' ? 'entry.reverse' : 'entry.post') ||
+    (a.kind === 'classify' && !can(ctx.actor.role, 'fee.record')) ||
     orgId !== d.ledger.orgId ||
     req.currency !== o.currency ||
     (o.costing && (o.costing.orgId !== orgId || o.costing.version !== 1))
@@ -828,6 +900,19 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
   const id = a.kind === 'save' ? a.draft.id : 'id' in a ? a.id : undefined
   const old = file.rows.find((r) => r.id === id)
   if (old && (old.orderId !== o.id || !approvedCurrency(old, o))) return fail('access')
+  if (a.kind === 'classify' && old) {
+    const previous = correctionFor(o, old.id)
+    if (previous)
+      return old.state === 'posted' &&
+        validDecision(a) &&
+        previous.serviceFee === a.serviceFee &&
+        previous.directTax === a.directTax &&
+        previous.reason === a.reason.trim() &&
+        previous.evidence === a.evidence.trim() &&
+        validCorrection(d, o, old, previous)
+        ? { ok: true, next: d }
+        : fail('duplicate')
+  }
   if (a.kind === 'save' && a.confirm) {
     if (!monetary(a.draft)) return fail('state')
     // One committed-store transaction. A retry of the same intent cannot save a second draft.
@@ -876,6 +961,24 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ok: true,
     next: { ...data, workOrders: data.workOrders.map((v) => (v === o ? order : v)) },
   })
+  if (a.kind === 'classify') {
+    if (!old) return fail('state')
+    const result = classifyFee(d, o, old, a, day, ctx)
+    if (typeof result === 'string') return fail(result)
+    const { correction: c, data } = result
+    const ledger = withAudit(
+      data.ledger,
+      ctx,
+      'record.classified',
+      [o.id, old.id, c.originalJournal, c.fromCode + ' → ' + c.toCode, c.serviceFee, c.reason, c.evidence].join(' · '),
+      { entryId: c.journalId ?? c.originalJournal, eventId: c.eventId ?? c.originalEvent },
+    )
+    const costing: CostFile = {
+      ...file,
+      audit: [...file.audit, { ...stamp, action: 'classify', id: old.id, correction: c }],
+    }
+    return change({ ...o, costing }, { ...data, ledger })
+  }
   if (a.kind === 'plan') {
     if (o.delivered || !validDates(a.plan)) return fail('dates')
     return change({ ...o, ...planPatch(o, a.plan, ctx) })

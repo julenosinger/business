@@ -184,6 +184,9 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const amountMinor = a.source === 'payroll' ? parseMinor(String(a.amount), acctCurrency)?.toString() : minor(a.amount, acctCurrency)
     if (!amountMinor || BigInt(amountMinor)<=0n || !/^\d{4}-\d{2}-\d{2}$/.test(opts.today)) return
     if (a.source === 'manual' && flags.payables) {
+      // A classified order cost is posted atomically with its own evidence.
+      // Never regenerate it through a manual-account fallback on replay.
+      if (a.serviceFee) return
       post(
         baseDraft(ledger, {
           idempotencyKey: `account:${a.id}:created:r${rev}`,
@@ -257,7 +260,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           currency: acctCurrency,
           amountMinor,
           // Pagamento via USDC/Gateway só vira liquidação CONFIRMADA quando já verificado (verified) ou quando for caixa.
-          payload: { accountId: a.id, settleIn: viaTreasury ? (rail ?? 'usdc_gateway') : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}), ...(supplierOrder ? { purchaseId: purchase.id } : {}) },
+          payload: { accountId: a.id, ...(a.serviceFee ? { serviceFee: a.serviceFee } : {}), settleIn: viaTreasury ? (rail ?? 'usdc_gateway') : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}), ...(supplierOrder ? { purchaseId: purchase.id } : {}) },
           confirmation: viaTreasury && (!verified || acctCurrency !== 'USDC') ? 'pending' : 'confirmed',
           environment: a.environment,
         }, opts.now),

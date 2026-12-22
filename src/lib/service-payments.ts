@@ -1,3 +1,4 @@
+import { documentedFee, isServiceFee, serviceFees } from './service-fees'
 import { can } from './accounting/auth'
 import { autoPost } from './accounting/autopost'
 import { isDateClosed, type Ctx } from './accounting/engine'
@@ -118,6 +119,29 @@ export function expenseStatus(d: AppData, o: WorkOrder, r: ServiceCost) {
     String(obligation.amount) !== r.amountMinor
   )
     return null
+  if (
+    r.source === 'expense' &&
+    (r.serviceFee !== undefined ||
+      bill.serviceFee !== undefined ||
+      obligation.event.payload.serviceFee !== undefined ||
+      obligation.entry.links.serviceFee !== undefined)
+  ) {
+    const k = r.serviceFee
+    if (
+      !isServiceFee(k) ||
+      r.category !== 'fee' ||
+      !documentedFee(k, r.reference, r.directTax) ||
+      bill.serviceFee !== k ||
+      bill.category !== serviceFees[k].category ||
+      obligation.event.payload.category !== bill.category ||
+      obligation.event.payload.serviceFee !== k ||
+      obligation.event.payload.directTax !== r.directTax ||
+      obligation.event.payload.costCategory !== 'fee' ||
+      obligation.entry.links.serviceFee !== k ||
+      journalNet(d.ledger, obligation.entry, serviceFees[k].account) !== obligation.amount
+    )
+      return null
+  }
   const result = payments(d, bill)
   if (!result || settlementCapacity(d.ledger, { ...obligation.event, type: 'payable.settled' }) !== result.open)
     return null

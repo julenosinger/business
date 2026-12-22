@@ -214,6 +214,7 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  serviceFee?: import('./service-fees').ServiceFee
   installments?: Installment[]
   supplierCredit?: SupplierCredit
   purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]

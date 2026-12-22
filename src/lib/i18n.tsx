@@ -74,6 +74,7 @@ const CATEGORY_EN: Record<string, string> = {
   Treinamento: 'Training',
   'Reembolsos a funcionários': 'Employee reimbursements',
   'Impostos e tributos': 'Taxes and levies',
+  'Taxas de rede (gas)': 'Network fees (gas)',
   'Taxas bancárias': 'Bank fees',
   Juros: 'Interest',
   Multas: 'Fines',

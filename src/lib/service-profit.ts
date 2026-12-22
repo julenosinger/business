@@ -1,3 +1,4 @@
+import { effectiveFee, type ServiceFee } from './service-fees'
 import { activeJournal, journalNet } from './accounting/obligations'
 import { fromNumber, minorFromString, parseMinor } from './accounting/money'
 import { businessDate } from './business-date'
@@ -249,6 +250,11 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   })
   return {
     currencies,
+    fees: intact
+      ? costs
+          .filter((r) => r.category === 'fee')
+          .map((r) => ({ kind: effectiveFee(o, r), currency: r.currency, amount: BigInt(r.amountMinor) }))
+      : null,
     mixed,
     recognized,
     approved,
@@ -370,6 +376,19 @@ export function serviceRows(d: AppData, env: NetworkId, period: Period, day: str
   }
   return results
 }
+// Group the same posted rows as the profitability calculation, never settlement legs.
+export function feeBreakdown(rows: ServiceRow[]) {
+  const sums = new Map<string, { kind?: ServiceFee; currency: CurrencyCode; amount: bigint }>()
+  for (const row of rows) {
+    if (row.details?.fees === null) return null
+    for (const fee of row.details?.fees ?? []) {
+      const key = fee.currency + '-' + (fee.kind ?? 'pending')
+      sums.set(key, { ...fee, amount: (sums.get(key)?.amount ?? 0n) + fee.amount })
+    }
+  }
+  return [...sums.values()]
+}
+
 export function summarize(rows: ServiceRow[]) {
   const invoices = rows.filter((r) => r.invoiced)
   const complete = !!invoices.length && invoices.every((r) => r.profit !== null)

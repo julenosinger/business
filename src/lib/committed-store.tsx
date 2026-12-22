@@ -85,8 +85,9 @@ export async function executeCommand<K extends Command>(
         const replayId = action.kind === 'post' ? action.id :
           action.kind === 'save' && action.confirm ? action.draft.id : undefined
         const replay = replayId && order(base.data)?.costing?.rows.some(r =>
-          r.id === replayId && r.estimateId && r.state === 'posted')
-        if (!replay && JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
+          r.id === replayId && (r.estimateId || r.serviceFee) && r.state === 'posted')
+        const classified = action.kind==='classify' && order(base.data)?.costing?.audit.some(h=>h.id===action.id && h.action==='classify')
+        if (!replay && !classified && JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
       }
       if ((name==='settleAccount'||name==='settleAccountPartial') && base.data.workOrders.some(o=>o.costing?.rows.some(r=>r.accountId===args[0]&&r.state==='posted'))) {
         const bill=(d:AppData)=>d.accounts.find(a=>a.id===args[0])

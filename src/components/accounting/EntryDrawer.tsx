@@ -1,3 +1,5 @@
+import { feeLabel } from '../ServiceFee'
+import { isServiceFee } from '@/lib/service-fees'
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -79,6 +81,9 @@ export function EntryDrawer({ entryId, onClose }: { entryId: string | null; onCl
                   {statusBadge}
                 </div>
                 <p className="mt-1 text-sm text-muted text-pretty">{detail.entry.memo}</p>
+                {detail.event?.orgId===data.ledger.orgId && isServiceFee(detail.entry.links.serviceFee) && (
+                  <p className="text-sm font-medium">{feeLabel(detail.entry.links.serviceFee)}</p>
+                )}
                 {detail.event?.orgId===data.ledger.orgId && typeof detail.event.payload.purchaseId==='string' &&
                   <CashPurchase entry={{sourceKind:'purchase',sourceId:detail.event.payload.purchaseId,environment:detail.event.environment}}/>}
                 {detail.event?.orgId === data.ledger.orgId && detail.event.type === 'sale.recorded' &&

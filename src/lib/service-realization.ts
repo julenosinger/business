@@ -81,6 +81,7 @@ export function startRealization(o: WorkOrder, estimateId: string, date: string)
     date,
     due: date,
     category: plan.category,
+    serviceFee: plan.serviceFee,
     source: plan.source,
     description: plan.description,
     // The quoted reference remains on the estimate. A later installment

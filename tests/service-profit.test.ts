@@ -938,7 +938,7 @@ test('quotation separates saved, gross, discount, approved and invoice using onl
 })
 
 test('December case B: three approved estimates preserve 115 planned, 105 expected profit and no accrual', () => {
-  const { draft, o, d, view, run, move, invoice } = setup(false, 250, 30)
+  const { draft, o, d, view, run, move, invoice, doIt } = setup(false, 250, 30)
   const lines = [
     draft('part', '100', { category: 'part', actual: false }),
     draft('trip', '5', { actual: false }),
@@ -1003,7 +1003,16 @@ test('December case B: three approved estimates preserve 115 planned, 105 expect
   } finally {
     setLang(initialLanguage)
   }
-  for (const line of lines.slice(1)) run(confirmCost({ ...startRealization(o(), line.id, day)!, payment: 'later' }))
+  for (const line of lines.slice(1)) {
+    const cost = startRealization(o(), line.id, day)!
+    if (line.category === 'fee') {
+      const before = d()
+      expect(doIt(confirmCost({ ...cost, payment: 'later' }))).toBe('classification')
+      expect(d()).toBe(before)
+      cost.serviceFee = 'other'
+    }
+    run(confirmCost({ ...cost, payment: 'later' }))
+  }
   run({ kind: 'review' })
   expect(view()).toMatchObject({
     recognized: 220000000n,
@@ -1295,4 +1304,411 @@ test('a linked draft cannot change order, tenant, role, estimate or backup alloc
     expect(load(copy)).toBe(false)
   }
   expect(load(x.d())).toBe(true)
+})
+
+const { feeBreakdown } = await import('../src/lib/service-profit')
+const { registerFee, confirmFee } = await import('../src/lib/accounting/engine')
+const hashRef = '0x' + 'ab'.repeat(32)
+const breakdown = (d: AppData) => feeBreakdown(serviceRows(d, 'mainnet', period, day))
+
+for (const [serviceFee, code, category] of [
+  ['administrative', '5100', 'Outras despesas'],
+  ['banking', '5130', 'Taxas bancárias'],
+  ['processing', '5130', 'Taxas de transação'],
+  ['tax', '5150', 'Impostos e tributos'],
+  ['network', '5140', 'Taxas de rede (gas)'],
+  ['other', '5100', 'Outras despesas'],
+] as const) {
+  test('explicit service fee maps through cost, AP, event, journal and reports: ' + serviceFee, () => {
+    const { d, o, draft, run, doIt, request, store, move, view, invoice, stock } = setup(false, 450)
+    move('approved')
+    const qty = stock()
+    run(confirmCost(draft('replacement', '100', { category: 'part', ...paidTerms })))
+    run(confirmCost(draft('travel', '20', { category: 'transport', payment: 'later' })))
+    const charge = draft('fee', '50', {
+      category: 'fee',
+      description: 'taxas',
+      serviceFee,
+      payment: 'later',
+      reference: serviceFee === 'network' ? hashRef : 'DOC-50',
+      directTax: serviceFee === 'tax' ? true : undefined,
+    })
+    const intent = request(confirmCost(charge))
+    run(intent.action)
+    const before = d()
+    const r = o().costing!.rows[2]
+    const bill = d().accounts.find((a) => a.id === r.accountId)!
+    expect(r.serviceFee).toBe(serviceFee)
+    expect(bill).toMatchObject({ amount: 50, status: 'open', serviceFee, category })
+    expect(bill.settlements ?? []).toHaveLength(0)
+    expect(d().ledger.events.find((e) => e.id === r.eventId)?.payload).toMatchObject({
+      category,
+      serviceFee,
+      serviceCostId: r.id,
+      accountId: bill.id,
+    })
+    expect(d().ledger.journal.find((j) => j.id === r.journalId)?.links.serviceFee).toBe(serviceFee)
+    expect(
+      o().costing!.rows.map(
+        (v) =>
+          d()
+            .ledger.journal.find((j) => j.id === v.journalId)
+            ?.lines.find((l) => l.side === 'debit')?.accountCode,
+      ),
+    ).toEqual(['5100', '5120', code])
+    expect(store().manageOrder(intent)).toBeNull()
+    expect(
+      doIt(confirmCost({ ...charge, serviceFee: serviceFee === 'other' ? 'banking' : 'other', directTax: undefined })),
+    ).toBe('duplicate')
+    expect(d()).toBe(before)
+    move('in_progress')
+    move('completed')
+    run({ kind: 'review' })
+    invoice()
+    const current = view()
+    expect(current).toMatchObject({
+      intact: true,
+      recognized: 450000000n,
+      actual: 170000000n,
+      profit: 280000000n,
+      margin: 6222n,
+      paid: 100000000n,
+      pending: 70000000n,
+      flow: -100000000n,
+    })
+    expect(stock()).toBe(qty)
+    expect(d().entries).toHaveLength(1)
+    expect(net(d(), 'payable')).toBe(-70000000n)
+    expect(d().ledger.events.filter((e) => e.type === 'payroll.accrued')).toHaveLength(0)
+    expect(breakdown(d())).toEqual([{ currency: 'USDC', kind: serviceFee, amount: 50000000n }])
+    expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+    const origin = d().ledger.journal.find((j) => j.id === r.journalId)
+    expect(store().settleAccount(bill.id)).toBeUndefined()
+    expect(d().accounts.find((a) => a.id === bill.id)?.status).toBe('paid')
+    expect(store().settleAccount(bill.id)).toBe(false)
+    expect(view()).toMatchObject({
+      intact: true,
+      actual: 170000000n,
+      profit: 280000000n,
+      paid: 150000000n,
+      pending: 20000000n,
+    })
+    expect(d().accounts.find((a) => a.id === bill.id)?.serviceFee).toBe(serviceFee)
+    expect(
+      d().ledger.events.find((e) => e.type === 'payable.settled' && e.payload.accountId === bill.id)?.payload
+        .serviceFee,
+    ).toBe(serviceFee)
+    expect(d().ledger.journal.find((j) => j.id === r.journalId)).toEqual(origin)
+    expect(breakdown(d())).toEqual([{ currency: 'USDC', kind: serviceFee, amount: 50000000n }])
+    expect(d().ledger.events.filter((e) => e.type === 'payable.created')).toHaveLength(3)
+    expect(d().ledger.events.filter((e) => e.type === 'payable.settled')).toHaveLength(2)
+    expect(d().entries).toHaveLength(2)
+    balanced(d())
+  })
+}
+
+test('fee draft keeps ambiguity, no auto-tax, no posting via direct/edited draft or invalid enum', () => {
+  const { d, draft, doIt, run, move } = setup()
+  move('approved')
+  const opening = structuredClone(d().ledger.journal)
+  const r = draft('generic', '50', {
+    description: 'taxas imposto gas',
+    category: 'fee',
+    payment: 'later',
+    reference: '',
+  })
+  run({ kind: 'save', draft: r })
+  const before = d()
+  expect(doIt({ kind: 'post', id: r.id })).toBe('classification')
+  for (const bad of [
+    r,
+    { ...r, serviceFee: 'tax' },
+    { ...r, serviceFee: 'tax', reference: 'DOC' },
+    { ...r, serviceFee: 'tax', directTax: true },
+    { ...r, serviceFee: 'network', reference: '0x1234' },
+    { ...r, serviceFee: 'network', reference: '0x' + '0'.repeat(64) },
+    { ...r, serviceFee: 'toString' },
+    { ...r, serviceFee: 'administrative', directTax: true },
+    { ...r, category: 'other', serviceFee: 'tax' },
+  ]) {
+    expect(doIt(confirmCost(bad as CostDraft))).toBe('classification')
+    expect(d()).toBe(before)
+  }
+  expect(d().accounts).toHaveLength(0)
+  expect(d().ledger.journal).toEqual(opening)
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+  run(confirmCost({ ...r, serviceFee: 'administrative' }))
+  expect(d().accounts[0].status).toEqual('open')
+  expect(d().entries).toHaveLength(0)
+})
+
+test('no fallback to generic operating account for disabled tax or conflicting fee mapping', () => {
+  const { draft, request, d, move } = setup()
+  move('approved')
+  const req = request(confirmCost(draft('tax', '10', { category: 'fee', serviceFee: 'tax', directTax: true })))
+  for (const conflict of [false, true]) {
+    const bad = structuredClone(d())
+    if (conflict) bad.ledger.categoryMap['Impostos e tributos'] = 'expense_operating'
+    else bad.ledger.chart.find((c) => c.code === '5150')!.active = false
+    expect(applyCost(bad, req, ctx)).toEqual({ ok: false, error: 'ledger' })
+    expect(bad.accounts).toHaveLength(0)
+    expect(bad.ledger.journal).toEqual(d().ledger.journal)
+  }
+})
+
+test('fee allocations remain segregated by currency across paid, partial and settlement after backup', () => {
+  const { d, move, run, draft, ref, store } = setup()
+  move('approved')
+  const common = { category: 'fee', serviceFee: 'banking' } as const
+  const posted = confirmCost(draft('brl', '150.00', { ...common, ...partialTerms, currency: 'BRL' }))
+  run(posted)
+  run(posted)
+  run(confirmCost(draft('usdc', '0.000002', { ...common, ...paidTerms })))
+  for (const [currency, amount] of [
+    ['BRL', 15000n],
+    ['USDC', 2n],
+  ] as const)
+    expect(
+      d()
+        .ledger.journal.filter((j) => j.currency === currency)
+        .reduce((n, j) => n + journalNet(d().ledger, j, 'expense_fees')!, 0n),
+    ).toBe(amount)
+  const after = structuredClone(d())
+  after.accounts[0].serviceFee = 'other'
+  expect(parseBackup(JSON.stringify(after)).ok).toBe(false)
+  const load = parseBackup(JSON.stringify(d()))
+  expect(load.ok).toBe(true)
+  if (!load.ok) throw Error('invalid restore')
+  ref.current = hydrateStore(JSON.stringify(load.data))
+  const id = d().accounts.find((a) => a.currency === 'BRL')!.id
+  expect(store().settleAccountPartial(id, 90)).toBeUndefined()
+  expect(d().accounts.find((a) => a.id === id)?.status).toBe('paid')
+  expect(d().entries).toHaveLength(3)
+  expect(breakdown(d())).toEqual([
+    { kind: 'banking', amount: 15000n, currency: 'BRL' },
+    { kind: 'banking', amount: 2n, currency: 'USDC' },
+  ])
+  expect(d().ledger.events.filter((e) => e.type === 'payable.created')).toHaveLength(2)
+  balanced(d())
+})
+
+test('same gas transaction cannot be recorded through a second job cost or separate fee registration', () => {
+  const { d, move, draft, run, doIt } = setup()
+  move('approved')
+  const opening = d().ledger.journal.length
+  const gas = draft('gas', '0.000007', { category: 'fee', serviceFee: 'network', reference: hashRef, payment: 'later' })
+  run(confirmCost(gas))
+  expect(doIt(confirmCost({ ...gas, id: 'again-gas', unit: '0.000008', reference: hashRef.toUpperCase() }))).toBe(
+    'duplicate',
+  )
+  expect(
+    registerFee(
+      d().ledger,
+      {
+        kind: 'network',
+        relatedRef: hashRef,
+        source: { module: 'treasury', recordId: 'test' },
+        paidFrom: 'usdc_wallet',
+        currency: 'USDC',
+        environment: 'mainnet',
+        status: 'confirmed',
+        accountingDate: day,
+        amountMinor: '7',
+      },
+      ctx,
+    ).ok,
+  ).toBe(false)
+  expect(d().ledger.journal).toHaveLength(opening + 1)
+})
+
+test('existing service fee allocation preserves evidence, has no second expense and cannot be classified as a new bill', () => {
+  const { d, store, run, doIt, draft, move } = setup()
+  move('approved')
+  const accountId = store().addAccount({
+    kind: 'payable',
+    description: 'QA',
+    contactName: 'QA',
+    category: 'Outras despesas',
+    amount: 50,
+    dueDate: later,
+  })
+  const original = d()
+  const row = draft('allocate', '', { category: 'fee', source: 'bill', accountId })
+  run(confirmCost(row))
+  run(confirmCost(row))
+  expect(
+    doIt({ kind: 'classify', id: row.id, serviceFee: 'tax', directTax: true, reason: 'Test', evidence: 'Document' }),
+  ).toBe('classification')
+  expect(d().accounts).toEqual(original.accounts)
+  expect(d().ledger.journal).toEqual(original.ledger.journal)
+  expect(d().entries).toEqual(original.entries)
+  expect(breakdown(d())?.[0].kind).toBeUndefined()
+})
+
+// Before 2.3E.2.15 "fee" and "other" produced identical generic accounting
+// evidence. Preserve the old source category separately in this sanitized fixture.
+function historicalFee() {
+  const s = setup(false, 450)
+  s.move('approved')
+  s.run(confirmCost(s.draft('replacement', '100', { category: 'part', ...paidTerms })))
+  s.run(confirmCost(s.draft('freight', '20', { category: 'transport', payment: 'later' })))
+  s.run(confirmCost(s.draft('untyped', '50', { category: 'other', description: 'taxas', payment: 'later' })))
+  s.move('in_progress')
+  s.move('completed')
+  s.run({ kind: 'review' })
+  s.invoice()
+  const backup = structuredClone(s.d())
+  const row = backup.workOrders[0].costing!.rows[2]
+  row.category = 'fee'
+  const parsed = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: backup }))
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) throw Error('old format')
+  s.ref.current = hydrateStore(JSON.stringify(parsed.data))
+  const decision = {
+    kind: 'classify',
+    id: row.id,
+    serviceFee: 'processing',
+    evidence: 'DOC example',
+    reason: 'Review processor statement',
+  } as const
+  return { ...s, decision, row }
+}
+test('historical fee remains pending and open until a separate evidenced correction, exactly once', () => {
+  const { d, o, decision, row, store, request, doIt, view } = historicalFee()
+  const before = structuredClone(d())
+  expect(breakdown(d())).toEqual([{ kind: undefined, amount: 50000000n, currency: 'USDC' }])
+  const req = request(decision)
+  expect(store().manageOrder(req)).toBeNull()
+  const after = d()
+  expect(after.accounts).toEqual(before.accounts)
+  expect(after.entries).toEqual(before.entries)
+  expect(after.moves).toEqual(before.moves)
+  expect(o().costing!.rows).toEqual(before.workOrders[0].costing!.rows)
+  expect(after.ledger.journal.slice(0, -1)).toEqual(before.ledger.journal)
+  expect(after.ledger.events.slice(0, -1)).toEqual(before.ledger.events)
+  expect(after.ledger.events.at(-1)?.type).toBe('adjustment')
+  expect(net(d(), 'expense_fees')).toBe(50000000n)
+  expect(net(d(), 'expense_operating')).toBe(100000000n)
+  expect(net(d(), 'payable')).toBe(-70000000n)
+  expect(net(d(), 'cash')).toBe(-100000000n)
+  const h = o().costing!.audit.at(-1)!
+  expect(h.correction).toMatchObject({
+    originalEvent: row.eventId,
+    originalJournal: row.journalId,
+    fromCode: '5100',
+    toCode: '5130',
+    evidence: decision.evidence,
+    reason: decision.reason,
+  })
+  expect(h.actor).toBeTruthy()
+  expect(h.at).toBeTruthy()
+  expect(view()).toMatchObject({ actual: 170000000n, profit: 280000000n, margin: 6222n, pending: 70000000n })
+  expect(breakdown(d())?.[0].kind).toBe('processing')
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+  expect(reverseEntry(d().ledger, h.correction!.journalId!, 'Independent reversal', ctx).ok).toBe(false)
+  expect(store().manageOrder(req)).toBeNull()
+  expect(doIt({ ...decision, serviceFee: 'other' })).toBe('duplicate')
+  expect(d()).toBe(after)
+  const changed = structuredClone(after)
+  changed.workOrders[0].costing!.audit.at(-1)!.correction!.evidence = 'altered'
+  expect(parseBackup(JSON.stringify(changed)).ok).toBe(false)
+  expect(store().settleAccount(row.accountId!)).toBeUndefined()
+  expect(breakdown(d())?.[0].kind).toBe('processing')
+  expect(view()).toMatchObject({ paid: 150000000n, pending: 20000000n, profit: 280000000n })
+  balanced(d())
+})
+test('legacy decision is restricted to authorized humans, organization, period and documented intent', () => {
+  const { d, request, decision, doIt } = historicalFee()
+  const original = d()
+  const req = request(decision)
+  for (const role of ['operator', 'auditor'] as const)
+    expect(applyCost(original, req, { ...ctx, actor: { ...ctx.actor, role } })).toEqual({ ok: false, error: 'access' })
+  expect(applyCost(original, { ...req, orgId: 'another' }, ctx)).toEqual({ ok: false, error: 'access' })
+  expect(applyCost(original, req, { ...ctx, actor: { kind: 'agent', id: 'example' } })).toEqual({
+    ok: false,
+    error: 'access',
+  })
+  for (const patch of [{ reason: '' }, { evidence: '' }, { serviceFee: 'tax' }, { serviceFee: 'network' }])
+    expect(doIt({ ...decision, ...patch } as CostAction)).toBe('classification')
+  const closed = structuredClone(d())
+  closed.ledger.periods.push({ key: day.slice(0, 7), status: 'closed', environment: 'mainnet' })
+  expect(applyCost(closed, req, ctx)).toEqual({ ok: false, error: 'period' })
+  expect(d()).toBe(original)
+})
+test('same-account decision is analytical, no artificial journal or settlement', () => {
+  const { d, decision, run, view } = historicalFee()
+  const before = d()
+  run({ ...decision, serviceFee: 'administrative' })
+  expect(d().ledger.journal).toEqual(before.ledger.journal)
+  expect(d().ledger.events).toEqual(before.ledger.events)
+  expect(d().accounts).toEqual(before.accounts)
+  expect(breakdown(d())?.[0].kind).toBe('administrative')
+  expect(view().profit).toBe(280000000n)
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+})
+test('controlled cost reversal also offsets the classification journal exactly once', () => {
+  const { d, row, decision, run } = historicalFee()
+  run({ ...decision, serviceFee: 'tax', directTax: true })
+  expect(net(d(), 'expense_tax')).toBe(50000000n)
+  const undo = { kind: 'reverse', id: row.id, note: 'Documented cancellation' } as const
+  run(undo)
+  const end = d()
+  run(undo)
+  expect(d()).toBe(end)
+  expect(net(d(), 'expense_tax')).toBe(0n)
+  expect(net(d(), 'expense_operating')).toBe(100000000n)
+  expect(net(d(), 'payable')).toBe(-20000000n)
+  expect(net(d(), 'cash')).toBe(-100000000n)
+  expect(breakdown(d())).toEqual([])
+  expect(parseBackup(JSON.stringify(d())).ok).toBe(true)
+  balanced(d())
+})
+
+test('gas expense deduplication works in both directions and also covers confirmation of an estimate', () => {
+  const { d, ref, draft, doIt, run, move } = setup()
+  move('approved')
+  const request = {
+    kind: 'network',
+    relatedRef: hashRef,
+    source: { module: 'treasury', recordId: 'disposable' },
+    paidFrom: 'usdc_wallet',
+    currency: 'USDC',
+    environment: 'mainnet',
+    accountingDate: day,
+    amountMinor: '7',
+  } as const
+  const original = d()
+  const posted = registerFee(original.ledger, { ...request, status: 'confirmed' }, ctx)
+  if (!posted.ok) throw Error('registration')
+  ref.current = { ...original, ledger: posted.ledger }
+  const action = confirmCost(
+    draft('tx', '0.000007', { category: 'fee', payment: 'later', serviceFee: 'network', reference: hashRef }),
+  )
+  expect(doIt(action)).toEqual('duplicate')
+  expect(d().accounts).toHaveLength(0)
+  const estimate = registerFee(original.ledger, { ...request, status: 'estimated' }, ctx)
+  if (!estimate.ok) throw Error('estimate')
+  ref.current = { ...original, ledger: estimate.ledger }
+  run(action)
+  const check = confirmFee(d().ledger, d().ledger.fees[0].dedupeKey, { accountingDate: day }, ctx)
+  expect(check).toMatchObject({ ok: false, errors: ['duplicate_fee'] })
+  expect(check.ledger).toBe(d().ledger)
+  expect(d().ledger.fees[0].status).toBe('estimated')
+  expect(d().accounts).toHaveLength(1)
+})
+test('fee estimate carries type but not tax confirmation into realization, approval has no accounting effect', () => {
+  const x = withPlan({ category: 'fee', serviceFee: 'tax' })
+  const actual = x.start()
+  expect(actual.serviceFee).toBe('tax')
+  expect(actual.directTax).toBeUndefined()
+  expect(x.d().accounts).toHaveLength(0)
+  expect(x.doIt(confirmCost(actual))).toBe('classification')
+  x.run(confirmCost({ ...actual, directTax: true, payment: 'later' }))
+  expect(x.d().accounts).toHaveLength(1)
+  expect(net(x.d(), 'expense_tax')).toBe(100000000n)
+  expect(x.plan().state).toBe('approved')
+  const tamper = structuredClone(x.d())
+  delete tamper.workOrders[0].costing!.rows[1].serviceFee
+  delete tamper.workOrders[0].costing!.rows[1].directTax
+  expect(parseBackup(JSON.stringify(tamper)).ok).toBe(false)
 })

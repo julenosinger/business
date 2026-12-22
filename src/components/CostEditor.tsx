@@ -1,3 +1,5 @@
+import { FeeFields } from './ServiceFee'
+import { documentedFee } from '@/lib/service-fees'
 import { approvedEstimate, realization, quantityLabel, wholeAllocation } from '@/lib/service-realization'
 import { SUPPORTED_CURRENCIES, fromNumber } from '@/lib/accounting/money'
 import { accountOutstandingMinor } from '@/lib/account-balances'
@@ -45,6 +47,10 @@ export const sourceName = (kind: Source) =>
   })[kind]
 export const issue = (code: CostError) =>
   ({
+    classification: t(
+      'Escolha o tipo de taxa e confira o comprovante exigido. Você pode salvar o rascunho.',
+      'Select the fee type and check the required evidence. You can save a draft.',
+    ),
     allocation: t(
       'Confira a quantidade restante da estimativa e as realizações já registradas.',
       'Check the remaining estimated quantity and previously recorded actual costs.',
@@ -230,6 +236,16 @@ export function CostEditor({
           }
           if (sending || loading) return
           const confirm = financial && (ev.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'confirm'
+          if (
+            confirm &&
+            expense &&
+            x.category === 'fee' &&
+            result.amountMinor !== '0' &&
+            !documentedFee(x.serviceFee, result.reference, x.directTax)
+          ) {
+            invalid('classification')
+            return
+          }
           send(true)
           try {
             if (await submit({ kind: 'save', draft: payload, confirm })) close()
@@ -275,6 +291,8 @@ export function CostEditor({
                 const source = e.target.value as Source
                 remember(undefined)
                 patch({
+                  serviceFee: source === 'expense' ? plan?.serviceFee : undefined,
+                  directTax: undefined,
                   currency: undefined,
                   payment: undefined,
                   paidOn: undefined,
@@ -326,7 +344,9 @@ export function CostEditor({
               name="costCategory"
               className={inputCls}
               value={x.category}
-              onChange={(e) => patch({ category: e.target.value as Category })}
+              onChange={(e) =>
+                patch({ category: e.target.value as Category, serviceFee: undefined, directTax: undefined })
+              }
             >
               {categories
                 .filter((c) => (labor ? c === 'labor' : stock ? c === 'part' || c === 'material' : c !== 'labor'))
@@ -337,6 +357,7 @@ export function CostEditor({
                 ))}
             </select>
           </Field>
+          {x.category === 'fee' && x.source === 'expense' && <FeeFields value={x} change={patch} actual={x.actual} />}
           {financial && (
             <>
               <Field label={t('Situação do pagamento', 'Payment status')}>
@@ -532,7 +553,15 @@ export function CostEditor({
                 <input
                   className={inputCls}
                   name="costReference"
-                  placeholder={expense ? t('Automática se em branco', 'Auto if left blank') : undefined}
+                  placeholder={
+                    expense && x.serviceFee === 'network'
+                      ? '0x…'
+                      : expense && x.serviceFee === 'tax'
+                        ? t('Documento', 'Document')
+                        : expense
+                          ? t('Automática se em branco', 'Auto if left blank')
+                          : undefined
+                  }
                   maxLength={160}
                   value={x.reference}
                   onChange={(e) => patch({ reference: e.target.value })}
