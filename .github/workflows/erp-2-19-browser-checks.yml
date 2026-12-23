@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 58de825173282c4958b374c94ce8aadd1f306f17
+          ref: f45911743294e9aadfe356ab343b3c23a59eeb50
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the exact release revision
         run: |
           set -eu
           git log -1 --format='%H %T'
-          test "$(git rev-parse HEAD)" = "58de825173282c4958b374c94ce8aadd1f306f17"
-          test "$(git rev-parse HEAD^{tree})" = "db5916ac5fd3bcd8357518a84b58967233db49ef"
+          test "$(git rev-parse HEAD)" = "f45911743294e9aadfe356ab343b3c23a59eeb50"
+          test "$(git rev-parse HEAD^{tree})" = "848409ceee00b7b38959cbe157f379e066c9e6d0"
           git --version
           git fsck --full
           test -z "$(git status --porcelain)"
@@ -67,3 +67,39 @@ jobs:
           path: ${{ runner.temp }}/evidence/
           retention-days: 30
           if-no-files-found: warn
+      - name: Prepare the public Pages build and content-addressed manifest for direct upload
+        run: |
+          set -eu
+          pip install --disable-pip-version-check blake3==1.0.8
+          python - <<'PY'
+          import base64, gzip, hashlib, json, re, os, subprocess
+          from pathlib import Path
+          import blake3
+          root=Path("dist")
+          files=sorted(x for x in root.rglob('*') if x.is_file())
+          static={'index.html','estockmerge.svg','_routes.json','_worker.js','_redirects'}
+          mime={'js':'application/javascript','mjs':'application/javascript','html':'text/html','css':'text/css','svg':'image/svg+xml','json':'application/json','':'text/plain'}
+          assert len(files)==92
+          assert all((root/k).is_file() for k in static)
+          assert json.loads((root/'_routes.json').read_text())=={'version':1,'include':['/api/*'],'exclude':[]}
+          assert subprocess.check_output(['git','rev-parse','HEAD']).strip() in (root/'_worker.js').read_bytes()
+          manifest=[]
+          for f in files:
+              name=f.relative_to(root).as_posix()
+              assert not f.is_symlink() and root.resolve() in f.resolve().parents
+              assert name in static or re.fullmatch(r'assets/[A-Za-z0-9_.-]+\.(js|mjs|css)',name), name
+              ext=f.suffix[1:]
+              data=f.read_bytes()
+              assert data and len(data)<10_000_000
+              assert not any(marker in data for marker in [b'-----BEGIN PRIVATE KEY-----', b'ghp_', b'github_pat_', b'BEGIN OPENSSH PRIVATE KEY', b'GBOS_STAGING_KEY=', b'Bearer eyJ'])
+              key=blake3.blake3(base64.b64encode(data)+ext.encode()).hexdigest()[:32]
+              manifest.append(dict(name=name,mime=mime[ext],size=len(data),key=key,sha=hashlib.sha256(data).hexdigest()))
+          print('::group::Public site files for Cloudflare Pages')
+          for i,rec in enumerate(manifest):
+              print('GB20M',i,json.dumps(rec,separators=(',',':')))
+              payload=base64.b64encode(gzip.compress((root/rec['name']).read_bytes(),compresslevel=8,mtime=0)).decode('ascii')
+              for k in range(0,len(payload),12000):
+                  print('GB20B',i,k,payload[k:k+12000])
+          print('::endgroup::')
+          print('Verified public Pages files', len(manifest))
+          PY
