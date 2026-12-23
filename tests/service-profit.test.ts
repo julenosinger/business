@@ -2647,3 +2647,251 @@ test('legacy item relationships stay unspecified after editing the description a
   expect(x.view().purposes).toBeNull()
   expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
 })
+
+const { consumptionOptions, clarifyMaterial } = await import('../src/lib/service-costs')
+
+for (const retail of [false, true])
+  test('commercial review: screen and case / retail=' + retail, () => {
+    const x = repair('included')
+    const items = [
+      { ...x.items[0], price: 300 },
+      x.material,
+      retail
+        ? x.accessory
+        : {
+            ...x.accessory,
+            price: 0,
+            use: { id: 'second-included', mode: 'included' as const, unit: 'un', forService: x.serviceId },
+          },
+    ]
+    const revenue = retail ? 305000000n : 300000000n
+    const result = retail ? 52000000n : 47000000n
+    const margin = retail ? 1705n : 1567n
+    expect(x.edit(items)).toBeTrue()
+    expect(x.view().commercial).toMatchObject({
+      services: 300000000n,
+      materials: 0n,
+      extras: retail ? 5000000n : 0n,
+    })
+    expect(x.view().consolidated).toMatchObject({
+      estimate: 253000000n,
+      expected: result,
+      expectedMargin: margin,
+      actual: null,
+    })
+    const initial = structuredClone(x.d().moves)
+    x.start()
+    x.move('completed')
+    expect(x.d().moves).toEqual(initial)
+    expect(x.checkout().ok).toBeTrue()
+    expect(x.checkout().ok).toBeFalse()
+    expect(x.view().consolidated).toMatchObject({ result, profit: null, complete: false })
+    expect(x.view().resultMargin).toBe(margin)
+    x.run({ kind: 'review' })
+    const original = structuredClone(x.d())
+    x.ref.current = hydrateStore(JSON.stringify(original))
+    expect(parseBackup(JSON.stringify(original)).ok).toBeTrue()
+    for (let i = 0; i < 3; i++) {
+      expect(x.view().consolidated).toMatchObject({
+        revenue,
+        profit: result,
+        margin,
+        actual: 253000000n,
+        variance: 0n,
+      })
+      expect(summarize(serviceRows(x.d(), 'mainnet', period, day))).toMatchObject({ profit: result, margin })
+    }
+    expect(x.d().accounts).toHaveLength(1)
+    expect(x.d().accounts[0].amount).toBe(Number(revenue / 1000000n))
+    expect(x.d().moves.filter((m) => m.kind === 'out')).toHaveLength(2)
+    expect(x.d().moves).toEqual(original.moves)
+    expect(x.d().ledger.journal).toEqual(original.ledger.journal)
+    expect(x.d().sales).toEqual(original.sales)
+    expect(x.o().items).toEqual(original.workOrders[0].items)
+    expect([x.quantity(), x.quantity(x.guard)]).toEqual([3, 3])
+  })
+
+test('documented gift uses retail identity, does not change service revenue, includes issued COGS', () => {
+  const x = repair('included')
+  const gift = { ...x.accessory, price: 0 }
+  expect(x.edit([x.items[0], x.material, gift])).toBeFalse()
+  const use = { id: 'gift-line', mode: 'extra' as const, unit: 'un', gift: true as const }
+  expect(x.edit([x.items[0], x.material, { ...x.accessory, use }])).toBeFalse()
+  expect(x.edit([x.items[0], x.material, { ...gift, use }])).toBeTrue()
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  expect(x.view().consolidated).toMatchObject({ result: 97000000n, revenue: 350000000n })
+  expect(x.d().sales[0].items[2].use).toEqual(use)
+  expect(x.d().moves.filter((m) => m.kind === 'out')).toHaveLength(2)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+
+test('workshop: quoted tire realized once, brake pads, payable settlement changes cash only', () => {
+  const x = repair('billed', false)
+  const pads = x.product('Brake QA', 20)
+  expect(
+    x.edit([
+      { ...x.items[0], price: 300 },
+      { ...x.material, name: 'Brake QA', productId: pads, qty: 2, price: 30 },
+    ]),
+  ).toBeTrue()
+  const plan = x.draft('tyre-plan', '100', { actual: false, category: 'part', description: 'Tire QA' })
+  x.run({ kind: 'save', draft: plan })
+  expect(x.view().consolidated).toMatchObject({ expected: 220000000n, estimate: 140000000n, actual: null })
+  x.start()
+  const quote = structuredClone(x.o().costing!.rows[0])
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  const next = startRealization(x.o(), plan.id, day)!
+  const charge = { ...next, inventoryIntent: 'external' as const, payment: 'later' as const, due: later }
+  expect(x.doIt({ kind: 'save', draft: next, confirm: true })).toBe('origin')
+  const req = x.request({ kind: 'save', draft: charge, confirm: true })
+  expect(x.store().manageOrder(req)).toBeNull()
+  expect(x.store().manageOrder(req)).toBeNull()
+  const row = x.o().costing!.rows[1]
+  expect(row.estimateId).toBe(plan.id)
+  expect(x.o().costing!.rows[0]).toEqual(quote)
+  x.run({ kind: 'review' })
+  const verify = () => {
+    const p = x.view()
+    expect(p.costsByOrigin).toEqual([{ key: 'parts', estimate: 100000000n, actual: 100000000n }])
+    expect(p.commercial).toMatchObject({ services: 300000000n, materials: 60000000n, extras: 0n })
+    expect(p.consolidated).toMatchObject({
+      revenue: 360000000n,
+      profit: 220000000n,
+      actual: 140000000n,
+      margin: 6111n,
+      variance: 0n,
+    })
+    expect(p.revenueVariance).toBe(0n)
+    expect(p.productCost).toBe(40000000n)
+    expect(summarize(serviceRows(x.d(), 'mainnet', period, day))).toMatchObject({
+      profit: 220000000n,
+      margin: 6111n,
+      actual: 140000000n,
+    })
+    expect(x.quantity(pads)).toBe(2)
+    expect(x.d().moves.filter((m) => m.kind === 'out')).toHaveLength(1)
+    expect(x.d().accounts.filter((a) => a.kind === 'payable')).toHaveLength(1)
+    expect(x.d().ledger.events.filter((e) => e.type === 'payable.created')).toHaveLength(1)
+    for (const j of x.d().ledger.journal)
+      expect(
+        j.lines.reduce((n, l) => n + (l.side === 'debit' ? 1n : -1n) * BigInt(l.amountMinor), 0n),
+      ).toEqual(0n)
+  }
+  verify()
+  expect(x.view().pending).toBe(100000000n)
+  x.store().settleAccount(row.accountId!)
+  expect(x.view().paid).toBe(100000000n)
+  verify()
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+
+test('new inventory clarification: pending draft, reference only, retry, role, tenant and restore', () => {
+  const x = repair('included')
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  const source = consumptionOptions(x.d(), x.o()).find((v) => v.source.productId === x.screen)!.source
+  const draft = x.draft('potential', '250', { inventoryIntent: 'pending', category: 'part' })
+  expect(clarifyMaterial(x.o(), draft)).toBeTrue()
+  expect(clarifyMaterial(x.o(), { ...draft, category: 'transport' })).toBeFalse()
+  expect(x.doIt({ kind: 'save', draft, confirm: true })).toBe('origin')
+  x.run({ kind: 'save', draft })
+  expect(x.doIt({ kind: 'post', id: draft.id })).toBe('origin')
+  const snapshot = structuredClone(x.d())
+  const action = { kind: 'referenceStock' as const, id: draft.id, moveId: source.moveId }
+  const cmd = x.request(action)
+  expect(x.store().manageOrder({ ...cmd, orgId: 'foreign' })).toBe('access')
+  expect(applyCost(x.d(), cmd, { ...ctx, actor: { ...ctx.actor, role: 'operator' } })).toMatchObject({
+    error: 'access',
+  })
+  expect(x.doIt({ ...action, moveId: 'invented' })).toBe('ledger')
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.doIt({ ...action, id: 'different' })).toBe('duplicate')
+  expect(x.o().costing!.audit.filter((h) => h.consumption)).toHaveLength(1)
+  expect(x.o().costing!.rows[0].state).toBe('discarded')
+  expect(x.doIt({ kind: 'post', id: draft.id })).toBe('duplicate')
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+  const bad = structuredClone(x.d())
+  bad.workOrders[0].costing!.audit.find((h) => h.consumption)!.consumption!.journalId = 'fabricated'
+  expect(parseBackup(JSON.stringify(bad)).ok).toBeFalse()
+  x.ref.current = hydrateStore(JSON.stringify(x.d()))
+  for (const reference of [source.journalId, source.eventId, source.moveId, source.saleId!]) {
+    const shadow = { ...draft, id: 'separate-intent', reference, inventoryIntent: 'external' as const }
+    expect(x.doIt({ kind: 'save', draft: shadow, confirm: true })).toBe('duplicate')
+  }
+  expect(x.view().consolidated.actual).toBe(253000000n)
+  for (const k of ['sales', 'products', 'accounts', 'entries', 'moves'] as const)
+    expect(x.d()[k]).toEqual(snapshot[k])
+  expect(x.d().ledger.events).toEqual(snapshot.ledger.events)
+  expect(x.d().ledger.journal).toEqual(snapshot.ledger.journal)
+})
+
+test('independent receipt allowed even when price and name coincide, source key blocked', () => {
+  const x = repair('included')
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  const item = x.draft('external', '250', {
+    category: 'part',
+    description: x.material.name,
+    inventoryIntent: 'external',
+  })
+  const cmd = x.request({ kind: 'save', draft: item, confirm: true })
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.view().consolidated.actual).toBe(503000000n)
+  const [a] = x.d().accounts.filter((v) => v.kind === 'payable')
+  expect(x.doIt({ kind: 'save', confirm: true, draft: { ...item, id: 'different', reference: a.id } })).toBe(
+    'duplicate',
+  )
+  expect(x.d().accounts.filter((v) => v.kind === 'payable')).toHaveLength(1)
+})
+
+test('a reference from an estimate keeps the approved budget without locking out a subsequent distinct invoice', () => {
+  const x = repair('included')
+  const plan = x.draft('estimate', '10', { category: 'part', actual: false })
+  x.run({ kind: 'save', draft: plan })
+  x.start()
+  x.move('completed')
+  expect(x.checkout().ok).toBeTrue()
+  const approved = structuredClone(x.o().costing!.rows[0])
+  const initial = startRealization(x.o(), plan.id, day)!
+  const moveId = x.view().sold!.lines[0].moveId
+  const cmd = x.request({ kind: 'referenceStock', id: initial.id, estimateId: plan.id, moveId })
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.view().consolidated.actual).toBe(253000000n)
+  expect(x.o().costing!.rows).toEqual([approved])
+  const other = startRealization(x.o(), plan.id, day)!
+  expect(other.id).not.toEqual(initial.id)
+  x.run({
+    kind: 'save',
+    draft: { ...other, inventoryIntent: 'external', reference: 'SECOND' },
+    confirm: true,
+  })
+  expect(x.o().costing!.rows[0]).toEqual(approved)
+  expect(x.view().consolidated.actual).toBe(263000000n)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})
+
+test('manual consumption can be linked without repeating its expense, survives a controlled stock reversal', () => {
+  const x = setup()
+  x.move('approved')
+  const r = x.post(x.draft('internal', '', { source: 'stock', category: 'material', productId: x.part }))
+  const before = structuredClone(x.d())
+  const cmd = x.request({ kind: 'referenceStock', id: 'reference-manual', moveId: r.moveId! })
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.store().manageOrder(cmd)).toBeNull()
+  expect(x.view().costsByOrigin).toEqual([{ key: 'stock', estimate: null, actual: 60000000n }])
+  expect(x.d().moves).toEqual(before.moves)
+  expect(x.d().ledger.journal).toEqual(before.ledger.journal)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+  x.run({ kind: 'reverse', id: r.id, note: 'QA return' })
+  expect(consumptionOptions(x.d(), x.o())).toHaveLength(0)
+  expect(x.stock()).toBe(4)
+  expect(parseBackup(JSON.stringify(x.d())).ok).toBeTrue()
+})

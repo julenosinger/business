@@ -30,7 +30,7 @@ import { isDateClosed, postEvent, reverseCostEntry, withAudit, type Ctx } from '
 import { activeJournal, activeObligations, journalNet } from './accounting/obligations'
 import { accountByCode } from './accounting/chart'
 import {
-  SUPPORTED_CURRENCIES,
+  SUPPORTED_CURRENCIES, minorFromString,
   fromNumber,
   parseMinor,
   formatDecimal,
@@ -60,6 +60,7 @@ export const categories = [
 export type Category = (typeof categories)[number]
 export type Source = 'stock' | 'labor' | 'expense' | 'bill'
 export type CostDraft = {
+  inventoryIntent?: 'pending' | 'external'
   warrantyLine?: string
   jobServiceId?: string
   id: string
@@ -115,6 +116,7 @@ export interface CostFile {
   approved?: { at: string; estimates: string[] }
   reviewed?: Stamp
   audit: (Stamp & {
+    consumption?: Consumption
     stock?: StockDecision
     action: CostAction['kind']
     id?: string
@@ -124,6 +126,7 @@ export interface CostFile {
   })[]
 }
 export type CostAction =
+  | { kind:'referenceStock'; id:string; moveId:string; estimateId?:string }
   | { kind: 'reconcileStock'; id: string; moveId: string; choice: StockDecision['choice']; note: string }
   | ({ kind: 'classify'; id: string } & FeeDecision)
   | { kind: 'save'; draft: CostDraft; confirm?: boolean }
@@ -143,6 +146,7 @@ export interface CostRequest {
   action: CostAction
 }
 export type CostError =
+  | 'origin'
   | 'classification'
   | 'allocation'
   | 'payment'
@@ -282,7 +286,43 @@ export function validServiceExtensions(d: AppData) {
     if (!f || f.version !== 1 || f.orgId !== d.ledger.orgId || !Array.isArray(f.rows) || !Array.isArray(f.audit))
       return false
     if (f.audit.some((a) => !a?.actor || !a.at || !a.action)) return false
+    const references = new Set<string>()
     for (const h of f.audit) {
+      if (h.action === 'referenceStock' || h.consumption !== undefined) {
+        const c = h.consumption
+        if (
+          h.action !== 'referenceStock' ||
+          !c ||
+          !h.id ||
+          references.has(c.moveId) ||
+          references.has(h.id) ||
+          f.rows.some((r) => r?.id === h.id && r.state !== 'discarded') ||
+          (c.estimateId !== undefined &&
+            !f.rows.some((r) => r?.id === c.estimateId && !r.actual && r.state === 'approved')) ||
+          !d.moves.some(
+            (m) =>
+              m.id === c.moveId &&
+              m.kind === 'out' &&
+              m.environment === o.environment &&
+              m.productId === c.productId &&
+              (c.saleId
+                ? !c.serviceCostId && c.saleId === o.saleId && saleIssue(m, c.saleId)
+                : !!c.serviceCostId && m.serviceCostId === c.serviceCostId && m.workOrderId === o.id),
+          ) ||
+          !d.ledger.journal.some(
+            (j) =>
+              j.orgId === f.orgId &&
+              j.environment === o.environment &&
+              j.currency === o.currency &&
+              j.id === c.journalId &&
+              j.eventId === c.eventId &&
+              (c.saleId ? j.links.saleId === c.saleId : j.links.stockMoveId === c.moveId),
+          )
+        )
+          return false
+        references.add(c.moveId)
+        references.add(h.id)
+      }
       if (h.action !== 'reconcileStock' && !h.stock) continue
       if (
         h.action !== 'reconcileStock' ||
@@ -334,6 +374,8 @@ export function validServiceExtensions(d: AppData) {
         ids.has(r.id) ||
         r.orderId !== o.id ||
         !approvedCurrency(r, o) ||
+        (r.inventoryIntent!==undefined && (!documented(r) || !['pending','external'].includes(r.inventoryIntent) ||
+          (r.inventoryIntent==='pending' && r.state!=='draft' && r.state!=='discarded'))) ||
         typeof r.actual !== 'boolean' ||
         !categories.includes(r.category) ||
         !['stock', 'expense', 'labor', 'bill'].includes(r.source) ||
@@ -476,6 +518,10 @@ export function inputCost(d: AppData, o: WorkOrder, x: CostDraft, day: string): 
     unit: '',
     quantity: '',
     amountMinor: '',
+  }
+  if (documented(x) && x.inventoryIntent !== undefined) {
+    if (!['pending','external'].includes(x.inventoryIntent)) return 'invalid'
+    row.inventoryIntent = x.inventoryIntent
   }
   const qText = x.quantity.trim().replace(',', '.')
   const q = /^\d{1,12}(\.\d{1,6})?$/.test(qText) ? Number(qText) : 0
@@ -742,6 +788,16 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
       : old
   if (!sameCost(reviewed, row)) return 'stale'
   if (!row.reference) return 'evidence'
+  if (documented(row) && row.amountMinor !== '0') {
+    if (
+      row.inventoryIntent === 'pending' ||
+      (o.items.some((i) => i.use) && clarifyMaterial(o, row) && row.inventoryIntent !== 'external')
+    )
+      return 'origin'
+    // A source key is not a supplier receipt. A SKU, a similar description or an
+    // equal amount alone never identifies an expense.
+    if (usedSource(d, o, row.reference)) return 'duplicate'
+  }
   if (documented(row) && row.category === 'fee' && row.amountMinor !== '0') {
     if (!documentedFee(row.serviceFee, row.reference, row.directTax)) return 'classification'
     if (row.serviceFee === 'network' && networkAlreadyRecorded(d, o, row.reference)) return 'duplicate'
@@ -940,6 +996,120 @@ function soldInventoryForReview(d:AppData,o:WorkOrder) {
   const proof=b.sale && saleProof(d,b.sale)
   return b.sale&&proof&&b.state!=='review'&&b.state!=='reversed'&&soldInventory(d,o,b.sale,proof)
 }
+export function proven(d: AppData, o: WorkOrder, r: ServiceCost) {
+  if (
+    (r.currency !== o.currency && !['expense', 'bill'].includes(r.source)) ||
+    r.orderId !== o.id ||
+    !r.actual ||
+    minorFromString(r.amountMinor) === null ||
+    !r.reference
+  )
+    return false
+  if (r.source === 'labor') return !!r.employeeId && !r.accountId
+  if (
+    r.source === 'stock' &&
+    !one(
+      d.moves.filter(
+        (m) =>
+          m.id === r.moveId &&
+          m.serviceCostId === r.id &&
+          m.workOrderId === o.id &&
+          m.environment === o.environment &&
+          m.kind === 'out' &&
+          m.productId === r.productId &&
+          m.qty === Number(r.quantity),
+      ),
+    )
+  )
+    return false
+  if (r.amountMinor === '0') return !r.accountId
+  const e = one(
+    d.ledger.events.filter(
+      (e) =>
+        e.id === r.eventId &&
+        e.orgId === d.ledger.orgId &&
+        e.amountMinor === r.amountMinor &&
+        e.currency === r.currency &&
+        e.environment === o.environment,
+    ),
+  )
+  const j = e && activeJournal(d.ledger, e)
+  if (!e || !j || j.id !== r.journalId) return false
+  if (r.source === 'stock')
+    return (
+      j.links.stockMoveId === r.moveId &&
+      j.links.serviceCostId === r.id &&
+      journalNet(d.ledger, j, 'inventory') === -BigInt(r.amountMinor)
+    )
+  return (
+    e.type === 'payable.created' &&
+    e.payload.accountId === r.accountId &&
+    journalNet(d.ledger, j, 'payable') === -BigInt(r.amountMinor) &&
+    !!expenseStatus(d, o, r)
+  )
+}
+
+type Consumption = {
+  moveId: string
+  productId: string
+  journalId: string
+  eventId: string
+  saleId?: string
+  serviceCostId?: string
+  estimateId?: string
+}
+
+export function clarifyMaterial(o: WorkOrder, x: CostDraft) {
+  return (
+    documented(x) &&
+    (x.category === 'part' || x.category === 'material') &&
+    (o.items.some((i) => i.productId) || activeCosts(o).some((r) => r.source === 'stock'))
+  )
+}
+
+export function consumptionOptions(d: AppData, o: WorkOrder) {
+  const sold = soldInventoryForReview(d, o)
+  const options: { source: Consumption; name: string; amount: bigint }[] = sold
+    ? sold.lines.map((l) => ({
+        name: l.name,
+        amount: l.amount,
+        source: {
+          moveId: l.moveId,
+          productId: l.productId,
+          journalId: l.journalId,
+          eventId: l.eventId,
+          saleId: l.saleId,
+        },
+      }))
+    : []
+  for (const r of activeCosts(o)) {
+    if (r.source === 'stock' && r.moveId && r.productId && r.journalId && r.eventId && proven(d, o, r))
+      options.push({
+        name: r.sourceName || r.description,
+        amount: BigInt(r.amountMinor),
+        source: {
+          moveId: r.moveId,
+          productId: r.productId,
+          journalId: r.journalId,
+          eventId: r.eventId,
+          serviceCostId: r.id,
+        },
+      })
+  }
+  return options
+}
+
+export function usedSource(d: AppData, o: WorkOrder, ref: string) {
+  const key = ref.trim()
+  if (!key) return false
+  return (
+    d.moves.some((m) => m.environment === o.environment && m.kind === 'out' && m.id === key) ||
+    d.accounts.some((a) => a.environment === o.environment && a.kind === 'payable' && a.id === key) ||
+    activeCosts(o).some((r) => [r.id, r.journalId, r.eventId].includes(key)) ||
+    consumptionOptions(d, o).some(({ source: s }) => [s.saleId, s.journalId, s.eventId].includes(key))
+  )
+}
+
 export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg): Result {
   const { action: a, orgId } = req
   const o = one(d.workOrders.filter((w) => w.id === req.orderId && w.environment === getNetwork()))
@@ -948,7 +1118,7 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ctx.actor.kind !== 'user' ||
     !ctx.actor.id.trim() ||
     !can(ctx.actor.role, a.kind === 'reverse' ? 'entry.reverse' : 'entry.post') ||
-    (a.kind === 'reconcileStock' && !can(ctx.actor.role, 'reconciliation.review')) ||
+    ((a.kind === 'referenceStock' || a.kind === 'reconcileStock') && !can(ctx.actor.role, 'reconciliation.review')) ||
     (a.kind === 'classify' && !can(ctx.actor.role, 'fee.record')) ||
     orgId !== d.ledger.orgId ||
     req.currency !== o.currency ||
@@ -962,6 +1132,9 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
   const id = a.kind === 'save' ? a.draft.id : 'id' in a ? a.id : undefined
   const old = file.rows.find((r) => r.id === id)
   if (old && (old.orderId !== o.id || !approvedCurrency(old, o))) return fail('access')
+  const priorLink = id && file.audit.find(h=>h.action==='referenceStock' && h.id===id)
+  if (priorLink) return a.kind==='referenceStock' && priorLink.consumption?.moveId===a.moveId &&
+    priorLink.consumption.estimateId===a.estimateId ? {ok:true,next:d} : fail('duplicate')
   if(a.kind==='consume'){
     const item=o.items.find(i=>i.use?.id===a.line && i.productId)
     if(!item ||!o.noCharge||!Number.isSafeInteger(a.quantity)||a.quantity<1)return fail('invalid')
@@ -1063,6 +1236,46 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
     ok: true,
     next: { ...data, workOrders: data.workOrders.map((v) => (v === o ? order : v)) },
   })
+  if (a.kind === 'referenceStock') {
+    if (
+      typeof a.id !== 'string' ||
+      !/^[a-zA-Z0-9_-]{6,80}$/.test(a.id) ||
+      (old && (old.state !== 'draft' || !documented(old) || old.estimateId !== a.estimateId)) ||
+      (a.estimateId !== undefined &&
+        !file.rows.some((r) => r.id === a.estimateId && !r.actual && r.state === 'approved'))
+    )
+      return fail('state')
+    const choice = one(consumptionOptions(d, o).filter((l) => l.source.moveId === a.moveId))
+    if (!choice) return fail('ledger')
+    if (
+      file.audit.some((h) => h.consumption?.moveId === a.moveId) ||
+      d.workOrders.some(
+        (w) =>
+          w !== o &&
+          (w.costing?.rows.some((r) => r.id === a.id) ||
+            w.costing?.audit.some((h) => h.consumption && h.id === a.id)),
+      )
+    )
+      return fail('duplicate')
+    const consumption = { ...choice.source, ...(a.estimateId ? { estimateId: a.estimateId } : {}) }
+    // A reference only. Keep any former draft and its attachments in the audit.
+    const costing: CostFile = {
+      ...file,
+      rows: file.rows.map((r) => (r === old ? { ...r, state: 'discarded' } : r)),
+      audit: [
+        ...file.audit,
+        { ...stamp, action: a.kind, id: a.id, consumption, ...(old ? { before: old } : {}) },
+      ],
+    }
+    const ledger = withAudit(
+      d.ledger,
+      ctx,
+      'record.classified',
+      'OS ' + o.id + ' · ' + a.kind + ' ' + a.moveId,
+      { eventId: consumption.eventId, entryId: consumption.journalId },
+    )
+    return change({ ...o, costing }, { ...d, ledger })
+  }
   if(a.kind==='progress'){
     const task=o.items.find(i=>i.serviceId && i.serviceId===a.serviceId)
     if(!task||o.status!=='in_progress'||o.saleId||!Number.isSafeInteger(a.completed)||a.completed<=progressOf(o,a.serviceId)||a.completed>task.qty)return fail('state')
@@ -1134,7 +1347,8 @@ export function applyCost(d: AppData, req: CostRequest, ctx: Ctx, leg?: CashLeg)
   let data = d
   if (a.kind === 'save') {
     if (old && (old.state !== 'draft' || old.actual !== a.draft.actual)) return fail('state')
-    if (!old && d.workOrders.some((w) => w.costing?.rows.some((r) => r.id === id))) return fail('duplicate')
+    if (!old && d.workOrders.some((w) => w.costing?.rows.some((r) => r.id === id) ||
+        w.costing?.audit.some(h => h.consumption && h.id === id))) return fail('duplicate')
     if (a.draft.actual ? o.status === 'draft' : o.status !== 'draft' || !!file.approved) return fail('state')
     const draft = inputCost(d, o, a.draft, day)
     if (typeof draft === 'string') return fail(draft)

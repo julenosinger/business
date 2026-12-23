@@ -71,7 +71,10 @@ export function startRealization(o: WorkOrder, estimateId: string, date: string)
   const s = realization(o, plan)
   if (s.draft) return s.draft
   if (s.left <= 0n || s.estimated === null) return
-  const key = 'actual-' + plan.id + '-' + s.sequence
+  // A reference can archive an intent without consuming a planned quantity.
+  // Never reuse its ID if the merchant later documents an independent expense.
+  const links = o.costing?.audit.filter(h=>h.consumption?.estimateId===plan.id).length ?? 0
+  const key = 'actual-' + plan.id + '-' + s.sequence + (links ? '-ref-' + links : '')
   const id = key.length <= 80 ? key : crypto.randomUUID()
   return {
     id,

@@ -25,7 +25,14 @@ export function validRoles(roles: MaterialRole[]) {
 }
 
 export const allocationIdentity = (u?: PartUse) =>
-  u && [u.id, u.unit, u.mode, u.mode === 'extra' ? null : u.forService, u.mode === 'extra' ? null : u.roleId]
+  u && [
+    u.id,
+    u.unit,
+    u.mode,
+    u.mode === 'extra' ? null : u.forService,
+    u.mode === 'extra' ? null : u.roleId,
+    ...(u.mode === 'extra' && u.gift ? ['gift'] : []),
+  ]
 
 export function roleUnits(lines: WorkOrderLine[], service: WorkOrderLine, role: MaterialRole) {
   const matches = lines.filter(
@@ -47,7 +54,7 @@ export function physicalLines<T extends { productId?: string; qty: number }>(ite
   return [...byProduct.values()] as (T & { productId: string })[]
 }
 
-export function validPurposes(items: WorkOrderLine[], approval: boolean) {
+export function validPurposes(items: WorkOrderLine[], approval: boolean, currency?: CurrencyCode) {
   if (!Array.isArray(items) || items.some((i) => !i)) return false
   if (!items.some((i) => i.task !== undefined || i.use !== undefined)) return true
   const keys = new Set<string>(),
@@ -85,6 +92,11 @@ export function validPurposes(items: WorkOrderLine[], approval: boolean) {
       if (u !== undefined) {
         if (!u || !add(u.id) || !safe(u.unit, 100) || !['included', 'billed', 'free', 'extra'].includes(u.mode))
           return false
+        if (
+          'gift' in u &&
+          (u.mode !== 'extra' || u.gift !== true || (currency && saleBreakdown([i], currency)?.total !== 0))
+        )
+          return false
         if (u.mode !== 'extra') {
           const parent = items.find((v) => v.serviceId && v.serviceId === u.forService)
           if (!parent || (u.roleId !== undefined && !parent.task?.roles.some((r) => r.id === u.roleId)))
@@ -113,7 +125,7 @@ export function validPurposes(items: WorkOrderLine[], approval: boolean) {
 }
 
 export function validBuilder(d: AppData, o: WorkOrder) {
-  if (!validPurposes(o.items, o.status !== 'draft' && o.status !== 'canceled')) return false
+  if (!validPurposes(o.items, o.status !== 'draft' && o.status !== 'canceled', o.currency)) return false
   if (o.costing && !Array.isArray(o.costing.rows)) return false
   for (const r of o.costing?.rows ?? []) {
     if (
@@ -169,7 +181,7 @@ export function validBuilder(d: AppData, o: WorkOrder) {
           !a.prior ||
           a.prior.currency !== o.currency ||
           a.prior.customerId !== o.customerId ||
-          !validPurposes(a.prior.items, true) ||
+          !validPurposes(a.prior.items, true, a.prior.currency) ||
           saleBreakdown(a.prior.items, o.currency)?.total !== a.prior.total ||
           (a.estimate &&
             (a.estimate.orgId !== d.ledger.orgId ||

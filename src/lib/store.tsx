@@ -1650,7 +1650,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
         const amending=!!(current && input.amendment)
         const context=ledgerCtx(d)
-        if ((input.plan && !validDates(input.plan)) || !validPurposes(input.items,amending) || (input.amendment && !amending)) return false
+        if ((input.plan && !validDates(input.plan)) || !validPurposes(input.items,amending,currency) || (input.amendment && !amending)) return false
         if (amending && current && (!canAmend(current)|| !input.amendment?.trim()||input.amendment.length>400||
             !hasPermission(context.actor.role,'posting.approve') || input.customerId!==current.customerId ||
             input.noCharge || input.estimates?.length || orderBalance(d,current).state!=='unbilled' ||
@@ -1678,6 +1678,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         const keys = new Set<string>()
         for (const item of input.items) {
           const key = item.use ? 'allocation:'+item.use.id : orderItemKey(item)
+          if (item.use?.mode === 'extra' && !item.price && !item.use.gift) return false
           if(item.task?.employeeId&&!d.employees.some(e=>e.active&&e.environment===environment&&e.id===item.task?.employeeId))return false
           if(item.productId && item.use && !d.products.some(p=>p.id===item.productId&&p.environment===environment&&p.unit===item.use?.unit))return false
           const catalogItem = item.serviceId !== undefined

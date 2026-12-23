@@ -31,6 +31,7 @@ import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { catalogPrice, flexible } from '@/lib/service-pricing'
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
+import { servicePerformance } from '@/lib/service-profit'
 import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { orderItemKey } from '@/lib/work-orders'
@@ -192,6 +193,22 @@ export function Sales() {
   const month = monthPeriod(0)
   const monthSales = live.filter((s) => inPeriod(s.date, month))
   const fx = reportingContext(data)
+  const saleResult = (s: Sale) => {
+    const order = data.workOrders.find(
+      (o) => o.environment === network && o.saleId === s.id && (!s.workOrderId || s.workOrderId === o.id),
+    )
+    if (!order)
+      return s.workOrderId
+        ? t('Em conferência', 'Under review')
+        : s.cogsStatus
+          ? t('CMV pendente', 'COGS pending')
+          : originalMoney(s.total - s.cogs, fx.saleSource(s).currency ?? undefined)
+    const c = servicePerformance(data, order).consolidated
+    if (c.result === null) return t('Custo pendente', 'Cost pending')
+    return (
+      formatMinorCurrency(c.result, order.currency) + (c.complete ? '' : t(' · parcial', ' · provisional'))
+    )
+  }
   const monthly = kpis({...data,sales:monthSales,entries:[]},month)
   const monthTotal = monthly.revenue
   const monthProfit = monthly.grossProfit
@@ -408,7 +425,7 @@ export function Sales() {
         <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(displayProjection(saleProjection(data,todaySales)))} sub={saleCount(todaySales.length)} />
         <KpiTile tone="violet" icon={<CalendarDays size={20} />} label={t('Vendas do mês', 'Sales this month')} value={money(monthTotal)} sub={saleCount(monthSales.length)} />
         <KpiTile tone="sky" icon={<Tag size={20} />} label={t('Ticket médio', 'Average ticket')} value={money(ticket)} sub={t('Média por venda no mês', 'Average per sale this month')} />
-        <KpiTile tone="warn" icon={<BarChart3 size={20} />} label={t('Lucro bruto do mês', 'Gross profit this month')} value={money(monthProfit)} valueTone={monthProfit < 0 ? 'bad' : undefined} sub={monthTotal > 0 ? `${((monthProfit / monthTotal) * 100).toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}` : t('Sem vendas no mês', 'No sales this month')} />
+        <KpiTile tone="warn" icon={<BarChart3 size={20} />} label={t('Vendas menos CMV no mês', 'Monthly sales less COGS')} value={money(monthProfit)} valueTone={monthProfit < 0 ? 'bad' : undefined} sub={monthTotal > 0 ? `${((monthProfit / monthTotal) * 100).toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}` : t('Sem vendas no mês', 'No sales this month')} />
       </div>
 
       <div className="grid items-start gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -672,7 +689,7 @@ export function Sales() {
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
                       <td className={`${td} num text-right font-semibold`}>{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</td>
-                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</td>
+                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : saleResult(s)}</td>
                       <td className={`${td} text-right`}>
                         <div className="flex items-center justify-end gap-1">
                           {noteButton(s)}
@@ -699,7 +716,7 @@ export function Sales() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
-                      {s.canceledAt ? null : <span className="num text-xs text-ok">{s.cogsStatus ? t('CMV pendente', 'COGS pending') : originalMoney(s.total - s.cogs,fx.saleSource(s).currency ?? undefined)}</span>}
+                      {s.canceledAt ? null : <span className="num text-xs text-ok">{saleResult(s)}</span>}
                     </span>
                     <span className="flex items-center gap-1">
                       {noteButton(s)}

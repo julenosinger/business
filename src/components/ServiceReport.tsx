@@ -1,3 +1,4 @@
+import { DirectResult } from './DirectResult'
 import { feeLabel } from './ServiceFee'
 import { useState } from 'react'
 import { ChartNoAxesCombined } from 'lucide-react'
@@ -189,6 +190,9 @@ export function ServiceReport({ period }: { period: Period }) {
                     <section key={id} className="mt-3 space-y-2 border-t border-line pt-3">
                       <h4 className="break-words font-semibold">{title(subset[0])}</h4>
                       <Measures rows={stats(subset)} />
+                      {by === 'id' && subset[0].details && (
+                        <DirectResult p={subset[0].details} currency={subset[0].currency} />
+                      )}
                       {by === 'id' &&
                         subset[0].details &&
                         (() => {

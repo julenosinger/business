@@ -275,7 +275,7 @@ export interface MaterialRole {
 export type PartUse = {
   id: string
   unit: string
-} & ({mode: 'extra'} | {mode: 'included' | 'billed' | 'free'; forService: string; roleId?: string})
+} & ({mode: 'extra'; gift?: true} | {mode: 'included' | 'billed' | 'free'; forService: string; roleId?: string})
 export interface ServiceTask {
   roles: MaterialRole[]
   provided: {id: string; name: string; qty: number; roleId?: string}[]

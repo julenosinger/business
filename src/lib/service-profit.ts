@@ -1,13 +1,13 @@
 import {pendingWarranty,commercialTotals} from './order-builder'
 import { effectiveFee, type ServiceFee } from './service-fees'
-import { activeJournal, journalNet } from './accounting/obligations'
+import { journalNet } from './accounting/obligations'
 import { fromNumber, minorFromString, parseMinor } from './accounting/money'
 import { businessDate } from './business-date'
 import { tracePurchase } from './purchase-trace'
 import { quotation, originalNet } from './quotation'
 import { validAllocations } from './service-realization'
 import { billing } from './service-billing'
-import { activeCosts, type ServiceCost } from './service-costs'
+import { proven, activeCosts, type ServiceCost } from './service-costs'
 import { saleBreakdown } from './sale-pricing'
 import { saleProof } from './sale-trace'
 import { estimatedStock, soldInventory, inventoryOverlap } from './service-stock'
@@ -71,58 +71,6 @@ function dedicatedPurchases(d: AppData, o: WorkOrder, rows: ServiceCost[]) {
   return { bills, shared }
 }
 
-function proven(d: AppData, o: WorkOrder, r: ServiceCost) {
-  if (
-    (r.currency !== o.currency && !['expense', 'bill'].includes(r.source)) ||
-    r.orderId !== o.id ||
-    !r.actual ||
-    minorFromString(r.amountMinor) === null ||
-    !r.reference
-  )
-    return false
-  if (r.source === 'labor') return !!r.employeeId && !r.accountId
-  if (
-    r.source === 'stock' &&
-    !one(
-      d.moves.filter(
-        (m) =>
-          m.id === r.moveId &&
-          m.serviceCostId === r.id &&
-          m.workOrderId === o.id &&
-          m.environment === o.environment &&
-          m.kind === 'out' &&
-          m.productId === r.productId &&
-          m.qty === Number(r.quantity),
-      ),
-    )
-  )
-    return false
-  if (r.amountMinor === '0') return !r.accountId
-  const e = one(
-    d.ledger.events.filter(
-      (e) =>
-        e.id === r.eventId &&
-        e.orgId === d.ledger.orgId &&
-        e.amountMinor === r.amountMinor &&
-        e.currency === r.currency &&
-        e.environment === o.environment,
-    ),
-  )
-  const j = e && activeJournal(d.ledger, e)
-  if (!e || !j || j.id !== r.journalId) return false
-  if (r.source === 'stock')
-    return (
-      j.links.stockMoveId === r.moveId &&
-      j.links.serviceCostId === r.id &&
-      journalNet(d.ledger, j, 'inventory') === -BigInt(r.amountMinor)
-    )
-  return (
-    e.type === 'payable.created' &&
-    e.payload.accountId === r.accountId &&
-    journalNet(d.ledger, j, 'payable') === -BigInt(r.amountMinor) &&
-    !!expenseStatus(d, o, r)
-  )
-}
 
 export function progress(o: WorkOrder, today: string, zone?: string) {
   const finished = o.status === 'completed'
@@ -228,7 +176,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       : stockPlan + (estimated ?? 0n)
   const expected = estimate !== null && net !== null ? net - estimate : null
   const totalCost = !hasProducts || warranty
-    ? (warranty&&(!valid||!intact||mixed)?null:actual)
+    ? (!intact || mixed || !valid ? null : actual)
     : !intact ||
         !valid ||
         mixed ||
@@ -246,6 +194,32 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
     : profit !== null
   const result = revenue !== null && totalCost !== null ? revenue - totalCost : null
   const orderProfit = complete ? result : null
+  // Partition the very same eligible rows used in the order totals. A payable is
+  // evidence of an expense, never an additional expense at settlement.
+  const group = (r: ServiceCost) => {
+    if (r.source === 'stock') return 'stock'
+    if (r.source === 'labor') return 'labor'
+    if (r.category === 'transport' || r.category === 'travel') return 'transport'
+    if (r.category === 'material' || r.category === 'part') return 'parts'
+    if (r.category === 'contractor') return 'contractor'
+    if (r.category === 'fee') return 'fee'
+    return 'other'
+  }
+  const costsByOrigin = (
+    ['parts', 'stock', 'labor', 'transport', 'contractor', 'fee', 'other'] as const
+  ).flatMap((key) => {
+    const plan = estimates.filter((r) => group(r) === key)
+    const posted = allocated.filter((r) => group(r) === key)
+    return plan.length || posted.length
+      ? [
+          {
+            key,
+            estimate: sum(plan),
+            actual: valid && intact && !overlap.pending.size ? sum(posted) : null,
+          },
+        ]
+      : []
+  })
   const consolidated = {
     revenue,
     estimate,
@@ -285,6 +259,10 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   })
   return {
     currencies, warranty, bundled,
+    costsByOrigin,
+    commercial: quoteValues ? commercialTotals(o.items, o.currency) : null,
+    revenueVariance: revenue !== null && net !== null && o.status !== 'draft' ? revenue - net : null,
+    resultMargin: marginBps(result, revenue),
     purposes: quoteValues&&o.items.some(i=>i.use)&&!o.items.some(i=>i.productId&&!i.use)?commercialTotals(o.items,o.currency):null,
     fees: intact
       ? costs

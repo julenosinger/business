@@ -1,3 +1,4 @@
+import { DirectResult } from './DirectResult'
 import {LinePurpose} from './MaterialRoles'
 import { StockTrace } from './StockCost'
 import { servicePerformance } from '@/lib/service-profit'
@@ -81,7 +82,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
             (!o.inventoryEstimate || o.inventoryEstimate.orgId === data.ledger.orgId),
         )
       : undefined
-  const performance = order?.items.some((i) => i.productId) ? servicePerformance(data, order) : undefined
+  const performance = order ? servicePerformance(data, order) : undefined
   const method = {
     pix: 'Pix',
     cartao: t('Cartão', 'Card'),
@@ -157,7 +158,8 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
               <AccountHistory a={account} />
             </>
           )}
-          {order && performance && (
+          {performance && <DirectResult p={performance} currency={currency}/>}
+          {order && performance?.hasProducts && (
             <div className="space-y-2 border-t border-line pt-2">
               <strong>
                 {t('CMV de produtos', 'Product COGS')} ·{' '}

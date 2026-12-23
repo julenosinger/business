@@ -1,3 +1,4 @@
+import { DirectResult } from './DirectResult'
 import {pendingWarranty} from '@/lib/order-builder'
 import { CompareMaterial, StockTrace } from './StockCost'
 import { FeeRecord, feeLabel } from './ServiceFee'
@@ -68,6 +69,7 @@ const auditText = (kind: CostAction['kind']) =>
   ({
     consume: t('Consumo registrado','Consumption recorded'),
     progress: t('Progresso','Progress'),
+    referenceStock:t('Vínculo sem nova despesa','Stock reference without a new expense'),
     reconcileStock: t('Conferência do CMV', 'COGS review'),
     classify: t('Classificação registrada', 'Classification recorded'),
     save: t('Salvo', 'Saved'),
@@ -96,6 +98,7 @@ function EstimateProgress({
   busy: boolean
 }) {
   const s = realization(o, plan)
+  const references = o.costing?.audit.filter(h=>h.consumption?.estimateId===plan.id) ?? []
   const money = (n: bigint | null) => valueOf(n, plan.currency)
   const label = {
     pending: t('Não realizada', 'Not yet realized'),
@@ -132,6 +135,15 @@ function EstimateProgress({
           </Button>
         )}
       </div>
+      {references.map((h) => (
+        <p className="break-words text-xs text-muted" key={h.id}>
+          {t(
+            'Consumo vinculado sem criar despesa. Registre apenas custos adicionais.',
+            'Stock issue linked without a new expense. Record only additional costs.',
+          )}{' '}
+          · {h.consumption?.moveId}
+        </p>
+      ))}
       {s.active.length > 0 && (
         <>
           <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
@@ -293,6 +305,7 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
               </Button>
             )}
           </div>
+          <DirectResult p={p} currency={o.currency} />
           {p.hasProducts ? (
             <section className="space-y-3" data-testid="order-profit">
               <Measures
@@ -683,7 +696,12 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                               <Button small variant="subtle" onClick={() => set({ original: o, draft: r })}>
                                 {t('Editar custo', 'Edit cost')}
                               </Button>
-                              {r.actual && (
+                              {r.inventoryIntent === 'pending' && (
+                                <Badge tone="neutral">
+                                  {t('Origem pendente · edite o custo', 'Source pending · edit cost')}
+                                </Badge>
+                              )}
+                              {r.actual && r.inventoryIntent !== 'pending' && (
                                 <Button
                                   small
                                   disabled={busy}
@@ -746,6 +764,18 @@ export function OrderPerformance({ order: o }: { order: WorkOrder }) {
                     auditText(h.action),
                     h.id,
                     h.note,
+                    h.consumption &&
+                      [
+                        h.consumption.estimateId,
+                        h.consumption.productId,
+                        h.consumption.moveId,
+                        h.consumption.saleId,
+                        h.consumption.serviceCostId,
+                        h.consumption.eventId,
+                        h.consumption.journalId,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
                     h.stock &&
                       [
                         h.stock.saleId,

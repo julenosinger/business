@@ -22,6 +22,7 @@ import type {
   WorkOrderLine,
 } from '@/lib/types'
 import type { NetworkId } from '@/lib/network'
+import { CommercialLines, modeHint } from './CommercialReview'
 import { modeText } from './MaterialRoles'
 import { Button, Field, inputCls, textareaCls } from './ui'
 import { StockPreview } from './StockCost'
@@ -38,6 +39,7 @@ interface Row {
   roleId?: string
   task?: ServiceTask
   supplied?: string
+  gift?: true
 }
 const empty = (mode: Mode): Row => ({ id: crypto.randomUUID(), mode, item: '', qty: '1', price: '', discount: '' })
 function serviceRow(s: CatalogService): Row {
@@ -73,6 +75,7 @@ function existing(order: WorkOrder): Row[] {
       {
         ...r,
         id: i.use?.id ?? r.id,
+        ...(i.use?.mode === 'extra' && i.use.gift ? { gift: true as const } : {}),
         ...(i.use && i.use.mode !== 'extra' ? { parent: i.use.forService, roleId: i.use.roleId } : {}),
       },
     ]
@@ -119,7 +122,18 @@ export function useBuilder(
   const selected = rows.filter((l) => l.mode === 'service' && l.item)
   const service = (key?: string) => services.find((s) => s.id === key)
   const product = (key: string) => products.find((p) => p.id === key)
-  const update = (r: Row, p: Partial<Row>) => set((all) => all.map((l) => (l.id === r.id ? { ...l, ...p } : l)))
+  const update = (r: Row, p: Partial<Row>) =>
+    set((all) =>
+      all.map((l) =>
+        l.id === r.id
+          ? {
+              ...l,
+              ...('item' in p || 'price' in p || 'discount' in p || 'qty' in p ? { gift: undefined } : {}),
+              ...p,
+            }
+          : l,
+      ),
+    )
   const add = (r: Row) => set((all) => [...all.filter((x) => x.item || x.mode === 'customer' || part(x)), r])
   const remove = (r: Row) => set((all) => all.filter((l) => l.id !== r.id))
   const money = (v: bigint | null) => (v === null ? '—' : formatMinorCurrency(v, currency))
@@ -170,7 +184,7 @@ export function useBuilder(
         r.mode === 'legacy'
           ? undefined
           : r.mode === 'extra'
-            ? { id: r.id, mode: r.mode, unit: p.unit }
+            ? { id: r.id, mode: r.mode, unit: p.unit, ...(r.gift ? {gift: r.gift} : {}) }
             : r.mode !== 'service'
               ? { id: r.id, mode: r.mode, unit: p.unit, forService: r.parent ?? '', roleId: r.roleId }
               : undefined
@@ -189,11 +203,16 @@ export function useBuilder(
           'Mesma peça e finalidade. Ajuste a quantidade da linha existente.',
           'Same product and purpose. Adjust the existing quantity.',
         )
+      if (!issue && r.mode === 'extra' && saleBreakdown([line], currency)?.total === 0 && !r.gift)
+        issue = t(
+          'Confirme a cortesia ou ajuste o preço do adicional.',
+          'Confirm the gift or adjust the add-on price.',
+        )
       items.push({ ...line, productId: p.id, name: p.name, use })
     }
     if (issue) issues.set(r.id, issue)
   }
-  const complete = !!items.length && items.length === owned.length && !issues.size && validPurposes(items, false)
+  const complete = !!items.length && items.length === owned.length && !issues.size && validPurposes(items, false, currency)
   const amounts = complete ? saleBreakdown(items, currency) : null
   const missing = items.flatMap(
     (i) =>
@@ -312,6 +331,20 @@ function Amounts({ b, r }: { b: Model; r: Row }) {
               onChange={(e) => b.update(r, { discount: e.target.value })}
             />
           </Field>
+          {r.mode === 'extra' && sub?.total === 0 && (
+            <label className="col-span-3 flex items-start gap-2 rounded-xl border border-line p-3 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={!!r.gift}
+                onChange={(e) => b.update(r, { gift: e.target.checked ? true : undefined })}
+              />
+              {t(
+                'Confirmo a cortesia. O produto sairá do estoque sem cobrança.',
+                'Confirm gift. Stock will be issued without a charge.',
+              )}
+            </label>
+          )}
           <p className="col-span-3 text-right text-xs text-muted">
             {t('Total do item', 'Line total')} ·{' '}
             <strong className="num text-ink">{sub && n(r.qty) ? b.money(sub.subtotals[0]) : '—'}</strong>
@@ -599,6 +632,7 @@ function Line({ b, r, invalid }: { b: Model; r: Row; invalid: boolean }) {
           )}
         </div>
       )}
+      {modeHint(r.mode) && <p className="text-xs leading-relaxed text-muted">{modeHint(r.mode)}</p>}
       {(customer || r.item) && <Amounts r={r} b={b} />}
       {issue && (invalid || !!r.item) && (
         <p role="alert" className="text-sm text-bad">
@@ -898,6 +932,7 @@ function BuilderSummary({ b }: { b: Model }) {
       <Step index={6} label={t('Resumo do orçamento', 'Quotation summary')} />
       {q && rev ? (
         <div className="space-y-3 text-sm" aria-live="polite">
+          <CommercialLines items={b.items} currency={b.currency}/>
           <dl className="space-y-1">
             {row(t('Valor bruto', 'Gross quotation'), q.gross)}
             {row(t('Desconto', 'Discount'), q.discount)}

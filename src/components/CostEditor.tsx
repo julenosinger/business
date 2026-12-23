@@ -10,6 +10,7 @@ import { useCommittedStore } from '@/lib/committed-store'
 import { fmtDate, formatMinorCurrency, formatCurrency, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import {
+  clarifyMaterial, consumptionOptions, usedSource,
   categories,
   eligibleBill,
   inputCost,
@@ -47,6 +48,7 @@ export const sourceName = (kind: Source) =>
   })[kind]
 export const issue = (code: CostError) =>
   ({
+    origin: t('Confira a origem do custo. Vincule o consumo ou a conta existente, ou confirme uma despesa externa distinta.', 'Review the cost source. Link the stock issue or existing bill, or confirm a distinct external expense.'),
     classification: t(
       'Escolha o tipo de taxa e confira o comprovante exigido. Você pode salvar o rascunho.',
       'Select the fee type and check the required evidence. You can save a draft.',
@@ -181,9 +183,16 @@ export function CostEditor({
     }
     invalid(undefined)
   }
+  const [linkStock, setLinkStock] = useState(false)
+  const [moveId, chooseMove] = useState('')
+  const risk = expense && clarifyMaterial(o,x)
+  const repeat = expense && usedSource(data,o,x.reference)
+  const choices = linkStock ? consumptionOptions(data,o) : []
+  const selected = choices.find(v=>v.source.moveId===moveId)
   const payload: CostDraft = expense
     ? {
         ...x,
+        inventoryIntent: risk || repeat ? x.inventoryIntent ?? 'pending' : undefined,
         payment: x.payment ?? 'later',
         currency: c,
         evidence: x.reference.trim() ? (x.evidence === 'declared' ? 'declared' : 'internal') : 'generated',
@@ -218,6 +227,89 @@ export function CostEditor({
           : total === 0n
             ? t('Confirmar custo zero', 'Confirm zero cost')
             : t('Salvar despesa a pagar', 'Save payable expense')
+  if (linkStock)
+    return (
+      <Modal
+        open
+        size="form"
+        title={t('Vincular consumo existente', 'Link existing stock issue')}
+        onClose={close}
+      >
+        <div className="space-y-4 text-sm">
+          <p>
+            {t(
+              'Apenas registra o vínculo no histórico. O custo já está na ordem. Nenhuma nova despesa, conta ou baixa de estoque será criada.',
+              'Only the reference is saved in history. The cost is already on this order. No new expense, payable or stock issue will be created.',
+            )}
+          </p>
+          <p className="text-muted">
+            {t(
+              'Se houver um rascunho, ele será arquivado. Dados de despesa ainda não salvos não serão lançados.',
+              'An existing draft will be archived. Unsaved expense details will not be posted.',
+            )}
+          </p>
+          {choices.length ? (
+            <Field label={t('Consumo confirmado', 'Posted stock issue')}>
+              <select
+                className={inputCls}
+                name="stockReference"
+                value={moveId}
+                onChange={(e) => chooseMove(e.target.value)}
+              >
+                <option value="">{t('Escolha a saída', 'Choose an issue')}</option>
+                {choices.map((v) => (
+                  <option
+                    key={v.source.moveId}
+                    value={v.source.moveId}
+                    disabled={o.costing?.audit.some((h) => h.consumption?.moveId === v.source.moveId)}
+                  >
+                    {v.name} · {formatMinorCurrency(v.amount, o.currency)} · {v.source.moveId}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : (
+            <p role="status">
+              {t(
+                'Sem saída confirmada nesta ordem. Volte e mantenha o rascunho até a baixa.',
+                'No posted issue for this order. Go back and keep a draft until stock is issued.',
+              )}
+            </p>
+          )}
+          {selected && (
+            <p className="break-all text-xs text-muted">
+              {[
+                selected.source.saleId,
+                selected.source.serviceCostId,
+                selected.source.eventId,
+                selected.source.journalId,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="subtle" onClick={() => setLinkStock(false)}>
+              {t('Voltar', 'Back')}
+            </Button>
+            <Button
+              disabled={!selected || loading || sending}
+              onClick={uiAction(async () => {
+                send(true)
+                try {
+                  if (await submit({ kind: 'referenceStock', id: x.id, moveId, estimateId: x.estimateId }))
+                    close()
+                } finally {
+                  send(false)
+                }
+              })}
+            >
+              {t('Vincular sem lançar despesa', 'Link without posting expense')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    )
   return (
     <Modal
       open
@@ -235,7 +327,12 @@ export function CostEditor({
             return
           }
           if (sending || loading) return
-          const confirm = financial && (ev.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'confirm'
+          const confirm =
+            financial && (ev.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'confirm'
+          if (confirm && (repeat || payload.inventoryIntent === 'pending')) {
+            invalid('origin')
+            return
+          }
           if (
             confirm &&
             expense &&
@@ -291,6 +388,7 @@ export function CostEditor({
                 const source = e.target.value as Source
                 remember(undefined)
                 patch({
+                  inventoryIntent: undefined,
                   serviceFee: source === 'expense' ? plan?.serviceFee : undefined,
                   directTax: undefined,
                   currency: undefined,
@@ -351,7 +449,12 @@ export function CostEditor({
               className={inputCls}
               value={x.category}
               onChange={(e) =>
-                patch({ category: e.target.value as Category, serviceFee: undefined, directTax: undefined })
+                patch({
+                  inventoryIntent: undefined,
+                  category: e.target.value as Category,
+                  serviceFee: undefined,
+                  directTax: undefined,
+                })
               }
             >
               {categories
@@ -363,7 +466,83 @@ export function CostEditor({
                 ))}
             </select>
           </Field>
-          {x.category === 'fee' && x.source === 'expense' && <FeeFields value={x} change={patch} actual={x.actual} />}
+          {x.actual && (
+            <div className="sm:col-span-2 text-xs leading-relaxed text-muted">
+              {stock
+                ? t(
+                    'Material da empresa. A baixa usa a avaliação do estoque sem criar nova conta a pagar.',
+                    'Company material. Issuing stock uses inventory valuation without creating a payable.',
+                  )
+                : bill
+                  ? t(
+                      'Vincule uma obrigação elegível sem repetir a despesa.',
+                      'Allocate an eligible obligation without posting the expense again.',
+                    )
+                  : expense
+                    ? t(
+                        'Nova despesa externa. Para um custo já registrado, vincule a origem existente.',
+                        'New external cost. For a cost already recorded, link the existing source.',
+                      )
+                    : t(
+                        'Alocação interna de horas sem novo salário a pagar.',
+                        'Internal time allocation without a new salary obligation.',
+                      )}
+            </div>
+          )}
+          {(risk || repeat) && (
+            <section
+              className="sm:col-span-2 space-y-2 rounded-xl border border-line p-3 text-sm"
+              data-testid="cost-risk"
+            >
+              <p>
+                {repeat
+                  ? t(
+                      'Esta referência já identifica uma operação. Vincule a origem ou confira o documento da nova despesa.',
+                      'This reference already identifies a transaction. Link its source or check the new expense document.',
+                    )
+                  : t(
+                      'A ordem já inclui material de estoque. Esta despesa é adicional ou corresponde ao mesmo material?',
+                      'This order includes stock materials. Is this an additional expense or the same material?',
+                    )}
+              </p>
+              <Field label={t('Relação com o estoque', 'Relationship to inventory')}>
+                <select
+                  className={inputCls}
+                  name="inventoryIntent"
+                  value={x.inventoryIntent ?? 'pending'}
+                  onChange={(ev) => {
+                    const choice = ev.target.value
+                    if (choice === 'stock') {
+                      setLinkStock(true)
+                      chooseMove('')
+                      return
+                    }
+                    if (choice === 'bill') {
+                      terms('existing')
+                      return
+                    }
+                    patch({ inventoryIntent: choice === 'external' ? 'external' : 'pending' })
+                  }}
+                >
+                  <option value="pending">
+                    {t('Manter rascunho para conferir', 'Keep draft for review')}
+                  </option>
+                  <option value="external">
+                    {t('Despesa externa adicional', 'Additional external expense')}
+                  </option>
+                  <option value="stock">
+                    {t('Vincular consumo existente', 'Link existing stock issue')}
+                  </option>
+                  <option value="bill">
+                    {t('Vincular conta a pagar existente', 'Link existing payable')}
+                  </option>
+                </select>
+              </Field>
+            </section>
+          )}
+          {x.category === 'fee' && x.source === 'expense' && (
+            <FeeFields value={x} change={patch} actual={x.actual} />
+          )}
           {financial && (
             <>
               <Field label={t('Situação do pagamento', 'Payment status')}>

@@ -2,6 +2,7 @@ import { Step, OrderLines, useBuilder } from '@/components/OrderBuilder'
 import {LinePurpose} from '@/components/MaterialRoles'
 import { OrderUse } from '@/components/OrderUse'
 import { validPurposes, canAmend, pendingWarranty } from '@/lib/order-builder'
+import { ApprovalReview } from '@/components/CommercialReview'
 import { QuoteBreakdown, QuoteHistory } from '@/components/Quotation'
 import { quotation } from '@/lib/quotation'
 import { WorkPlan } from '@/components/WorkPlan'
@@ -618,7 +619,24 @@ export function WorkOrders() {
           <p className="text-sm text-muted">
             {confirm.order.customerName} · {formatCurrency(confirm.order.total, confirm.order.currency)}
           </p>
-          {confirm.status === 'approved' && <QuoteBreakdown order={confirm.order}/>}
+          {confirm.status === 'approved' && (
+            <>
+              <ApprovalReview data={data} order={confirm.order} />
+              <QuoteBreakdown order={confirm.order} />
+              {confirm.order.status === 'draft' && (
+                <Button
+                  small
+                  variant="ghost"
+                  onClick={() => {
+                    setEditor({ environment: network, order: confirm.order })
+                    setConfirm(null)
+                  }}
+                >
+                  {t('Editar itens antes de aprovar', 'Edit items before approval')}
+                </Button>
+              )}
+            </>
+          )}
           {confirm.status === 'canceled' && !!confirm.order.advances?.length && (
             <p className="mt-2 text-sm text-warn">{t('O sinal ficará registrado como obrigação para revisão. Cancelar a ordem não devolve dinheiro.', 'The deposit remains a liability for review. Canceling the order does not refund money.')}</p>
           )}
