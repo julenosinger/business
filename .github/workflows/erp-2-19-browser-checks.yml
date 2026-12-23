@@ -1,0 +1,62 @@
+name: eStockMerge 2.3E.2.19 browser checks
+on:
+  push:
+    branches: ['work/erp-2.3e.2.19-release-checks']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4
+          persist-credentials: false
+      - name: Verify the exact release revision
+        run: |
+          set -eu
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD)" = "268d6e2aa776cdd0c26d721afa6f0d0094e26cc4"
+          test "$(git rev-parse HEAD^{tree})" = "b7dfe02a7e3afdeca9c9f2ae2ce12438ce47ee3e"
+          git fsck --full
+          git diff --exit-code
+      - name: Install the test runtime
+        run: |
+          set -eu
+          npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund bun@1.4.5
+          echo "$RUNNER_TEMP/runtime/node_modules/.bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
+          python -c 'from playwright.sync_api import sync_playwright; print("CHROMIUM="+sync_playwright().start().chromium.executable_path)' >> "$GITHUB_ENV"
+      - name: Compare two clean builds and record the public file hashes
+        run: |
+          set -eu
+          bun install --frozen-lockfile
+          bun run build > "$RUNNER_TEMP/build-one.log"
+          mv dist "$RUNNER_TEMP/first"
+          bun run build > "$RUNNER_TEMP/build-two.log"
+          diff -qr "$RUNNER_TEMP/first" dist
+          (cd dist && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+          git diff --exit-code
+      - name: Check storage upgrade and preservation in four disposable profiles
+        run: python tests/browser/enterprise/preservation.py
+      - name: Test purchase and delivery on the published rc Preview with disposable profiles
+        if: ${{ !cancelled() && env.CHROMIUM != '' }}
+        run: python tests/browser/persistence/trade_freight.py --shots "$RUNNER_TEMP/rc" --origin https://rc.estockmerge-erp-staging.pages.dev
+      - name: Check local freight, orders, COGS and costs in Chromium
+        if: ${{ !cancelled() && env.CHROMIUM != '' && hashFiles('dist/index.html') != '' }}
+        run: |
+          set -eu
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4180 --strictPort &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:4180/stock >/dev/null
+          failed=0
+          for test in trade_freight commercial_clarity professional_builder inventory_profit; do
+            python "tests/browser/persistence/$test.py" --shots "$RUNNER_TEMP/$test" || failed=1
+          done
+          exit "$failed"
