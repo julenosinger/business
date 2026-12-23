@@ -1,3 +1,5 @@
+import { ProductDrawer, ProductLink, type StockSection } from '@/components/ProductDrawer'
+import { listMargin } from '@/lib/product-details'
 import { uiAction } from '@/lib/ui-action'
 import { parseRate } from '@/lib/accounting/money'
 import { useMemo, useState } from 'react'
@@ -594,7 +596,10 @@ export function Stock() {
         <Bar value={Math.min(p.stock, p.minStock * 3)} max={p.minStock * 3} color={p.stock <= p.minStock ? C.bad : C.ok} />
       </div>
     ) : null
-  const marginOf = (p: Product) => (p.price > 0 ? ((p.price - p.cost) / p.price) * 100 : 0)
+  const [details, select] = useState<{id: string; section: StockSection} | null>(null)
+  const current = details && products.find(p => p.id === details.id)
+  const show = ({product,section}: {product:Product; section:StockSection}) => select({id:product.id,section})
+  const marginOf = (p: Product) => listMargin(data,p)
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -739,7 +744,7 @@ export function Stock() {
                       <tr key={p.id} className={`transition hover:bg-fill/5 ${p.active === false ? 'opacity-60' : ''}`}>
                         <td className={td}>
                           <div className="flex items-center gap-2 font-semibold">
-                            {p.name}
+                            <ProductLink product={p} section="overview" show={show}>{p.name}</ProductLink>
                             {p.active === false ? <Badge tone="neutral">{t('Inativo', 'Inactive')}</Badge> : null}
                           </div>
                           <div className="mono text-xs text-subtle">
@@ -749,12 +754,12 @@ export function Stock() {
                         </td>
                         <td className={td}>{p.category}</td>
                         <td className={`${td} num text-right`}>
-                          {isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : `${num(p.stock, p.saleByWeight ? 3 : 2)} ${p.unit}`}
+                          <ProductLink product={p} section="moves" show={show}>{isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : `${num(p.stock, p.saleByWeight ? 3 : 2)} ${p.unit}`}</ProductLink>
                           {level(p)}
                         </td>
-                        <td className={`${td} num text-right`}>{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</td>
-                        <td className={`${td} num text-right`}>{money(p.price)}</td>
-                        <td className={`${td} num text-right ${margin < 20 ? 'text-warn' : 'text-ok'}`}>{pct(margin).replace('+', '')}</td>
+                        <td className={`${td} num text-right`}><ProductLink product={p} section="costs" show={show}>{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</ProductLink></td>
+                        <td className={`${td} num text-right`}><ProductLink product={p} section="prices" show={show}>{money(p.price)}</ProductLink></td>
+                        <td className={`${td} num text-right ${margin === null ? 'text-muted' : margin < 20 ? 'text-warn' : 'text-ok'}`}><ProductLink product={p} section="results" show={show}>{margin === null ? '—' : pct(margin).replace('+', '')}</ProductLink></td>
                         <td className={`${td} text-right`}>{actions(p)}</td>
                       </tr>
                     )
@@ -772,7 +777,7 @@ export function Stock() {
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold">
-                          {p.name}
+                          <ProductLink product={p} section="overview" show={show}>{p.name}</ProductLink>
                           {p.active === false ? <span className="ml-2 align-middle"><Badge tone="neutral">{t('Inativo', 'Inactive')}</Badge></span> : null}
                         </p>
                         <p className="mono truncate text-xs text-subtle">
@@ -780,22 +785,22 @@ export function Stock() {
                         </p>
                       </div>
                       <div className="shrink-0 text-right">
-                        {isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : <span className="num text-sm font-semibold">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</span>}
+                        <ProductLink product={p} section="moves" show={show}>{isLow ? <Badge tone="bad">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</Badge> : <span className="num text-sm font-semibold">{num(p.stock, p.saleByWeight ? 3 : 2)} {p.unit}</span>}</ProductLink>
                         {level(p)}
                       </div>
                     </div>
                     <dl className="grid grid-cols-3 gap-2 text-xs">
                       <div>
                         <dt className="text-subtle">{t('Custo', 'Cost')}</dt>
-                        <dd className="num font-semibold">{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</dd>
+                        <dd className="num font-semibold"><ProductLink product={p} section="costs" show={show}>{costCurrency(data,p) ? originalMoney(p.cost,costCurrency(data,p) ?? undefined) : t('Custo em revisão', 'Cost under review')}</ProductLink></dd>
                       </div>
                       <div>
                         <dt className="text-subtle">{t('Preço', 'Price')}</dt>
-                        <dd className="num font-semibold">{money(p.price)}</dd>
+                        <dd className="num font-semibold"><ProductLink product={p} section="prices" show={show}>{money(p.price)}</ProductLink></dd>
                       </div>
                       <div>
                         <dt className="text-subtle">{t('Margem', 'Margin')}</dt>
-                        <dd className={`num font-semibold ${margin < 20 ? 'text-warn' : 'text-ok'}`}>{pct(margin).replace('+', '')}</dd>
+                        <dd className={`num font-semibold ${margin === null ? 'text-muted' : margin < 20 ? 'text-warn' : 'text-ok'}`}><ProductLink product={p} section="results" show={show}>{margin === null ? '—' : pct(margin).replace('+', '')}</ProductLink></dd>
                       </div>
                     </dl>
                     {actions(p)}
@@ -815,6 +820,7 @@ export function Stock() {
         )}
       </TCard>
 
+      {current && details && <ProductDrawer key={current.id} data={data} product={current} initial={details.section} onClose={()=>select(null)} />}
       <ProductModal product={editing} onClose={() => setEditing(null)} />
       <MoveModal target={move} onClose={() => setMove(null)} />
       <HistoryModal product={history} onClose={() => setHistory(null)} />
