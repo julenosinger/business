@@ -126,6 +126,13 @@ def workflow(browser, args, width, lang):
                 control('costQuantity').fill('90')
             control('costDescription').fill(ref)
             control('costReference').fill('QA-'+ref)
+            # The supplies on this distinct document are additional to the stock issue.
+            if source=='expense' and category=='material' and not planned:
+                expect(control('inventoryIntent')).to_have_value('pending')
+                control('inventoryIntent').select_option('external')
+                expect(control('inventoryIntent')).to_have_value('external')
+            elif category=='transport':
+                expect(control('inventoryIntent')).to_have_count(0)
             if source=='labor':photo('allocation')
             click(t('Salvar estimativa','Save estimate') if planned else t('Salvar rascunho de custo','Save cost draft'))
             expect(dialog).to_have_count(0)
