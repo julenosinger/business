@@ -75,7 +75,7 @@ test('Only accepted quantities release freight. Expensed freight never increases
     expect(inspect().rows.filter(r=>r.lot)).toHaveLength(0)
     for(const q of [4,6]){
       expect(api().receiveShipmentGoods(s.id,{operationId:'recv-'+q,previousReceiptId:data().receipts[0]?.id??null,
-        notes:'ok',lines:[{itemId:s.items[0].id,receivedQty:q,damagedQty:0}]})).toMatchObject({ok:true})
+        notes:'partial delivery',lines:[{itemId:s.items[0].id,receivedQty:q,damagedQty:0}]})).toMatchObject({ok:true})
       const lot=inspect().rows[0].lot
       expect(lot?.capitalized).toBe(treatment==='inventory'?BigInt(q)*5000000n:0n)
       expect(lot?.unit).toBe(treatment==='inventory'?75:70)
