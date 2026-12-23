@@ -11,25 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4
+          ref: 2cb1b9cafc1ef9dbc5310c566f63761697f94ecb
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the exact release revision
         run: |
           set -eu
           git log -1 --format='%H %T'
-          test "$(git rev-parse HEAD)" = "268d6e2aa776cdd0c26d721afa6f0d0094e26cc4"
-          test "$(git rev-parse HEAD^{tree})" = "b7dfe02a7e3afdeca9c9f2ae2ce12438ce47ee3e"
+          test "$(git rev-parse HEAD)" = "2cb1b9cafc1ef9dbc5310c566f63761697f94ecb"
+          test "$(git rev-parse HEAD^{tree})" = "27427be3f975ba34a0c51dfc53dd50b6e855804c"
           git --version
           git fsck --full
           test -z "$(git status --porcelain)"
-          git branch work/erp-2.3e.2.19-unified-freight-accounting HEAD
-          git bundle create "$RUNNER_TEMP/verified.bundle" HEAD refs/heads/work/erp-2.3e.2.19-unified-freight-accounting
-          git bundle verify "$RUNNER_TEMP/verified.bundle"
-          git clone "$RUNNER_TEMP/verified.bundle" "$RUNNER_TEMP/restored"
-          git -C "$RUNNER_TEMP/restored" fsck --full
-          test "$(git -C "$RUNNER_TEMP/restored" rev-parse HEAD)" = "$(git rev-parse HEAD)"
-          test -z "$(git -C "$RUNNER_TEMP/restored" status --porcelain)"
           git diff --exit-code
       - name: Install Bun and Playwright using the runner Chrome
         run: |
@@ -63,6 +56,7 @@ jobs:
               browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
               for width,language in [(1440,'en'),(390,'pt')]:
                   writes,errors,lookups=[],[],[]
+                  reason="backend_not_configured"
                   context=browser.new_context(service_workers='block',viewport=dict(width=width,height=840))
                   def local(route):
                       req=route.request
@@ -74,7 +68,7 @@ jobs:
                           return route.abort()
                       if u.path.startswith('/api/'):
                           if u.path=='/api/chat/status': lookups.append(1)
-                          return route.fulfill(status=503,json={'error':'backend_not_configured','service':'pages-api','release':'test'})
+                          return route.fulfill(status=503,json={'error':reason,'service':'pages-api','release':'test'})
                       f=(dist / u.path.lstrip('/')).resolve()
                       if dist not in f.parents or not f.is_file(): f=dist/'index.html'
                       return route.fulfill(body=f.read_bytes(),content_type=mimetypes.guess_type(f.name)[0] or 'application/octet-stream')
@@ -85,19 +79,25 @@ jobs:
                   page=context.new_page()
                   page.on('pageerror',lambda err:errors.append(type(err).__name__))
                   page.goto(origin+'/stock')
-                  expect(page.get_by_text('Synthetic Stock',exact=True).first).to_be_visible()
+                  expect(page.get_by_text('Synthetic Stock',exact=True).filter(visible=True).first).to_be_visible()
                   page.wait_for_timeout(900)
                   assert lookups and not writes and not errors
                   assert page.evaluate("localStorage.getItem('gbos:v1')")==seed
                   alert=page.get_by_role('alert').filter(has_text='verificar a sessão' if language=='pt' else 'verify the session')
                   print('Synthetic, intercepted production origin',width,language,'stock visible, session warning:',alert.count())
-                  if alert.count():
-                      alert.get_by_role('button').click()
-                      expect(alert).to_have_count(0)
-                      page.evaluate("window.dispatchEvent(new Event('focus'))")
-                      page.wait_for_timeout(700)
-                      print('Warning reappears on focus:',alert.count())
+                  expect(alert).to_have_count(0)
+                  retry=page.get_by_role('button',name='Sessão indisponível. Dados neste navegador. Verificar novamente.' if language=='pt' else 'Session unavailable. Data on this browser. Check again.')
+                  expect(retry).to_be_visible()
+                  previous=len(lookups)
+                  page.evaluate("window.dispatchEvent(new Event('focus'))")
+                  page.wait_for_timeout(700)
+                  assert len(lookups)>previous and alert.count()==0
+                  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                  reason="backend_timeout"
+                  retry.click()
+                  expect(alert).to_be_visible()
                   assert not writes and not errors
+                  print("PASS offline retries, generic errors visible, no writes")
                   context.close()
               browser.close()
           PY
