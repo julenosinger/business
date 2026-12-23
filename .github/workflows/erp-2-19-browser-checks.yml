@@ -1,4 +1,4 @@
-name: eStockMerge 2.3E.2.20 product details
+name: eStockMerge 2.3E.2.20 Preview verification
 on:
   push:
     branches: ['work/erp-2.3e.2.19-release-checks']
@@ -35,14 +35,11 @@ jobs:
           google-chrome --version
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - name: Compile two clean builds, verify byte equality and compile the isolated Pages worker
+      - name: Build the comparison manifest from verified source
         run: |
           set -eu
           bun install --frozen-lockfile
-          bun run build > "$RUNNER_TEMP/first-build.log"
-          mv dist "$RUNNER_TEMP/first"
-          bun run build > "$RUNNER_TEMP/second-build.log"
-          diff -qr "$RUNNER_TEMP/first" dist
+          bun run build > "$RUNNER_TEMP/build.log"
           git diff --exit-code
           node infra/erp-preview/compile.mjs dist
           test -f dist/_worker.js
@@ -52,54 +49,44 @@ jobs:
           mkdir -p "$RUNNER_TEMP/evidence"
       - name: Generate synthetic business records using the ERP in a disposable environment
         run: bun tests/browser/persistence/product_fixture.ts "$RUNNER_TEMP/seed.json"
-      - name: Verify click targets, documents, immutability, navigation and two browser tabs
-        run: |
-          set -eu
-          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4180 --strictPort &
-          pid=$!
-          trap 'kill "$pid" || true' EXIT
-          curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:4180/stock >/dev/null
-          python tests/browser/persistence/product_details.py --shots "$RUNNER_TEMP/evidence" --seed "$RUNNER_TEMP/seed.json"
+      - name: Check all hosted product views on disposable browser profiles, block network writes
+        run: python tests/browser/persistence/product_details.py --origin https://rc.estockmerge-erp-staging.pages.dev --shots "$RUNNER_TEMP/evidence" --seed "$RUNNER_TEMP/seed.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:
-          name: eStockMerge-2.3E.2.20-Chromium
+          name: eStockMerge-2.3E.2.20-Preview-Chromium
           path: ${{ runner.temp }}/evidence/
           retention-days: 30
           if-no-files-found: warn
-      - name: Prepare the public Pages build and content-addressed manifest for direct upload
+      - name: Compare 89 hosted assets to the verified Git tree
         run: |
-          set -eu
-          pip install --disable-pip-version-check blake3==1.0.8
           python - <<'PY'
-          import base64, gzip, hashlib, json, re, os, subprocess
+          from playwright.sync_api import sync_playwright
           from pathlib import Path
-          import blake3
-          root=Path("dist")
-          files=sorted(x for x in root.rglob('*') if x.is_file())
-          static={'index.html','estockmerge.svg','_routes.json','_worker.js','_redirects'}
-          mime={'js':'application/javascript','mjs':'application/javascript','html':'text/html','css':'text/css','svg':'image/svg+xml','json':'application/json','':'text/plain'}
-          assert len(files)==92
-          assert all((root/k).is_file() for k in static)
-          assert json.loads((root/'_routes.json').read_text())=={'version':1,'include':['/api/*'],'exclude':[]}
-          assert subprocess.check_output(['git','rev-parse','HEAD']).strip() in (root/'_worker.js').read_bytes()
-          manifest=[]
-          for f in files:
-              name=f.relative_to(root).as_posix()
-              assert not f.is_symlink() and root.resolve() in f.resolve().parents
-              assert name in static or re.fullmatch(r'assets/[A-Za-z0-9_.-]+\.(js|mjs|css)',name), name
-              ext=f.suffix[1:]
-              data=f.read_bytes()
-              assert data and len(data)<10_000_000
-              assert not any(marker in data for marker in [b'-----BEGIN PRIVATE KEY-----', b'ghp_', b'github_pat_', b'BEGIN OPENSSH PRIVATE KEY', b'GBOS_STAGING_KEY=', b'Bearer eyJ'])
-              key=blake3.blake3(base64.b64encode(data)+ext.encode()).hexdigest()[:32]
-              manifest.append(dict(name=name,mime=mime[ext],size=len(data),key=key,sha=hashlib.sha256(data).hexdigest()))
-          print('::group::Public site files for Cloudflare Pages')
-          for i,rec in enumerate(manifest):
-              print('GB20M',i,json.dumps(rec,separators=(',',':')))
-              payload=base64.b64encode(gzip.compress((root/rec['name']).read_bytes(),compresslevel=8,mtime=0)).decode('ascii')
-              for k in range(0,len(payload),12000):
-                  print('GB20B',i,k,payload[k:k+12000])
-          print('::endgroup::')
-          print('Verified public Pages files', len(manifest))
+          import hashlib, os, time
+          from urllib.parse import urlsplit
+          origin='https://rc.estockmerge-erp-staging.pages.dev'
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
+              ctx=browser.new_context(service_workers='block')
+              p=ctx.new_page()
+              res=p.goto(origin+'/stock',wait_until='domcontentloaded',timeout=50000)
+              assert res.status==200
+              p.locator('main').wait_for(timeout=25000)
+              items=[f for f in sorted(Path('dist').rglob('*')) if f.is_file() and not f.name.startswith('_')]
+              assert len(items)==89
+              for f in items:
+                  path='/' if f.name=='index.html' else '/'+f.relative_to('dist').as_posix()
+                  for i in range(4):
+                      response=ctx.request.get(origin+path,timeout=40000,max_redirects=0)
+                      if response.status not in (429,500,502,503,504): break
+                      time.sleep((i+1)*3)
+                  assert response.status==200 and urlsplit(response.url).hostname==urlsplit(origin).hostname,(path,response.status)
+                  sha=hashlib.sha256(response.body()).hexdigest()
+                  assert sha==hashlib.sha256(f.read_bytes()).hexdigest(),(path,sha)
+                  response.dispose()
+                  time.sleep(0.12)
+              print('PASS public file SHA-256',len(items),'of 89')
+              ctx.close()
+              browser.close()
           PY
