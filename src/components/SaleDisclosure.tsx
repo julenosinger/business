@@ -1,3 +1,4 @@
+import {FreightTrace} from './FreightTrace'
 import { DirectResult } from './DirectResult'
 import {LinePurpose} from './MaterialRoles'
 import { StockTrace } from './StockCost'
@@ -63,7 +64,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
   if (!sale || !row)
     return <span className="block text-xs text-muted">{t('Detalhes indisponíveis', 'Details unavailable')}</span>
   const { kind, currency, gross, net, account, event } = row
-  const amounts = quotation(sale.items, currency, sale.total)
+  const amounts = quotation(sale.items, currency, net.total)
   const outstanding = account ? accountOutstandingMinor(account) : null
   const due =
     account && outstanding !== null && outstanding >= 0n && (account.status === 'paid') === (outstanding === 0n)
@@ -141,7 +142,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
             {t('Valor bruto', 'Gross amount')} {formatCurrency(gross.total, currency)} · {t('Desconto', 'Discount')}{' '}
             {amounts ? formatMinorCurrency(amounts.discount, currency) : '—'} ·{' '}
             <strong>
-              {workId ? t('Valor faturado', 'Invoice amount') : t('Líquido', 'Net')}{' '}
+              {sale.delivery?t('Itens líquidos','Net items'):workId ? t('Valor faturado', 'Invoice amount') : t('Líquido', 'Net')}{' '}
               {formatCurrency(net.total, currency)}
             </strong>
           </p>
@@ -158,6 +159,7 @@ export function SaleDisclosure({ sale }: { sale?: Sale }) {
               <AccountHistory a={account} />
             </>
           )}
+          {sale.delivery&&<FreightTrace f={sale.delivery}/>}
           {performance && <DirectResult p={performance} currency={currency}/>}
           {order && performance?.hasProducts && (
             <div className="space-y-2 border-t border-line pt-2">

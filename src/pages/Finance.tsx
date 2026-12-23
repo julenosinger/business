@@ -1,3 +1,4 @@
+import {BillFreight} from '@/components/FreightTrace'
 import { feeLabel } from '@/components/ServiceFee'
 import { effectiveFee } from '@/lib/service-fees'
 import { ExpenseHistory, PaymentMethod } from '@/components/ExpensePayment'
@@ -606,7 +607,7 @@ export function Finance() {
                         <div className="truncate">{a.description}</div>
                         <div className="truncate text-xs text-subtle">{a.contactName}</div>
                         {feeLabels.has(a.id)&&<p className="mt-1 text-xs font-medium text-muted">{feeLabels.get(a.id)}</p>}
-                  {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
+                  <BillFreight account={a}/>{a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                       </td>
                       <td className={td}>{statusBadge(a)}</td>
                       <td className={`${td} num text-right font-semibold ${a.kind === 'payable' ? 'text-bad' : 'text-ok'}`}>
@@ -640,7 +641,7 @@ export function Finance() {
                     {rowActions(a)}
                   </div>
                   {feeLabels.has(a.id)&&<p className="mt-1 text-xs font-medium text-muted">{feeLabels.get(a.id)}</p>}
-                  {a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
+                  <BillFreight account={a}/>{a.kind==='receivable'?<AccountHistory a={a}/>:costAccounts.has(a.id)&&<ExpenseHistory account={a}/>}
                 </li>
               ))}
             </ul>

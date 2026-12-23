@@ -87,6 +87,8 @@ export interface Product {
 }
 
 export interface StockMove {
+  freightMinor?:string
+  costAddedMinor?:string
   /** Explicit sale identity for new work-order issues. Historical movements keep their original notes. */
   saleId?: string
   workOrderId?: string
@@ -216,6 +218,8 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  freightSource?:string
+  freightTransit?:boolean
   serviceFee?: import('./service-fees').ServiceFee
   installments?: Installment[]
   supplierCredit?: SupplierCredit
@@ -376,6 +380,7 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  landedBasis?:{unit:number;prior:string;remaining:string}
   use?: PartUse
   discount?: number
   description?: string
@@ -389,6 +394,7 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  delivery?:import('./trade-freight').TradeFreight
   cogsZeroReview?: { key:string; reason:string; evidence:string; originalEntry:string; reviewer:string; at:string; fxEvidence:string }
   cogsRecoveryId?: string
   intentPayload?: string
@@ -685,6 +691,7 @@ export type ShipmentStatus =
   | 'exception'
 
 export interface ShipmentParty {
+  address?:string
   /** Nome do local ou da empresa (ex.: Armazém central). */
   name: string
   city: string
@@ -838,6 +845,7 @@ export interface PurchaseRefItem {
  * aguarda o recebimento físico. Garante que o estoque seja somado uma única vez, no registro ou no recebimento.
  */
 export interface PurchaseRef {
+  inbound?:import('./trade-freight').TradeFreight
   currency?: CurrencyCode
   id: string
   date: string
@@ -937,6 +945,8 @@ export interface ReceiptLine {
 }
 
 export interface GoodsReceipt {
+  freightMinor?:string
+  landedMinor?:string
   /** O operador encerrou o saldo pendente desta remessa, com justificativa em notes. */
   closedWithDifference?: true
   id: string
@@ -972,6 +982,7 @@ export interface IncidentFollowUp {
 }
 
 export interface Shipment {
+  tradeFreightId?:string
   /** First recorded ETA. Null means earlier edits make the original date unknowable. */
   promisedDelivery?: string | null
   incidentFollowUp?: Partial<Record<IncidentReason, IncidentFollowUp>>

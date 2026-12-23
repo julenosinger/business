@@ -11,6 +11,8 @@
  * As funções `saleNote`/`purchaseNote`/`accountNote` são PURAS (devolvem HTML) e testáveis;
  * `openNote` é o único efeito colateral (abre a janela), restrito ao navegador.
  */
+import {toDisplayNumber} from './accounting/money'
+import {customerCharge,invoiceFreight} from './trade-freight'
 import { quotation } from './quotation'
 import { saleBreakdown } from './sale-pricing'
 import type { ReceiptPaper } from './pos-equipment'
@@ -226,6 +228,10 @@ function renderNote(settings: Settings, p: NotePayload, paper: ReceiptPaper = 'a
 }
 
 /** Nota de uma venda (PDV). */
+function shippingRow(minor:bigint,c:Settings['currency']){
+  const cost=toDisplayNumber(minor,c)
+  return minor?[{name:t('Frete','Shipping'),qty:1,unitValue:cost,total:cost}]:[]
+}
 export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = 'a4'): string {
   const status = sale.canceledAt ? t('Cancelada', 'Canceled') : t('Concluída', 'Completed')
   const methodLabel =
@@ -247,7 +253,7 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
     party: sale.customerName,
     status,
     total: sale.total,
-    items: sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, discount: i.discount, total: i.qty * i.price - (i.discount ?? 0) })),
+    items: [...sale.items.map((i) => ({ name: i.name, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.price, discount: i.discount, total: i.qty * i.price - (i.discount ?? 0) })),...shippingRow(customerCharge(sale),sale.currency??settings.currency)],
     extra: [{ label: t('Pagamento', 'Payment'), value: methodLabel },
       ...(sale.workOrderId ? [{label: t('Ordem de serviço','Work order'),value:sale.workOrderId}] : [])],
     environment: sale.environment,
@@ -258,7 +264,7 @@ export function saleNote(sale: Sale, settings: Settings, paper: ReceiptPaper = '
 export function purchaseNote(purchase: PurchaseRef, settings: Settings): string {
   const partial = (purchase.receivedQty ?? 0) > 0 && purchase.receivedQty! < purchase.items.reduce((n, i) => n + i.qty, 0)
   const status = partial ? t('Parcialmente recebida', 'Partially received') : purchase.stockPosted ? t('Recebida', 'Received') : t('Aguardando recebimento', 'Awaiting receipt')
-  return renderNote(settings, {
+  return renderNote(purchase.inbound?{...settings,currency:purchase.inbound.terms.currency}:settings, {
     kind: 'purchase',
     kindLabel: t('Compra', 'Purchase'),
     number: purchase.id,
@@ -267,13 +273,13 @@ export function purchaseNote(purchase: PurchaseRef, settings: Settings): string 
     party: purchase.supplierName,
     status,
     total: purchase.total,
-    items: purchase.items.map(i => i.packaging
+    items: [...purchase.items.map(i => i.packaging
       ? {
         name: `${i.name} · ${num(i.packaging.kgPerPackage, 3)} kg/${t('embalagem', 'package')} · ${num(i.qty, 3)} kg`,
         sku: i.sku, qty: i.packaging.count, unitValue: i.packaging.pricePerPackage,
         total: i.packaging.count * i.packaging.pricePerPackage,
       }
-      : { name: i.name, sku: i.sku, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.cost, total: i.qty * i.cost }),
+      : { name: i.name, sku: i.sku, qty: i.qty, quantityUnit: i.quantityUnit, unitValue: i.cost, total: i.qty * i.cost }),...shippingRow(invoiceFreight(purchase.inbound),purchase.currency??settings.currency)],
     extra: [],
     environment: purchase.environment,
   })

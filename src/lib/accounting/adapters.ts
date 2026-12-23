@@ -9,7 +9,7 @@
 import { serviceRevenueMinor } from '../sale-pricing'
 import { accountBySubtype } from './chart'
 import type { CurrencyCode, Environment, SaleItem } from '../types'
-import { fromNumber, formatDecimal, isCurrency } from './money'
+import { fromNumber, formatDecimal, isCurrency, toDisplayNumber } from './money'
 import { isUnsupportedCategory } from '../financial-categories'
 import type { EventDraft, LedgerFlags, LedgerState, PayloadValue } from './types'
 
@@ -79,6 +79,7 @@ export function cashBookEvent(
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface SaleInput {
+  delivery?:import('../trade-freight').TradeFreight
   cogsStatus?: 'pending_review'
   id: string
   date: string
@@ -97,7 +98,9 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
   if (!DATE_RE.test(sale.date)) return { ok: false, reason: 'invalid_date' }
   const amountMinor = minorOf(sale.total, currency)
   if (amountMinor === null) return { ok: false, reason: 'invalid_amount' }
-  const services = serviceRevenueMinor(sale.items ?? [], sale.total, currency)
+  const ship=sale.delivery?.charge??'0'
+  if(!/^\d+$/.test(ship)||BigInt(ship)>BigInt(amountMinor)||sale.delivery&&(sale.delivery.org!==ledger.orgId||sale.delivery.terms.currency!==currency||(BigInt(ship)>0n&&sale.delivery.terms.role!=='principal')))return {ok:false,reason:'invalid_amount'}
+  const services = serviceRevenueMinor(sale.items ?? [], toDisplayNumber(BigInt(amountMinor)-BigInt(ship),currency), currency)
   if (services === null) return { ok: false, reason: 'invalid_amount' }
   const serviceMinor = services > 0n && accountBySubtype(ledger, 'revenue_services') ? services.toString() : undefined
   const cogsMinor = sale.cogs > 0 ? (minorOf(sale.cogs, currency) ?? '0') : '0'
@@ -111,7 +114,7 @@ export function saleEvent(ledger: LedgerState, sale: SaleInput, currency: Curren
       accountingDate: sale.date,
       currency,
       amountMinor,
-      payload: { paidNow, settleIn: 'cash', ...(sale.cogsStatus === 'pending_review' ? { cogsPending: true } : { cogsMinor }), ...(serviceMinor ? { serviceMinor } : {}), ...(opts?.imported ? { imported: true } : {}) },
+      payload: { paidNow, settleIn: 'cash', ...(sale.delivery?{freightSource:sale.delivery.id,shippingMinor:ship,...(BigInt(ship)>0n?{shippingRole:'principal'}:{})}:{}), ...(sale.cogsStatus === 'pending_review' ? { cogsPending: true } : { cogsMinor }), ...(serviceMinor ? { serviceMinor } : {}), ...(opts?.imported ? { imported: true } : {}) },
       confirmation: 'confirmed',
     }),
   }

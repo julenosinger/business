@@ -1,3 +1,6 @@
+import {InboundReview} from '@/components/InboundReview'
+import {FreightFields} from '@/components/FreightFields'
+import {addExact,invoiceFreight,prepareFreight,type FreightInput} from '@/lib/trade-freight'
 import { uiAction } from '@/lib/ui-action'
 import { FxNotice } from '@/components/accounting/FxNotice'
 import { displayProjection, reportingContext, include, projection, outstandingProjection } from '@/lib/reporting-fx'
@@ -130,6 +133,9 @@ export function Purchases() {
   const products = productsForEnvironment(data, network)
   const scopedAccounts = accountsForEnvironment(data.accounts, network)
   const [supplierId, setSupplierId] = useState('')
+  const [attaching,setAttaching]=useState(false)
+  const [freight,setFreight]=useState<FreightInput>()
+  const [intent,setIntent]=useState(()=>crypto.randomUUID())
   const [paidNow, setPaidNow] = useState(false)
   const [awaitReceipt, setAwaitReceipt] = useState(false)
   const [dueDate, setDueDate] = useState(addDays(today(), 15))
@@ -193,8 +199,14 @@ export function Purchases() {
   const amounts = merchandiseBreakdown(parsed.map(line => validLine(line)
     ? purchaseMoneyLine({ qty: line.q, cost: line.c, packaging: line.packaging })
     : { quantity: 0, unitValue: 0 }), data.settings.currency)
-  const total = amounts?.total ?? null
-  const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
+  const items=parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging }))
+  const basisKey=JSON.stringify(items)
+  const [agreedBasis,setAgreedBasis]=useState('')
+  const stale=!!freight?.bases&&agreedBasis!==basisKey
+  const terms=freight?.provider==='supplier'?{...freight,due:paidNow?today():dueDate}:freight
+  const preview=stale?'allocation':terms&&prepareFreight(data,terms,network,today(),{lines:items,supplier:supplier?.name??''})
+  const total = amounts ? addExact(amounts.total,invoiceFreight(typeof preview==='string'?undefined:preview),data.settings.currency):null
+  const valid = (!terms?.deferred||awaitReceipt)&&!attaching&&typeof preview!=='string'&& (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
   const submit = async () => {
     // Proteção contra duplo clique/submissão concorrente na mesma intenção.
@@ -207,9 +219,11 @@ export function Purchases() {
         paidNow,
         dueDate,
         awaitReceipt,
-        items: parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging })),
+        items,intentId:intent,...(terms?{freight:terms}:{}),
       }))
       if (!ok) return
+      setIntent(crypto.randomUUID())
+      setFreight(undefined)
       toast.success(
         awaitReceipt
           ? t('Compra registrada. Aguardando recebimento na Logística Global.', 'Purchase recorded. Awaiting receipt in Global Logistics.')
@@ -295,6 +309,7 @@ export function Purchases() {
         subtitle={t('Registre a entrada de mercadorias. O estoque e o custo são atualizados, e a obrigação vira conta a pagar até ser liquidada na tesouraria.', 'Record incoming goods. Stock and cost are updated, and the obligation becomes a payable until settled in Treasury.')}
       />
 
+      {data.purchases.filter(p=>p.environment===network&&p.inbound?.org===data.ledger.orgId&&p.inbound?.terms.deferred).map(p=><InboundReview purchase={p} key={p.id}/>)}
       <FxNotice lines={[...paid.lines,...open.lines]} currency={data.settings.currency} />
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Pago no mês', 'Paid this month')} value={money(displayProjection(paid))} sub={count(paidMonth.length, t('pagamento', 'payment'), t('pagamentos', 'payments'))} />
@@ -399,6 +414,8 @@ export function Purchases() {
                   </Button>
                 </div>
 
+                <FreightFields loading={setAttaching} buy value={stale?{...terms!,bases:undefined}:terms} change={v=>{if(v?.deferred)setAwaitReceipt(true);setFreight(v);if(v?.bases!==freight?.bases)setAgreedBasis(basisKey)}} review={preview} due={paidNow?today():dueDate}
+                  lines={parsed.map((l,i)=>(i+1)+' · '+(l.product?.name??'—'))}/>
                 <div>
                   <span className="label mb-1.5 block">{t('Pagamento', 'Payment')}</span>
                   <PillTabs
@@ -418,7 +435,7 @@ export function Purchases() {
                 ) : null}
 
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2.5">
-                  <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={awaitReceipt} onChange={(e) => setAwaitReceipt(e.target.checked)} />
+                  <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={awaitReceipt} disabled={terms?.deferred} onChange={(e) => setAwaitReceipt(e.target.checked)} />
                   <span className="text-sm">
                     <span className="font-medium">{t('Aguardar recebimento da mercadoria', 'Wait for goods receipt')}</span>
                     <span className="block text-xs text-muted text-pretty">
@@ -440,7 +457,7 @@ export function Purchases() {
                 </p>
 
                 <div className="flex items-center justify-between border-t border-line pt-4">
-                  <span className="text-sm text-muted">{t('Total da compra', 'Purchase total')}</span>
+                  <span className="text-sm text-muted">{terms?t('Total do fornecedor','Supplier total'):t('Total da compra', 'Purchase total')}</span>
                   <span className="display num text-xl font-semibold">{total === null ? '—' : money(total)}</span>
                 </div>
                 {total === null && <p className="text-xs text-bad">{t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.')}</p>}

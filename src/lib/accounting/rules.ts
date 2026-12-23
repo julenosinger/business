@@ -78,6 +78,13 @@ const payableCreated: Rule = (d, ledger, amount) => {
   if (isUnsupportedCategory(str(d, 'category'))) return fail('unsupported_category')
   // Only explicit service fees take this route. The legacy generic fallback is
   // not a valid substitute for a missing/disabled fee account or a conflicting mapping.
+  if(d.payload.freightSource){
+    if(!str(d,'freightSource')||!str(d,'accountId')||str(d,'category')!=='Logística')return fail('missing_payload')
+    return ok(str(d,'description'),[
+      {subtype:d.payload.freightTransit===true?'freight_transit':'expense_freight',side:'debit',amount},
+      {subtype:'payable',side:'credit',amount}
+    ])
+  }
   const kind = d.payload.serviceFee
   if (kind !== undefined || d.payload.costCategory === 'fee') {
     if (!isServiceFee(kind) || d.payload.costCategory !== 'fee' || !str(d,'serviceCostId') || !str(d,'workOrderId') ||
@@ -114,9 +121,12 @@ const saleRecorded: Rule = (d, _l, amount) => {
   const where = settleIn(d)
   const cogs = bigPayload(d, 'cogsMinor')
   const services = bigPayload(d, 'serviceMinor')
-  if (where === null || cogs === null || services === null || services > amount) return fail('missing_payload')
+  const shipping=bigPayload(d,'shippingMinor')
+  if (where === null || cogs === null || services === null || shipping===null ||
+     (shipping>0n&&(d.payload.shippingRole!=='principal'||!str(d,'freightSource'))) || services+shipping > amount) return fail('missing_payload')
   const lines: LineSpec[] = [{ subtype: paidNow ? where : 'receivable', side: 'debit', amount }]
-  if (amount > services) lines.push({ subtype: 'revenue_sales', side: 'credit', amount: amount - services })
+  if (amount > services+shipping) lines.push({ subtype: 'revenue_sales', side: 'credit', amount: amount - services-shipping })
+  if (shipping > 0n) lines.push({ subtype:'revenue_other',side:'credit',amount:shipping,memo:'Frete cobrado / Delivery charge' })
   if (services > 0n) lines.push({ subtype: 'revenue_services', side: 'credit', amount: services })
   if (cogs > 0n) {
     lines.push({ subtype: 'cogs', side: 'debit', amount: cogs }, { subtype: 'inventory', side: 'credit', amount: cogs })
@@ -163,7 +173,13 @@ const purchaseRecorded: Rule = (d, _l, amount) => {
   if (where === null) return fail('missing_payload')
   const paidNow = d.payload.paidNow === true
   const advance = bigPayload(d, 'advanceMinor') ?? 0n
-  const lines: LineSpec[] = [{ subtype: 'inventory', side: 'debit', amount }]
+  const expense=bigPayload(d,'operatingFreightMinor')
+  const release=bigPayload(d,'releaseFreightMinor')
+  if(expense===null||release===null||expense>amount||(expense&&release)||((expense||release)&&!str(d,'freightSource')))return fail('missing_payload')
+  const lines: LineSpec[] = []
+  if(amount-expense+release>0n)lines.push({subtype:'inventory',side:'debit',amount:amount-expense+release})
+  if(expense)lines.push({subtype:'expense_freight',side:'debit',amount:expense})
+  if(release)lines.push({subtype:'freight_transit',side:'credit',amount:release})
   if (advance > 0n) lines.push({ subtype: 'supplier_advance', side: 'credit', amount: advance })
   if (amount > advance) lines.push({ subtype: paidNow ? where : 'payable', side: 'credit', amount: amount - advance })
   return ok('Compra de mercadorias', lines)

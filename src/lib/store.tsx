@@ -76,6 +76,8 @@ import * as fulfillment from './fulfillment'
 import * as receiving from './receiving'
 import * as carriers from './carriers'
 import * as freight from './freight'
+import {addExact,capital,exact,freightBill,invoiceFreight,issueLanded,prepareFreight,type FreightInput} from './trade-freight'
+import {postTrade,payFreight} from './freight-posting'
 import * as international from './international'
 import * as returns from './returns'
 import { buildDemoData } from './demo'
@@ -511,6 +513,7 @@ export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode;
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
 export interface SaleInput {
+  delivery?:FreightInput
   terms?: OrderTerms
   workOrderId?: string
   appointmentId?: string
@@ -525,7 +528,7 @@ export interface SaleInput {
 /** Resultado explícito do registro de venda. `accountId` presente quando a venda gera uma obrigação a receber. */
 export function saleIntent(input: SaleInput) {
   return JSON.stringify([input.method,input.customerId,input.workOrderId,input.appointmentId,input.dueDate,
-    input.items.map(i => [i.productId,i.serviceId,i.qty,i.price]), ...(input.terms ? [input.terms] : [])])
+    input.items.map(i => [i.productId,i.serviceId,i.qty,i.price]), ...(input.terms ? [input.terms] : []), ...(input.delivery?[{...input.delivery,files:input.delivery.files?.map(a=>a.id)}]:[])])
 }
 
 export type SaleResult = { ok: true; saleId: string; accountId?: string } | { ok: false }
@@ -573,6 +576,7 @@ export type GatewayChargeResult =
   | { ok: false; reason: 'not_found' | 'invalid_amount' | 'not_configured' | 'invalid_expiration' | 'conflict' }
 
 export interface PurchaseInput {
+  freight?:FreightInput
   supplierId?: string
   paidNow: boolean
   dueDate: string
@@ -666,6 +670,7 @@ export interface Store {
   recordSale: (input: SaleInput) => SaleResult
   cancelSale: (id: string) => void
   saveSupplierCostTable: (table: SupplierCostTable) => boolean
+  confirmInbound: (id:string,input:FreightInput)=>boolean
   recordPurchase: (input: PurchaseInput) => boolean
   addEmployee: (e: Omit<Employee, 'id'>) => SaveResult
   updateEmployee: (id: string, patch: Partial<Employee>) => SaveResult
@@ -861,7 +866,12 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       const out = op(dataRef.current, now)
       if (!out.ok) return out
       // Integra o estado já calculado (com autoPost) — sem reexecutar a operação.
-      apply(() => out.data)
+      const receipt=out.data.receipts[0]
+      if(receipt?.freightMinor!==undefined && receipt!==dataRef.current.receipts[0] && receipt.stockMode==='posted' && receipt.acquisitionValue){
+        const posted=autoPost(dataRef.current,out.data,{today:today(),now,actorId:actor()})
+        if(!posted.ledger.events.some(e=>e.type==='purchase.recorded'&&e.payload.receiptId===receipt.id&&billingJournal(posted.ledger,e)))return {ok:false,errors:['invalid_receipt']}
+        apply(()=>posted,false)
+      }else apply(() => out.data)
       return { ok: true, value: out.value }
     }
 
@@ -908,6 +918,15 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
     }
 
     // A linked payable cannot be marked paid unless the corresponding cash and GL legs commit together.
+    const settleFreight=(id:string,amount:number):false|void=>{
+      const d=dataRef.current
+      const posted=payFreight(d,id,amount,today(),ledgerCtx(d),cashLeg)
+      if(!posted){
+        toast.error(t('Confira o saldo e o período contábil. Frete não baixado.','Check balance and accounting period. Freight was not settled.'))
+        return false
+      }
+      replace(posted)
+    }
     const cashLeg:CashLeg = (d,id,amount,date)=>settle(d,id,amount,undefined,undefined,undefined,date)
     const settleLinked = (id:string,amount:number,instruction?: ExpenseInstruction): false | void => {
       const d=dataRef.current
@@ -1290,6 +1309,11 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       recordPurchaseCash: async (id,amount) => !!(await persistRecovery(data.ledger.orgId,current => {
         const a = current.accounts.find(a => a.id === id && a.source === 'purchase' && a.kind === 'payable')
         if (!a) return {next:current,value:false}
+        if(freightBill(current,id)){
+          if(JSON.stringify(data.accounts.find(v=>v.id===id))!==JSON.stringify(a))return {next:current,value:false}
+          const next=payFreight(current,id,amount??accountOutstanding(a),today(),ledgerCtx(current),cashLeg)
+          return {next:next??current,value:!!next}
+        }
         const change = settle(current,id,amount ?? accountOutstanding(a))
         const next = change === current ? current : autoPost(current,change,{today:today(),now:new Date().toISOString(),actorId:current.settings.owner || 'local-user'})
         return {next,value:next !== current}
@@ -1536,6 +1560,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
       settleAccount: (id, treasuryTx) => {
         const acc = data.accounts.find((a) => a.id === id)
         if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
+        if(!treasuryTx&&freightBill(dataRef.current,id))return settleFreight(id,accountOutstanding(acc))
         if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,accountOutstanding(acc))
         set((d) => settle(d, id, accountOutstanding(acc), treasuryTx))
       },
@@ -1551,6 +1576,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           toast.error(t('Valor acima do saldo em aberto. Pagamento recusado.', 'Amount exceeds the outstanding balance. Payment rejected.'))
           return linkedCost(dataRef.current,id) ? false : undefined
         }
+        if(!treasuryTx&&freightBill(dataRef.current,id))return settleFreight(id,amount)
         if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,amount)
         set((d) => settle(d, id, amount, treasuryTx))
       },
@@ -1792,6 +1818,19 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         undoable((d) => {
           const sale = d.sales.find((s) => s.id === id)
           if (!sale || sale.canceledAt) return d
+          if(sale.items.some(i=>i.landedBasis&&d.products.find(p=>p.id===i.productId)?.cost!==i.landedBasis.unit)){
+            toast.error(t('Custo médio alterado. Concilie a devolução antes de estornar.','Average cost changed. Reconcile this return before reversing.'))
+            return d
+          }
+          if(sale.delivery){
+            const shipment=d.shipments.find(s=>s.id===sale.delivery?.shipmentId)
+            if(!shipment||!['cancelled','ready'].includes(shipment.status)||shipment.fulfillment||sale.delivery.billId||
+               !sale.accountId||d.accounts.some(a=>a.id===sale.accountId&&(a.status==='paid'||a.settlements?.length))||
+               isDateClosed(d.ledger,today(),sale.environment??getNetwork())){
+              toast.error(t('Concilie entrega, recebimentos e conta de frete antes de estornar. Nada foi alterado.', 'Reconcile delivery, receipts and carrier bill before reversal. No records changed.'))
+              return d
+            }
+          }
           if(d.workOrders.some(o=>o.saleId===sale.id&&(o.reviews?.some(r=>r.decision==='linked')||o.advances?.length||
             d.accounts.some(a=>a.id===sale.accountId&&a.settlements?.length)))) {
             toast.error(t('Revise os recebimentos e o histórico antes de qualquer estorno.', 'Review receipts and history before reversing.'))
@@ -1816,6 +1855,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             ...d,
             ledger,
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
+            ...(sale.delivery?{shipments:d.shipments.map(s=>s.id===sale.delivery?.shipmentId&&s.status==='ready'
+              ?{...s,status:'cancelled' as const,updatedAt:new Date().toISOString(),events:[...s.events,logistics.event({kind:'status',at:new Date().toISOString(),toStatus:'cancelled',description:sale.id,actor:actor()})]}:s)}:{}),
             products: d.products.map((p) => {
               const it = restored.find((i) => i.productId === p.id)
               return it ? { ...p, stock: it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, it.qty) : p.stock + it.qty } : p
@@ -1941,8 +1982,18 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             const basis = costInCurrency(d, p, d.settings.currency, date)
             items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: basis?.unit ?? 0, ...(!basis ? { costPending: true as const } : basis.fxId ? {costFxId: basis.fxId} : {}), ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
+          if(!issueLanded(d,items,d.settings.currency)){
+            toast.error(t('Confira o custo e o saldo do estoque antes de vender.','Reconcile inventory cost and quantity before selling.'))
+            return d
+          }
           const costPending = items.some(item => item.costPending)
-          const terms=workOrder?checkoutTerms(d,workOrder,input.terms,date):null
+          const delivery=input.delivery&&prepareFreight(d,input.delivery,env,date)
+          if(typeof delivery==='string'){
+            toast.error(t('Revise o frete e o documento de entrega.', 'Check the charge and delivery document.'))
+            return d
+          }
+          const charge=BigInt(delivery?.charge??'0')
+          const terms=workOrder?checkoutTerms(d,workOrder,input.terms,date,charge):null
           if((input.terms&&!workOrder)||(workOrder&&(!terms ||
               ((terms.advanced>0n||input.terms?.receipt||input.terms?.installments) && input.method!=='prazo' && !(input.method==='usdc' && !input.terms?.receipt&&!input.terms?.installments&&terms.balance>0n))))){
             toast.error(t('Revise a cobrança, os adiantamentos e as parcelas.', 'Review billing, advances and installments.'))
@@ -1957,9 +2008,10 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               if (source?.description) item.description = source.description
             }
           }
-          const total = saleTotal(items, d.settings.currency)
+          const net = saleTotal(items, d.settings.currency)
+          const total=net===null||!charge?net:addExact(net,charge,d.settings.currency)
           const cogs = costPending ? 0 : merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
-          if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
+          if (total === null || cogs === null || (workOrder && net !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
           }
@@ -1971,7 +2023,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               const it = physical.find((i) => i.productId === p.id)
               return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
-            moves: [...physical.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
+            moves: [...physical.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder||delivery ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
           let accountId: string | undefined
           // USDC e a prazo geram uma OBRIGAÇÃO a receber (não caixa imediato). USDC aguarda a Treasury confirmar o recebimento.
@@ -2001,7 +2053,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               ...d.entries,
             ]
           }
-          const sale: Sale = { ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId, intentPayload: saleIntent(input) } : {}) }
+          const sale: Sale = { ...(delivery?{delivery}:{}), ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId, intentPayload: saleIntent(input) } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
             next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId,
@@ -2013,7 +2065,11 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           }
           next.sales = [sale, ...d.sales]
           const ctx=ledgerCtx(d)
-          let posted=autoPost(d,next,{today:date,actorId:ctx.actor.id,now:ctx.now})
+          let posted=delivery?postTrade(d,next,sale,delivery,ctx,cashLeg):autoPost(d,next,{today:date,actorId:ctx.actor.id,now:ctx.now})
+          if(!posted){
+            toast.error(t('Frete não contabilizado. Verifique contas e período. Venda não registrada.', 'Freight posting failed. Check accounts and period. Sale not saved.'))
+            return d
+          }
           if(workOrder){
             const event=posted.ledger.events.find(e=>e.type==='sale.recorded'&&e.source.recordId===saleId&&e.environment===env)
             if(!event||!billingJournal(posted.ledger,event))return d
@@ -2058,11 +2114,28 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
         replace({ ...d, supplierCostTables: tables })
         return true
       },
+      confirmInbound:(id,input)=>{
+        const d=dataRef.current
+        const env=getNetwork()
+        const p=d.purchases.find(r=>r.id===id&&r.environment===env)
+        const old=p?.inbound
+        if(!p?.awaitsReceipt||p.stockPosted||!old?.terms.deferred||old.id!==input.id||old.org!==d.ledger.orgId||
+          old.terms.currency!==input.currency||input.deferred||d.receipts.some(r=>r.purchaseId===p.id)||
+          !d.shipments.some(s=>s.tradeFreightId===old.id&&s.id===old.shipmentId&&s.status==='ready'&&s.orderRef?.id===p.id))return false
+        const f=prepareFreight({...d,purchases:d.purchases.filter(r=>r!==p)},input,env,today(),{lines:p.items,supplier:p.supplierName})
+        if(typeof f==='string'||invoiceFreight(f))return false
+        f.review={proposal:old.terms,at:today(),by:actor()}
+        const updated={...p,inbound:f}
+        const result=postTrade(d,{...d,purchases:d.purchases.map(v=>v===p?updated:v)},updated,f,ledgerCtx(d),cashLeg)
+        if(!result)return false
+        replace(result)
+        return true
+      },
       recordPurchase: (input) => {
         const env = getNetwork()
         let recorded = false
         // Validação e mutação DENTRO do updater (estado autoritativo) — nada de snapshot desatualizado.
-        set((d) => {
+        apply((d) => {
           // Idempotência por intenção: a mesma chave não gera duas compras.
           if (input.intentId && d.purchases.some((p) => p.intentId === input.intentId)) {
             toast.error(t('Operação já registrada.', 'Operation already recorded.'))
@@ -2102,21 +2175,40 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
           }
           const date = today()
           const now = new Date().toISOString()
-          const total = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
+          const base = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
+          const inbound=input.freight&&prepareFreight(d,input.freight,env,date,{lines:input.items,supplier:supplier?.name??''})
+          if(typeof inbound==='string'){
+            toast.error(t('Revise o frete, a alocação e o documento.','Review freight, allocation and document.'))
+            return d
+          }
+          const total=base===null||!inbound?base:addExact(base,invoiceFreight(inbound),d.settings.currency)
           if (total === null) {
             toast.error(t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.'))
             return d
           }
+          if(capital(inbound)&&input.items.some(i=>{
+            const p=products.get(i.productId)!
+            return p.stock>0&&!costInCurrency(d,p,d.settings.currency,date)
+          })){
+            toast.error(t('Concilie a moeda do estoque anterior antes de incorporar o frete.', 'Reconcile existing stock currency before capitalizing freight.'))
+            return d
+          }
           const name = supplier?.name ?? t('Fornecedor avulso', 'One-off supplier')
           const awaiting = !!input.awaitReceipt
+          if(inbound?.terms.deferred&&!awaiting)return d
           const purchaseId = receiving.nextPurchaseId(d.purchases)
           // Consolida produtos repetidos: soma quantidade e valor total por produto (integridade do estoque/custo).
           const consolidated = new Map<string, { qty: number; value: number }>()
-          for (const it of input.items) {
+          for (const [index,it] of input.items.entries()) {
             const cur = consolidated.get(it.productId) ?? { qty: 0, value: 0 }
             cur.qty = products.get(it.productId)?.saleByWeight ? adjustWeightStock(cur.qty, it.qty) : cur.qty + it.qty
             const amount = purchaseMoneyLine(it)
-            cur.value += amount.quantity * amount.unitValue
+            const share=inbound?.shares?.[index]
+            if(share){
+              const sum=addExact(cur.value,BigInt(share.goods)+(capital(inbound)?BigInt(share.freight):0n),d.settings.currency)
+              if(sum===null||exact(BigInt(share.goods)+BigInt(share.freight),d.settings.currency)===null)return d
+              cur.value=sum
+            }else cur.value += amount.quantity * amount.unitValue
             consolidated.set(it.productId, cur)
           }
           const purchaseItems = input.items.map((i) => {
@@ -2157,7 +2249,8 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
             moves: awaiting
               ? d.moves
               : [
-                  ...input.items.map((i) => ({ id: uid(), purchaseId, productId: i.productId, kind: 'in' as const, qty: i.qty, date, note: t(`Compra de ${name}`, `Purchase from ${name}`), environment: env })),
+                  ...input.items.map((i,k) => ({ id: uid(), purchaseId,
+                    ...(inbound?.shares?{freightMinor:inbound.shares[k].freight,costAddedMinor:capital(inbound)?inbound.shares[k].freight:'0'}:{}), productId: i.productId, kind: 'in' as const, qty: i.qty, date, note: t(`Compra de ${name}`, `Purchase from ${name}`), environment: env })),
                   ...d.moves,
                 ],
             purchases: [
@@ -2167,6 +2260,7 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
                 supplierId: supplier?.id,
                 supplierName: name,
                 items: purchaseItems,
+                ...(inbound?{inbound}:{}),
                 total,
                 currency: d.settings.currency,
                 stockPosted: !awaiting,
@@ -2183,9 +2277,18 @@ export function storeCommands(data: AppData, dataRef: {current: AppData}, replac
               ? [receiving.awaitingReceiptShipment(d, { id: purchaseId, supplierName: name, items: purchaseItems, total }, now, env), ...d.shipments]
               : d.shipments,
           }
+          if(inbound){
+            const posted=postTrade(d,next,next.purchases[0],inbound,ledgerCtx(d),cashLeg)
+            if(!posted){
+              toast.error(t('Falha na contabilização. Revise o período e o plano de contas. Compra não registrada.','Posting failed. Check period and chart. Purchase not saved.'))
+              return d
+            }
+            recorded=true
+            return posted
+          }
           recorded = true
           return next
-        })
+        },!input.freight)
         return recorded
       },
       addEmployee: (e) => {

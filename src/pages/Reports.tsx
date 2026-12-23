@@ -10,6 +10,7 @@ import { BarChart3, Download, FileSpreadsheet, LineChart, PieChart, PiggyBank, P
 import { AreaChart, Bar, C, Donut } from '@/components/charts'
 import { Button, Empty } from '@/components/ui'
 import { KpiTile } from '@/components/ds/KpiTile'
+import {FreightReport} from '@/components/FreightTrace'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
@@ -85,6 +86,7 @@ export function Reports() {
       />
 
       <CashFlowDetails data={data} period={period} />
+      <FreightReport period={period}/>
       <ServiceReport key={network + range} period={period} />
       <div>
         <h2 className="font-semibold">{t('Indicadores gerais da empresa', 'Company indicators')}</h2>

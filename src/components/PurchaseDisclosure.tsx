@@ -1,3 +1,4 @@
+import {FreightTrace} from './FreightTrace'
 import { useState } from 'react'
 import { t } from '@/lib/i18n'
 import { useCommittedStore } from '@/lib/committed-store'
@@ -42,6 +43,7 @@ export function PurchaseDisclosure({ purchase: p }: { purchase?: PurchaseRef }) 
             <p>
               {t('Compra', 'Purchase')} {p.id} · {t('Documento', 'Document')} {(a && a.documentNumber) || unknown}
             </p>
+            <FreightTrace f={p.inbound}/>
             <ul className="divide-y divide-line">
               {p.items.map((i, index) => (
                 <li key={index} className="py-1">

@@ -9,6 +9,7 @@ import { validAllocations } from './service-realization'
 import { billing } from './service-billing'
 import { proven, activeCosts, type ServiceCost } from './service-costs'
 import { saleBreakdown } from './sale-pricing'
+import {deliveryCost,customerCharge} from './trade-freight'
 import { saleProof } from './sale-trace'
 import { estimatedStock, soldInventory, inventoryOverlap } from './service-stock'
 import { expenseStatus, payments } from './service-payments'
@@ -106,7 +107,10 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const quoteValues = quotation(o.items, o.currency, o.total)
   const lines = quoteValues && saleBreakdown(o.items, o.currency)
   const approved = lines ? o.items.reduce((n, i, k) => n + (i.serviceId ? lines.subtotals[k] : 0n), 0n) : null
-  const product = proof && valid ? proof.total - proof.services : null
+  const shipping=sale&&proof&&valid?customerCharge(sale):0n
+  const delivery=sale?deliveryCost(d,sale):0n
+  const bill=sale?.delivery?.billId&&d.accounts.find(a=>a.id===sale.delivery?.billId&&a.environment===o.environment)
+  const product = proof && valid ? proof.total - proof.services - shipping : null
   const hasProducts = o.items.some((i) => i.productId)
   const hasServices = o.items.some((i) => i.serviceId)
   const stockEstimate = scoped && hasProducts ? estimatedStock(d, o) : undefined
@@ -147,17 +151,20 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
   const groups = Array.from(new Set([o.currency, ...costs.map((r) => r.currency)])).map((currency) => {
     const rows = costs.filter((r) => r.currency === currency)
     const bills = rows.filter((r) => r.accountId).map((r) => expenseStatus(d, o, r))
-    if (currency === o.currency) bills.push(...purchases.bills)
+    if (currency === o.currency){
+      bills.push(...purchases.bills)
+      if(bill)bills.push(payments(d,bill))
+    }
     const total = (key: 'admin' | 'open' | 'external') =>
       intact && bills.every((p) => p !== null) ? bills.reduce((sum, p) => sum + p[key], 0n) : null
     return {
       currency,
       actual:
-        !intact || overlap.pending.size || (currency === o.currency && hasProducts && productCost === null)
+        !intact || overlap.pending.size || (currency===o.currency&&delivery===null) || (currency === o.currency && hasProducts && productCost === null)
           ? null
           : rows.reduce(
               (sum, r) => (overlap.excluded.has(r.id) ? sum : sum + BigInt(r.amountMinor)),
-              currency === o.currency ? (productCost ?? 0n) : 0n,
+              currency === o.currency ? (productCost ?? 0n)+(delivery??0n) : 0n,
             ),
       paid: total('admin'),
       pending: total('open'),
@@ -175,7 +182,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       ? null
       : stockPlan + (estimated ?? 0n)
   const expected = estimate !== null && net !== null ? net - estimate : null
-  const totalCost = !hasProducts || warranty
+  const originalCost = !hasProducts || warranty
     ? (!intact || mixed || !valid ? null : actual)
     : !intact ||
         !valid ||
@@ -185,13 +192,15 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
         (allocated.length && actual === null)
       ? null
       : productCost + (actual ?? 0n)
+  const totalCost=delivery===null?null:originalCost!==null?originalCost+delivery:
+    (!hasProducts&&!!delivery&&intact&&valid&&!allocated.length&&!overlap.pending.size?delivery:null)
   const pendingDraft = o.costing?.rows.some((r) => r.actual && r.state === 'draft')
   const complete = hasProducts
     ? totalCost !== null &&
       o.status === 'completed' &&
       !pendingDraft && (!warranty||!o.items.some(i=>i.productId&&pendingWarranty(o,i)!==0)) &&
       (reviewed || (!hasServices && !costs.length && !estimates.length))
-    : profit !== null
+    : profit !== null && totalCost!==null
   const result = revenue !== null && totalCost !== null ? revenue - totalCost : null
   const orderProfit = complete ? result : null
   // Partition the very same eligible rows used in the order totals. A payable is
@@ -221,6 +230,7 @@ export function servicePerformance(d: AppData, o: WorkOrder) {
       : []
   })
   const consolidated = {
+    shipping,delivery,
     revenue,
     estimate,
     expected,

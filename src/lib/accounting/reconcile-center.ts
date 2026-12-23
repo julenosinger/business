@@ -213,6 +213,7 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       const supplementalEntry = supplement && activeJournal(ledger,supplement)
       const documented = supplementalEntry ? journalNet(ledger,supplementalEntry,'cogs') : 0n
       const offset = supplementalEntry ? journalNet(ledger,supplementalEntry,'inventory') : 0n
+      const shipping = BigInt(s.delivery?.charge??'0')
       const serviceMinor = ev.payload.serviceMinor
       const services = serviceMinor === undefined ? 0n : typeof serviceMinor === 'string' && /^\d+$/.test(serviceMinor) ? BigInt(serviceMinor) : null
       const account = data.accounts.find((a) => a.id === s.accountId)
@@ -222,9 +223,11 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
       else if (s.canceledAt && entry) add({ ...base, currency, refs, state: 'review', reason: 'sale_canceled_unreversed' })
       else if (s.canceledAt && original?.journalEntryId && isReversed(ledger, original.journalEntryId)) add({ ...base, currency, refs, state: 'matched', reason: 'corrected' })
       else if (!entry) add({ ...base, currency, refs, state: 'review', reason: 'event_rejected' })
-      else if (amount === null || cost === null || services === null || services > amount || ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
+      else if (amount === null || cost === null || services === null || services+shipping > amount ||
+        (s.delivery&&(ev.payload.freightSource!==s.delivery.id||ev.payload.shippingMinor!==s.delivery.charge||s.delivery.org!==ledger.orgId)) ||
+        ev.amountMinor !== amount.toString() || ev.environment !== s.environment ||
         (onAccount ? !account || account.kind !== 'receivable' || account.amount !== s.total || (account.currency && account.currency !== currency) || entry.links.accountId !== account.id : !cash) ||
-        journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== services - amount || journalNet(ledger, entry, 'revenue_services') !== -services ||
+        journalNet(ledger, entry, onAccount ? 'receivable' : 'cash') !== amount || journalNet(ledger, entry, 'revenue_sales') !== services + shipping - amount || journalNet(ledger,entry,'revenue_other')!==-shipping || journalNet(ledger, entry, 'revenue_services') !== -services ||
         documented === null || offset === null || (s.cogsRecoveryId && !supplementalEntry) || journalNet(ledger, entry, 'cogs') !== cost - documented || journalNet(ledger, entry, 'inventory') !== -cost - offset) {
         add({ ...base, currency, refs, state: 'mismatch', reason: 'economic_mismatch' })
       } else if (!s.cogsStatus) add({ ...base, currency, refs, state: 'matched', reason: ev.payload.correctsEntryId ? 'corrected' : 'ok' })
@@ -253,12 +256,23 @@ export function buildReconciliation(data: AppData, openings = openingCandidates(
         const payable = journalNet(ledger, entry, 'payable')
         const advance = journalNet(ledger, entry, 'supplier_advance')
         const cash = journalNet(ledger, entry, 'cash')
-        if (inventory === null || payable === null || advance === null || cash === null || inventory.toString() !== r.amountMinor ||
-          (account ? entry.links.accountId !== account.id || payable + advance !== -inventory : !entry.links.cashEntryId || cash !== -inventory)) return false
-        value += inventory
+        const f=p.inbound
+        const part=f ? (r.payload.receiptId?receipts.find(v=>v.id===r.payload.receiptId)?.freightMinor:f.cost):'0'
+        if(part===undefined||inventory===null||payable===null||advance===null||cash===null)return false
+        const supplier=f?.terms.provider==='supplier'&&f.terms.payment!=='existing'
+        const exp=supplier&&f?.terms.treatment==='expense'?BigInt(part):0n
+        const transit=!supplier&&f?.terms.treatment==='inventory'?BigInt(part):0n
+        const invoice=inventory+exp-transit
+        if((f&&(f.org!==ledger.orgId||r.payload.freightSource!==f.id||journalNet(ledger,entry,'expense_freight')!==exp||journalNet(ledger,entry,'freight_transit')!==-transit))||
+          invoice.toString()!==r.amountMinor||
+          (account?entry.links.accountId!==account.id||payable+advance!==-invoice:!entry.links.cashEntryId||cash!==-invoice))return false
+        value+=invoice
         return true
       })
-      const matches = valid && value === fromNumber(expected, ev.currency)
+      const matches = valid && (p.inbound&&receipts.length
+        ?receipts.every(v=>v.acquisitionValue!==undefined&&fromNumber(v.acquisitionValue,ev.currency)!==null)&&
+          value===receipts.reduce((n,v)=>n+fromNumber(v.acquisitionValue!,ev.currency)!,0n)
+        :value === fromNumber(expected, ev.currency))
       if (p.awaitsReceipt && (p.receivedQty ?? 0) >= p.items.reduce((sum, i) => sum + i.qty, 0) && account) {
         const remaining = ledger.events.filter((e) => e.payload.accountId === account.id && e.environment === p.environment && e.currency === ev.currency)
           .reduce((sum, e) => { const j = activeJournal(ledger, e); return sum + (j ? journalNet(ledger, j, 'supplier_advance') ?? 0n : 0n) }, 0n)

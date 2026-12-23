@@ -1,5 +1,5 @@
 import { reportingContext, projection, include, displayMinor, type FxLine } from '../reporting-fx'
-import { CAT_PAYROLL } from '../types'
+import { CAT_PAYROLL, CAT_LOGISTICS } from '../types'
 import { journalNet } from './obligations'
 import { toDisplayNumber } from './money'
 import { sumAmounts } from '../costing'
@@ -23,6 +23,11 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
   const ctx = reportingContext(data), expenseLines = projection(currency), incomeLines = projection(currency)
   let otherIncome = 0n
   const fees = new Map(data.ledger.fees.filter((f) => f.evidenceKind && f.status === 'confirmed').map((f) => [f.id, f]))
+  // The cash book includes every carrier payment. Only documentary expense
+  // recognition belongs in profit. Capitalized freight reaches profit through COGS.
+  const freightBills=new Set<string>()
+  for(const doc of [...data.purchases.map(p=>p.inbound),...data.sales.map(s=>s.delivery)])
+    if(doc?.billId&&doc.org===data.ledger.orgId)freightBills.add(doc.billId)
   const original = new Map(
     data.ledger.events
       .filter((e) => e.journalEntryId && e.orgId === data.ledger.orgId)
@@ -37,6 +42,19 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
       !inPeriod(entry.accountingDate, p)
     )
       continue
+    if ((event.type==='purchase.recorded'||event.type==='payable.created')&&
+        typeof event.payload.accountId==='string'&&freightBills.has(event.payload.accountId)) {
+      const amount=journalNet(data.ledger,entry,'expense_freight')
+      if(amount){
+        const line=ctx.convert(entry.id,entry.accountingDate,{currency:entry.currency,refs:[event.id,entry.id]},amount)
+        include(expenseLines,line)
+        if(line.converted===null){
+          incompleteCategories.add(CAT_LOGISTICS)
+          missingFx.set(entry.currency,(missingFx.get(entry.currency)??0n)+amount)
+        }else totals.set(CAT_LOGISTICS,(totals.get(CAT_LOGISTICS)??0n)+line.converted)
+      }
+      continue
+    }
     const fee = event.type === 'fee.confirmed' && fees.get(String(event.payload.feeRecord))
     const income =
       event.type === 'adjustment' &&
@@ -71,11 +89,12 @@ function treasuryResult(data: AppData, p: Period, network: NetworkId) {
   const salaries = new Set(data.accounts.filter(a=>a.source==='payroll' && a.environment===network &&
     (accrued.has(a.id) || data.treasuryOps.some(o=>o.accountId===a.id))).map(a=>a.id))
   for (const e of data.entries) {
-    if(e.sourceKind!=='account' || !e.sourceId || !salaries.has(e.sourceId) || e.environment!==network ||
-      e.type!=='out' || e.category!==CAT_PAYROLL || !inPeriod(e.date,p)) continue
+    if(e.sourceKind!=='account'||!e.sourceId||e.environment!==network||e.type!=='out'||!inPeriod(e.date,p))continue
+    const payroll=e.category===CAT_PAYROLL&&salaries.has(e.sourceId)
+    if(!payroll&&!(e.category===CAT_LOGISTICS&&freightBills.has(e.sourceId)))continue
     const line=ctx.convert(e.id,e.date,ctx.entrySource(e),-e.amount)
     include(expenseLines,line)
-    if(line.converted!==null) totals.set(CAT_PAYROLL,(totals.get(CAT_PAYROLL) ?? 0n)+line.converted)
+    if(line.converted!==null) totals.set(e.category,(totals.get(e.category) ?? 0n)+line.converted)
   }
   const expense = toDisplayNumber(
     [...totals.values()].reduce((a, b) => a + b, 0n),

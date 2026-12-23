@@ -14,6 +14,7 @@ export type AccountSubtype =
   | 'inventory'
   | 'customer_advance'
   | 'supplier_advance'
+  | 'freight_transit'
   | 'unallocated_receipt'
   | 'customer_refund'
   | 'payable'

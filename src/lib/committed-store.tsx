@@ -1,3 +1,4 @@
+import {freightBill} from './trade-freight'
 import type { ReceiptIntent } from './admin-receipts'
 import { erpApproval } from './enterprise/erp-approval'
 import { impact } from './enterprise/impact'
@@ -90,7 +91,7 @@ export async function executeCommand<K extends Command>(
         const linked = action.kind==='referenceStock' && order(base.data)?.costing?.audit.some(h=>h.action==='referenceStock' && h.id===action.id)
         if (!replay && !classified && !linked && JSON.stringify(order(view.data))!==JSON.stringify(order(base.data))) return 'stale' as Awaited<ReturnType<Store[K]>>
       }
-      if ((name==='settleAccount'||name==='settleAccountPartial') && base.data.workOrders.some(o=>o.costing?.rows.some(r=>r.accountId===args[0]&&r.state==='posted'))) {
+      if ((name==='settleAccount'||name==='settleAccountPartial') && (typeof args[0]==="string"&&freightBill(base.data,args[0])||base.data.workOrders.some(o=>o.costing?.rows.some(r=>r.accountId===args[0]&&r.state==='posted')))) {
         const bill=(d:AppData)=>d.accounts.find(a=>a.id===args[0])
         if(JSON.stringify(bill(view.data))!==JSON.stringify(bill(base.data))) throw new RevisionConflict('stale_snapshot')
       }

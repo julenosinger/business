@@ -66,6 +66,7 @@ export const canTransition = (from: ShipmentStatus, to: ShipmentStatus): boolean
 export const nextStatuses = (from: ShipmentStatus): readonly ShipmentStatus[] => TRANSITIONS[from]
 
 export type ErrorCode =
+  | 'freight_review'
   | 'not_found'
   | 'not_allowed'
   | 'locked'
@@ -328,6 +329,8 @@ export function updateShipment(d: AppData, id: string, input: ShipmentInput, now
   const { errors, value } = normalizeInput(d, { ...input, direction: cur.direction }, cur.id)
   if (errors.length) return fail(...errors)
   // O custo já foi lançado em contas a pagar: alterar o frete aqui deixaria os dois valores diferentes.
+  if(cur.tradeFreightId && (value.currency!==cur.currency||value.orderRef?.id!==cur.orderRef?.id||
+     value.orderRef?.kind!==cur.orderRef?.kind||value.carrierId!==cur.carrierId||value.carrier!==cur.carrier))return fail('freight_posted')
   if (value.freightCost !== cur.freightCost && isFreightPosted(d, cur)) return fail('freight_posted')
 
   const changed = FIELD_KEYS.filter((k) => {
@@ -483,7 +486,10 @@ export function removeDraft(d: AppData, id: string): Outcome<{ id: string }> {
 // ---------- Leituras e indicadores ----------
 
 /** O custo de frete já virou uma conta a pagar que ainda existe. */
-export const isFreightPosted = (d: AppData, s: Shipment): boolean => !!s.freight?.postedAccountId && d.accounts.some((a) => a.id === s.freight?.postedAccountId)
+export const isFreightPosted = (d: AppData, s: Shipment): boolean =>
+  !!s.tradeFreightId || !!(s.orderRef?.id && (s.orderRef.kind==='purchase'
+    ?d.purchases.some(p=>p.id===s.orderRef?.id&&p.inbound)
+    :d.sales.some(sale=>sale.id===s.orderRef?.id&&sale.delivery))) || !!s.freight?.postedAccountId && d.accounts.some((a) => a.id === s.freight?.postedAccountId)
 
 export const isLocked = (s: Shipment): boolean => LOCKED_STATUSES.includes(s.status)
 
@@ -573,16 +579,21 @@ export interface FreightBreakdown {
 }
 
 /** Soma de frete por moeda e por transportadora (moedas nunca são misturadas). Valores zerados não entram. */
+import {fromNumber,toDisplayNumber} from './accounting/money'
+export function sumShipping(a:number,b:number,c:Shipment['currency']){
+  const x=fromNumber(a,c),y=fromNumber(b,c)
+  return x===null||y===null?round2(a+b):toDisplayNumber(x+y,c)
+}
 export function freightBreakdown(set: readonly Shipment[]): FreightBreakdown {
   const byCurrency: Record<string, number> = {}
   const carriers = new Map<string, { carrier: string; currency: string; total: number; count: number }>()
   for (const s of set) {
     if (s.freightCost <= 0) continue
-    byCurrency[s.currency] = round2((byCurrency[s.currency] ?? 0) + s.freightCost)
+    byCurrency[s.currency] = sumShipping(byCurrency[s.currency]??0,s.freightCost,s.currency)
     const name = s.carrier || ''
     const k = `${name}|${s.currency}`
     const cur = carriers.get(k) ?? { carrier: name, currency: s.currency, total: 0, count: 0 }
-    carriers.set(k, { ...cur, total: round2(cur.total + s.freightCost), count: cur.count + 1 })
+    carriers.set(k, { ...cur, total: sumShipping(cur.total,s.freightCost,s.currency), count: cur.count + 1 })
   }
   return { byCurrency, byCarrier: [...carriers.values()].sort((a, b) => b.total - a.total) }
 }

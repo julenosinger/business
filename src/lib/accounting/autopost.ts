@@ -107,7 +107,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       if (!old) {
         // Vínculo determinístico (ID + ambiente): a entrada de caixa da venda carrega sourceKind/sourceId.
         const cashEntryId = !s.accountId ? claim((e) => e.sourceKind === 'sale' && e.sourceId === s.id && e.environment === s.environment && e.type === 'in' && e.amount === s.total) : undefined
-        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, cogsStatus: s.cogsStatus, items: s.items, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
+        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, cogsStatus: s.cogsStatus, delivery:s.delivery, items: s.items, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
         if (res.ok) post({ ...res.draft, environment: s.environment, payload: { ...res.draft.payload, saleId: s.id, ...(s.workOrderId ? { workOrderId:s.workOrderId,customerId:str(s.customerId) } : {}), cashEntryId: str(cashEntryId), accountId: str(s.accountId) } })
       } else if (!old.canceledAt && s.canceledAt) {
         const ev = ledger.events.find((e) => e.type === 'sale.recorded' && e.source.recordId === s.id && e.environment === s.environment && activeJournal(ledger, e))
@@ -156,10 +156,16 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       for (const acquisition of acquisitions) {
         const res = purchaseEvent(ledger, { id: p.id, ...acquisition, paidNow: !account, stockPosted: true }, acctCurrency)
         if (!res.ok) continue
+        const freight = p.inbound
+        const share = acquisition.receiptId ? receipts.find(r=>r.id===acquisition.receiptId)?.freightMinor : freight?.cost
+        const supplier = freight?.terms.provider==='supplier' && freight.terms.payment!=='existing'
         const sameFirst = original?.payload.receiptId === acquisition.receiptId
         const key = original && !sameFirst ? `purchase:${p.id}:receipt:${acquisition.receiptId}` : originalKey
         post({ ...res.draft, occurredAt: acquisition.occurredAt ?? opts.now, idempotencyKey: key, environment: p.environment, payload: {
-          ...res.draft.payload, purchaseId: p.id, cashEntryId: str(cashEntryId), accountId: str(account?.id),
+          ...res.draft.payload, purchaseId: p.id,
+          ...(freight ? {freightSource:freight.id,
+            ...(supplier && freight.terms.treatment==='expense'?{operatingFreightMinor:share??null}:{}),
+            ...(!supplier && freight.terms.treatment==='inventory'?{releaseFreightMinor:share??null}:{})}:{}), cashEntryId: str(cashEntryId), accountId: str(account?.id),
           ...(acquisition.receiptId ? { receiptId: acquisition.receiptId } : {}),
         } })
       }
@@ -195,7 +201,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           accountingDate: opts.today,
           currency: acctCurrency,
           amountMinor,
-          payload: { accountId: a.id, category: a.category, description: a.description.slice(0, 120), revision: rev },
+          payload: { accountId: a.id, ...(a.freightSource?{freightSource:a.freightSource,freightTransit:!!a.freightTransit}:{}), category: a.category, description: a.description.slice(0, 120), revision: rev },
           confirmation: 'confirmed',
           environment: a.environment,
         }, opts.now),

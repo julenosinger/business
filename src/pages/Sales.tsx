@@ -1,3 +1,5 @@
+import {FreightFields} from '@/components/FreightFields'
+import {addExact,prepareFreight,saleDirect,type FreightInput} from '@/lib/trade-freight'
 import { LinePurpose } from '@/components/MaterialRoles'
 import { QuoteBreakdown } from '@/components/Quotation'
 import { BillingFields, billingLabel, orderTerms, emptyPlan, remaining } from '@/components/ServiceBilling'
@@ -84,6 +86,8 @@ export function Sales() {
   const [customerId, setCustomerId] = useState('')
   const [appointmentId, setAppointmentId] = useState<string>()
   const [plan,setPlan]=useState(emptyPlan)
+  const [attaching,setAttaching]=useState(false)
+  const [delivery,setDelivery]=useState<FreightInput>()
   const [workOrderId, setWorkOrderId] = useState<string>()
   const [method, setMethod] = useState<PayMethod>('pix')
   const [dueDate, setDueDate] = useState(addDays(today(), 30))
@@ -107,6 +111,7 @@ export function Sales() {
     if (profileIntent.kind === 'work-order') {
       const target = data.workOrders.find(item => item.id === profileIntent.workOrderId && item.environment === network)
       if (target?.status === 'completed' && !target.saleId) {
+        setDelivery(undefined)
         setWorkOrderId(target.id)
         setPlan(emptyPlan())
         setDueDate(addDays(today(),30))
@@ -125,12 +130,13 @@ export function Sales() {
         toast.error(t('Revise a moeda do serviço e do PDV.', 'Check service and POS currencies.'))
       } else if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
         setAppointmentId(target.id)
-        setWorkOrderId(undefined)
+        setDelivery(undefined);setWorkOrderId(undefined)
         setCustomerId(target.customerId)
         setCart({ [service.key]: 1 })
         setDrafts({})
         setPriceMode('retail')
         setCatalogTab('services')
+        setDelivery(undefined)
         setIntentId('appointment:' + target.id)
       }
     } else if (profileIntent.kind === 'sale') {
@@ -163,16 +169,20 @@ export function Sales() {
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
   const status=workOrder&&orderBilling(data,workOrder)
-  const netDue=status?.due
+  const freight=delivery&&prepareFreight(data,delivery,network,today())
+  const blocked=attaching||typeof freight==='string'
+  const shipping=BigInt((!blocked&&freight?.charge)||'0')
+  const netDue=status?.due==null?status?.due:status.due+shipping
+  const invoiceOrder=workOrder&&shipping?{...workOrder,total:addExact(workOrder.total,shipping,workOrder.currency)??NaN}:workOrder
   const prepaid=!!status?.advanced
-  const orderPlan=workOrder&&method==='prazo'?orderTerms(workOrder,plan,dueDate):undefined
-  const orderDue = workOrder && method === 'prazo' ? remaining(workOrder, plan) : netDue
+  const orderPlan=invoiceOrder&&method==='prazo'?orderTerms(invoiceOrder,plan,dueDate):undefined
+  const orderDue = invoiceOrder && method === 'prazo' ? remaining(invoiceOrder, plan) : netDue
   const showDue = workOrder && (prepaid || (method==='prazo' && plan.now))
   const workOrderUnavailable = workOrderId !== undefined && (!workOrder || !!workOrder.noCharge || workOrder.status !== 'completed' ||
     status?.state!=='unbilled'||workOrder.customerId!==customerId || orderPlan===null || !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
     !customers.some(item => item.id === workOrder.customerId))
   const breakdown = saleBreakdown(lines, data.settings.currency)
-  const total = breakdown?.total ?? null
+  const total = !breakdown?null:shipping?addExact(breakdown.total,shipping,data.settings.currency):breakdown.total
   const formattedTotal = total === null ? '—' : money(total)
   const changedCart = !workOrderId && lines.length !== Object.keys(cart).length
   const overStock = changedCart || lines.some(l => (workOrder ? lines.filter(v=>v.p.key===l.p.key).reduce((s,v)=>s+v.qty,0) : l.qty)>l.p.stock)
@@ -197,6 +207,10 @@ export function Sales() {
     const order = data.workOrders.find(
       (o) => o.environment === network && o.saleId === s.id && (!s.workOrderId || s.workOrderId === o.id),
     )
+    if(!order&&s.delivery&&s.currency&&!s.workOrderId){
+      const result=saleDirect(data,s)
+      return result===null?t('Resultado provisório','Provisional result'):formatMinorCurrency(result,s.currency)
+    }
     if (!order)
       return s.workOrderId
         ? t('Em conferência', 'Under review')
@@ -298,9 +312,10 @@ export function Sales() {
   }
 
   const finish = async () => {
-    if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
+    if (blocked || lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
     const collectRemainder=prepaid && method!=='prazo' && method!=='usdc'
     const input: SaleInput = {
+      ...(delivery?{delivery}:{}),
       ...(orderPlan ? {terms:orderPlan} : prepaid && status?.advanced ? {terms:{expectedAdvance:String(status.advanced),
        ...(collectRemainder && netDue?{receipt:{date:today(),method,amountMinor:String(netDue),reference:'POS-'+workOrderId}}:{})}}:{}),
       appointmentId,
@@ -337,7 +352,7 @@ export function Sales() {
     setDrafts({})
     setCustomerId('')
     setAppointmentId(undefined)
-    setWorkOrderId(undefined)
+    setDelivery(undefined);setWorkOrderId(undefined)
     setIntentId(crypto.randomUUID())
     if(netDue===0n || (orderPlan?.receipt&&netDue===BigInt(orderPlan.receipt.amountMinor)))toast.success(t('Venda registrada e saldo quitado.', 'Sale recorded and balance settled.'))
     else if (method === 'usdc' && result.accountId) {
@@ -347,7 +362,7 @@ export function Sales() {
     } else if (method === 'prazo') {
       toast.success(t('Venda registrada como conta a receber.', 'Sale recorded as a receivable.'))
     } else {
-      toast.success(t('Venda registrada e pagamento confirmado.', 'Sale recorded and payment confirmed.'))
+      toast.success(t('Venda e recebimento administrativo registrados.', 'Sale and administrative receipt recorded.'))
     }
   }
 
@@ -589,6 +604,7 @@ export function Sales() {
               <Badge tone="accent">{appointment?.serviceName ?? t('Atendimento indisponível', 'Appointment unavailable')}</Badge>
               <Button small variant="ghost" onClick={() => {
                 setAppointmentId(undefined)
+                setDelivery(undefined)
                 setCart({})
                 setDrafts({})
                 setCustomerId('')
@@ -617,7 +633,8 @@ export function Sales() {
               <span className="label mb-1.5 block">{t('Pagamento', 'Payment')}</span>
               <PillTabs label={t('Pagamento', 'Payment')} value={method} onChange={setMethod} items={methods()} />
             </div>
-            {method==='prazo'&&workOrder?<BillingFields order={workOrder} plan={plan} change={setPlan} due={dueDate} setDue={setDueDate}/>:method === 'prazo' ? (
+            <FreightFields loading={setAttaching} value={delivery} change={setDelivery} review={freight}/>
+            {method==='prazo'&&invoiceOrder?<BillingFields order={invoiceOrder} plan={plan} change={setPlan} due={dueDate} setDue={setDueDate}/>:method === 'prazo' ? (
               <Field label={t('Vencimento', 'Due date')}>
                 <DateField value={dueDate} onChange={setDueDate} />
               </Field>
@@ -626,7 +643,7 @@ export function Sales() {
 
           {workOrder && <div className="mt-3"><QuoteBreakdown order={workOrder} showNet={false}/></div>}
           <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-            <span className="text-sm text-muted">{workOrder?t('Orçamento aprovado','Approved net quotation'):'Total'}</span>
+            <span className="text-sm text-muted">{shipping>0n?t('Total com frete','Total with delivery'):workOrder?t('Orçamento aprovado','Approved net quotation'):'Total'}</span>
             <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
           {showDue && <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-base font-semibold text-sky"><span>{t('Saldo a receber','Balance due')}</span><span className="num">{orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)}</span></div>}
@@ -636,7 +653,7 @@ export function Sales() {
           {workOrderUnavailable && <p className="mt-2 text-xs text-bad">{t('Confira a situação da ordem, os itens, o cliente e a moeda.', 'Check the work order status, items, customer, and currency.')}</p>}
           {previousSale && !saving && <p role="status">{t('Venda registrada','Sale recorded')} · {previousSale.id}
             <Button small variant="ghost" onClick={()=>{sessionStorage.removeItem(receiptKey);setIntentId(crypto.randomUUID())}}>{t('Confirmar leitura','Acknowledge receipt')}</Button></p>}
-          <Button className="mt-3 w-full" disabled={saving || workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={uiAction(finish)}>
+          <Button className="mt-3 w-full" disabled={blocked || saving || workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={uiAction(finish)}>
             <Check size={16} /> {netDue===0n?t('Faturar e aplicar sinal','Invoice and apply deposit'):orderPlan?.receipt&&orderDue===0n?t('Faturar e registrar recebimento','Invoice and record receipt'):method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>

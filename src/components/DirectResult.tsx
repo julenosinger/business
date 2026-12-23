@@ -74,6 +74,8 @@ export function DirectResult({
           money(c.revenue),
           true,
         )}
+        {!!c.shipping&&line(t('Frete cobrado na fatura','Delivery included in invoice'), '—', money(c.shipping))}
+        {(c.delivery===null||!!c.delivery)&&line(t('Custo de entrega','Delivery expense'),'—',c.delivery===null?t('Pendente','Pending'):money(c.delivery))}
         {p.hasProducts &&
           !p.warranty &&
           line(t('CMV de produtos', 'Product COGS'), money(p.stockEstimate?.total), money(p.productCost))}

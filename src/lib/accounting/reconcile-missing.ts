@@ -71,7 +71,7 @@ function planSales(data: AppData): ReconItem[] {
     const cashEntryId = !s.accountId ? data.entries.find((e) => e.sourceKind === 'sale' && e.sourceId === s.id && (e.environment === s.environment || (!s.environment && e.environment === 'mainnet')) && e.type === 'in' && e.amount === s.total)?.id : undefined
     const obligation = data.accounts.find((a) => a.id === s.accountId && a.source === 'sale' && a.kind === 'receivable' &&
       (!a.sourceId || a.sourceId === s.id) && a.amount === s.total && a.environment === s.environment)
-    if (!cashEntryId && !obligation) {
+    if (s.delivery||(!cashEntryId && !obligation)) {
       items.push({ ...base, status: 'requires_review', reason: 'no_evidence', drafts: [] })
       continue
     }

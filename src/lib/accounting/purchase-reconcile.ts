@@ -67,7 +67,7 @@ export function planPurchaseReconciliation(data: AppData): PurchaseReconItem[] {
       items.push({ ...base, status: 'requires_review', reason: existing.status === 'pending' ? 'event_pending' : 'event_rejected' })
       continue
     }
-    if (p.receiptId || data.receipts.some((r) => r.purchaseId === p.id && r.stockMode === 'posted')) {
+    if ((p.inbound&&p.stockPosted)||p.receiptId || data.receipts.some((r) => r.purchaseId === p.id && r.stockMode === 'posted')) {
       items.push({ ...base, status: 'requires_review', reason: 'receipt_history' })
       continue
     }

@@ -66,6 +66,7 @@ export function advanceTotal(o: WorkOrder) {
   return total !== null && sum <= total ? sum : null
 }
 
+import {merchandiseOnly} from './trade-freight'
 export function division(total: bigint, count: number, due: string): Installment[] {
   if (!Number.isInteger(count) || count < 1 || count > 120 || total < BigInt(count) || !isValidIso(due)) return []
   const unit = total / BigInt(count)
@@ -135,7 +136,7 @@ export function advanceValid(d: AppData, o: WorkOrder, r: NonNullable<WorkOrder[
 }
 
 function sameLines(o: WorkOrder, s: Sale) {
-  if (s.total !== o.total || s.items.length !== o.items.length) return false
+  if (merchandiseOnly(s) !== o.total || s.items.length !== o.items.length) return false
   const prices = (items: Sale['items'] | WorkOrder['items']) =>
     items.map((i) => JSON.stringify([orderItemKey(i), i.qty, i.price, i.discount ?? 0, ...(s.workOrderId ? [allocationIdentity(i.use)] : [])])).sort()
   return JSON.stringify(prices(o.items)) === JSON.stringify(prices(s.items))
@@ -178,7 +179,7 @@ export function billing(d: AppData, o: WorkOrder) {
       )
     : []
   const account = accounts.length === 1 ? accounts[0] : undefined
-  const total = fromNumber(o.total, o.currency)
+  const total = fromNumber(sale?.total??o.total, o.currency)
   const advanced = advanceTotal(o)
   const mismatch =
     (!!o.saleId || related.length > 0) &&
@@ -451,8 +452,9 @@ export function currentReference(d: AppData, a: Account, r: ReceiptInput) {
   )
 }
 
-export function checkoutTerms(d: AppData, o: WorkOrder, terms: OrderTerms | undefined, date: string) {
-  const { due, advanced, state } = billing(d, o)
+export function checkoutTerms(d: AppData, o: WorkOrder, terms: OrderTerms | undefined, date: string, shipping = 0n) {
+  const { due:base, advanced, state } = billing(d, o)
+  const due=base===null||shipping<0n?null:base+shipping
   if (
     state !== 'unbilled' ||
     due === null ||

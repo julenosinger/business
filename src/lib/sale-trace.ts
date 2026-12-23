@@ -1,3 +1,4 @@
+import {customerCharge,merchandiseOnly} from './trade-freight'
 import { activeJournal, journalNet } from './accounting/obligations'
 import { fromNumber } from './accounting/money'
 import { serviceRevenueMinor, saleBreakdown } from './sale-pricing'
@@ -27,7 +28,7 @@ export function traceSale(d: AppData, s: Sale) {
     s.items.map(({ qty, price }) => ({ qty, price })),
     currency,
   )
-  if (!gross || !net || net.total !== s.total) return
+  if (!gross || !net || net.total !== merchandiseOnly(s)) return
   const services = s.items.filter((i) => i.serviceId).length
   const kind = !services ? 'product' : services === s.items.length ? 'service' : 'mixed'
   const account =
@@ -69,7 +70,8 @@ export function saleProof(d: AppData, s: Sale) {
     ),
   )
   const journal = event && activeJournal(d.ledger, event)
-  const services = serviceRevenueMinor(s.items, s.total, s.currency)
+  const shipping=customerCharge(s)
+  const services = serviceRevenueMinor(s.items, merchandiseOnly(s)??-1, s.currency)
   const total = fromNumber(s.total, s.currency)
   if (
     !event ||
@@ -78,7 +80,9 @@ export function saleProof(d: AppData, s: Sale) {
     total === null ||
     String(total) !== event.amountMinor ||
     journalNet(d.ledger, journal, 'revenue_services') !== -services ||
-    journalNet(d.ledger, journal, 'revenue_sales') !== services - total
+    journalNet(d.ledger, journal, 'revenue_sales') !== services + shipping - total ||
+    journalNet(d.ledger,journal,'revenue_other')!==-shipping ||
+    (s.delivery && (event.payload.freightSource!==s.delivery.id || event.payload.shippingMinor!==s.delivery.charge || s.delivery.org!==d.ledger.orgId))
   )
     return
   return { services, total, journal, event }

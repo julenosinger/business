@@ -1,3 +1,4 @@
+import {freightBill} from './trade-freight'
 import {
   validStockQuote,
   saleIssue,
@@ -173,7 +174,7 @@ const norm = (s: string) => s.trim().normalize('NFKC').replace(/\s+/g, ' ').toUp
 const one = <T>(rows: T[]) => (rows.length === 1 ? rows[0] : undefined)
 export const activeCosts = (o: WorkOrder) => o.costing?.rows.filter((r) => r.state === 'posted') ?? []
 export const usedAccount = (d: AppData, id: string) =>
-  d.workOrders.some((o) => activeCosts(o).some((r) => r.accountId === id))
+  freightBill(d,id)||d.workOrders.some((o) => activeCosts(o).some((r) => r.accountId === id))
 export const linkedCost = (d: AppData, id: string) => d.workOrders.flatMap(activeCosts).find((r) => r.accountId === id)
 const minorLimit = BigInt(Number.MAX_SAFE_INTEGER)
 
@@ -802,6 +803,10 @@ function post(d: AppData, o: WorkOrder, old: ServiceCost, ctx: Ctx, day: string,
     if (!documentedFee(row.serviceFee, row.reference, row.directTax)) return 'classification'
     if (row.serviceFee === 'network' && networkAlreadyRecorded(d, o, row.reference)) return 'duplicate'
   }
+  if(documented(row)&&row.reference&&(
+    d.shipments.some(s=>s.environment===o.environment&&s.tradeFreightId&&[s.id,s.tradeFreightId,s.freight?.postedAccountId].includes(row.reference))||
+    d.ledger.events.some(e=>e.environment===o.environment&&e.payload.freightSource&&(e.id===row.reference||e.journalEntryId===row.reference))
+  ))return 'duplicate'
   const same = d.workOrders.filter((w) => w.environment === o.environment).flatMap(activeCosts)
   if (
     same.some(
