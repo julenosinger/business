@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LogIn, LogOut, RefreshCw, ShieldCheck } from 'lucide-react'
-import { changeErpSession, erpOrigin, readErpSession, SessionError, type ErpIdentity, type SessionProblem } from '@/lib/erp-session'
+import { changeErpSession, erpOrigin, readErpSession, SessionError, UnconfiguredBackend, type ErpIdentity, type SessionProblem } from '@/lib/erp-session'
 import { t, useLang } from '@/lib/i18n'
 import { Button, inputCls, Modal } from './ui'
 
@@ -39,6 +39,8 @@ function Account({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
   const [verified, setVerified] = useState(false)
+  const [localOnly, setLocalOnly] = useState(false)
+  const hadSession = useRef(false)
   const busy = useRef(false)
   const epoch = useRef(0)
   const channel = useRef<BroadcastChannel | null>(null)
@@ -51,15 +53,22 @@ function Account({ children }: { children: ReactNode }) {
       if (id !== epoch.current) return
       if (signal?.aborted) return
       setIdentity(actual)
+      hadSession.current = !!actual
+      setLocalOnly(false)
       setVerified(true)
       if (actual) setOpen(false)
       setProblem(current => current === 'unavailable' && actual ? undefined : current)
-    } catch {
+    } catch (error) {
       if (id !== epoch.current) return
       if (signal?.aborted) return
       setIdentity(null)
       setVerified(false)
-      setProblem('unavailable')
+      // An explicitly unconfigured Pages deployment has no online identity.
+      // Preserve an existing session-loss alert and never infer authentication.
+      const local = error instanceof UnconfiguredBackend
+      setLocalOnly(local)
+      if (!local || hadSession.current) setProblem('unavailable')
+      hadSession.current = false
     }
   }, [])
   useEffect(() => {
@@ -97,6 +106,8 @@ function Account({ children }: { children: ReactNode }) {
     try {
       const actual = await (navigator.locks ? navigator.locks.request(channelName, perform) : perform())
       setIdentity(actual)
+      hadSession.current = !!actual
+      setLocalOnly(false)
       setVerified(true)
       setOpen(false)
     } catch (error) {
@@ -110,7 +121,7 @@ function Account({ children }: { children: ReactNode }) {
     }
   }
   const title = t('Entrar no ERP', 'Sign in to ERP')
-  const label = identity ? t('Sair', 'Sign out') : verified ? title : t('Verificar sessão do ERP', 'Check ERP session')
+  const label = localOnly ? t('Sessão indisponível. Dados neste navegador. Verificar novamente.', 'Session unavailable. Data on this browser. Check again.') : identity ? t('Sair', 'Sign out') : verified ? title : t('Verificar sessão do ERP', 'Check ERP session')
   const Icon = identity ? LogOut : verified ? LogIn : RefreshCw
   const button = (
     <button type="button" aria-label={label} title={identity ? label + ' · ' + identity.org : label}
@@ -122,8 +133,8 @@ function Account({ children }: { children: ReactNode }) {
       }}
       className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line px-2 text-xs font-semibold text-ink hover:bg-surface-strong disabled:opacity-60 sm:px-3">
       <Icon size={16} />
-      <span className="hidden max-[479px]:inline lg:inline">{label}</span>
-      <span className="max-[479px]:hidden lg:hidden">{identity ? t('Sair','Exit') : 'ERP'}</span>
+      <span className="hidden max-[479px]:inline lg:inline">{localOnly ? t('Sessão indisponível','Session unavailable') : label}</span>
+      <span className="max-[479px]:hidden lg:hidden">{identity ? t('Sair','Exit') : localOnly ? 'Local' : 'ERP'}</span>
     </button>
   )
   return (
