@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { changeErpSession, readErpSession, sessionIdentity, SessionError } from '../src/lib/erp-session'
+import { changeErpSession, readErpSession, sessionIdentity, SessionError, UnconfiguredBackend } from '../src/lib/erp-session'
 import { stagingOrigin as origin, stagingOrganization as org } from '../src/lib/staging-realm'
 import { conversationOrg, historyScope, type JuneStatus } from '../src/lib/june-contract'
 import { SessionStore } from '../server/session'
@@ -119,4 +119,24 @@ test('ERP renewal honors absolute expiration, revocation and session store bound
     expect(store.validate(expired.id)).toBeNull()
     expect(store.renew(expired.id)).toBeNull()
   } finally { db.close() }
+})
+
+test('Only explicit production Pages configuration errors identify local-only operation and no failure grants an identity',async()=>{
+  const primary='https://estockmerge.com'
+  const unavailable={service:'pages-api',error:'backend_not_configured'}
+  for (const [host,status,body,local] of [
+    [primary,503,unavailable,true], [origin,503,unavailable,false], [primary,403,unavailable,false],
+    [primary,503,{service:'other',error:'backend_not_configured'},false],
+    [primary,503,{service:'pages-api',error:'backend_timeout'},false], [primary,503,'not json',false],
+  ] as const) {
+    const calls: string[]=[]
+    const send=(async (path:string,init:RequestInit)=>{
+      calls.push(init.method+' '+path)
+      return typeof body==='string' ? new Response(body,{status,headers:{'content-type':'application/json'}}) : Response.json(body,{status})
+    }) as typeof fetch
+    const answer=await readErpSession(host,send).catch((error:unknown)=>error)
+    expect(answer).toBeInstanceOf(SessionError)
+    expect(answer instanceof UnconfiguredBackend).toBe(local)
+    expect(calls).toEqual(['GET /api/chat/status?workspace=2'])
+  }
 })

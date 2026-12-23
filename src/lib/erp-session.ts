@@ -7,6 +7,9 @@ export type SessionProblem = 'credentials' | 'denied' | 'limited' | 'unavailable
 export class SessionError extends Error {
   constructor(readonly code: SessionProblem) { super(code) }
 }
+export class UnconfiguredBackend extends SessionError {
+  constructor() { super('unavailable') }
+}
 export const erpOrigin = (origin: string) => origin === stagingOrigin || origin === 'https://estockmerge.com'
 
 export function sessionIdentity(origin: string, data: unknown): ErpIdentity | null {
@@ -32,6 +35,12 @@ async function request(origin: string, send: typeof fetch, route: 'login' | 'log
       body: JSON.stringify(route === 'login' ? { secret: password } : {}),
     }),
   })
+  if (read && origin === 'https://estockmerge.com' && response.status === 503 &&
+      response.headers.get('content-type')?.startsWith('application/json')) {
+    const reason: unknown = await response.json().catch(() => null)
+    if (record(reason) && reason.service === 'pages-api' && reason.error === 'backend_not_configured')
+      throw new UnconfiguredBackend()
+  }
   if (response.status === 429) throw new SessionError('limited')
   if (response.status === 403) throw new SessionError('denied')
   if (response.status === 401 && route === 'login') throw new SessionError('credentials')
