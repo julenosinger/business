@@ -1,4 +1,4 @@
-name: eStockMerge 2.3E.2.20 production verification
+name: eStockMerge 2.3E.2.20 recovery archive
 on:
   push:
     branches: ['work/erp-2.3e.2.19-release-checks']
@@ -35,67 +35,214 @@ jobs:
           google-chrome --version
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - name: Confirm deployed domain and revision on desktop and mobile, GET only
-        env:
-          EXPECTED: acbfbbe3967379f802137e020c5b602b6a334dd7
+      - name: Build, verify and independently restore the source bundle
         run: |
-          python - <<'PY'
-          from playwright.sync_api import sync_playwright, expect
-          from urllib.parse import urlsplit
-          import os
-          origin='https://estockmerge.com'
-          with sync_playwright() as pw:
-              b=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
-              for width in [1440,390]:
-                  c=b.new_context(service_workers='block',viewport={'width':width,'height':840})
-                  writes,errors=[],[]
-                  def protect(route):
-                      r=route.request
-                      if r.method not in ('GET','HEAD','OPTIONS'):
-                          writes.append(r.method)
-                          return route.abort()
-                      if urlsplit(r.url).hostname!='estockmerge.com':
-                          return route.abort()
-                      return route.continue_()
-                  c.route('**/*',protect)
-                  p=c.new_page()
-                  p.on('pageerror',lambda e:errors.append(type(e).__name__))
-                  p.set_default_timeout(18000)
-                  for path in ['/stock','/purchases','/sales','/services/work-orders','/reports','/accounting']:
-                      res=p.goto(origin+path,wait_until='domcontentloaded',timeout=45000)
-                      assert res.status==200 and urlsplit(res.url).hostname=='estockmerge.com',(path,res.status)
-                      p.locator('main').wait_for()
-                      p.wait_for_timeout(510)
-                      assert p.locator('main').inner_text().strip()
-                      print('GET',width,path,res.status,'status button',p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').count(),'delivery widgets',p.get_by_test_id('trade-freight').count(),flush=True)
-                      assert not writes and not errors,(path,writes,errors)
-                      if path in ('/purchases','/sales'):
-                          assert p.get_by_test_id('trade-freight').count()>0
-                      if path=='/stock':
-                          files=p.locator('script[type="module"][src]').evaluate_all('(els)=>els.map(e=>e.src)')
-                          app=[u for u in files if urlsplit(u).hostname=='estockmerge.com' and '/assets/index-' in u]
-                          assert len(app)==1
-                          index=c.request.get(app[0],max_redirects=0)
-                          assert index.status==200
-                          content=index.body()
-                          for marker in [b'data-stock-field',b'data-stock-section',b'data-stock-move',b'data-stock-drawer',b'Historical cost unavailable']:
-                              assert marker in content,marker
-                          print('PASS production inventory module served',urlsplit(app[0]).path)
-                      if path=='/stock':
-                          api=c.request.get(origin+'/api/chat/status?workspace=2',max_redirects=0)
-                          d=api.json()
-                          print('Session status',api.status,'Pages release matches:',d.get('release')==os.environ['EXPECTED'],'unconfigured:',d.get('error')=='backend_not_configured')
-                          assert d.get('release')==os.environ['EXPECTED']
-                          if d.get('error')=='backend_not_configured':
-                              expect(p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').first).to_be_visible()
-                              assert not p.get_by_role('alert').count()
-                          assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                  print('PASS hosted availability and release, no writes or page exceptions',width,flush=True)
-                  c.close()
-              probe=b.new_context(service_workers='block')
-              health=probe.request.get('https://rc.estockmerge-erp-staging.pages.dev/api/health',max_redirects=0,timeout=50000)
-              print('Preview health',health.status,health.headers.get('x-gbos-pages-release'),health.headers.get('x-gbos-backend-release'))
-              assert health.headers.get('x-gbos-pages-release')=='f45911743294e9aadfe356ab343b3c23a59eeb50'
-              probe.close()
-              b.close()
-          PY
+          set -euo pipefail
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          git merge-base --is-ancestor 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4 HEAD
+          git merge-base --is-ancestor f45911743294e9aadfe356ab343b3c23a59eeb50 HEAD
+          git merge-base --is-ancestor 3f47db343f3be89873b0ac7e65561e38fd809a15 HEAD
+          git diff --exit-code f45911743294e9aadfe356ab343b3c23a59eeb50 HEAD
+          git diff --check 3f47db343f3be89873b0ac7e65561e38fd809a15 HEAD
+          git diff --name-status 3f47db343f3be89873b0ac7e65561e38fd809a15 HEAD > "$out/arquivos.txt"
+          git diff --binary 3f47db343f3be89873b0ac7e65561e38fd809a15 HEAD > "$out/2.20.patch"
+          for rev in 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4 3f47db343f3be89873b0ac7e65561e38fd809a15 f45911743294e9aadfe356ab343b3c23a59eeb50 HEAD; do
+            git log -1 --format='%H %T %s' "$rev"
+          done | tee "$out/commits.txt"
+          git branch release/erp-2.3e.2.20 HEAD
+          git branch work/erp-2.3e.2.20-inventory-product-details f45911743294e9aadfe356ab343b3c23a59eeb50
+          git branch rollback/erp-2.3e.2.19-preview 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4
+          git branch rollback/erp-2.3e.2.19-production 3f47db343f3be89873b0ac7e65561e38fd809a15
+          bundle="$out/eStockMerge-2.3E.2.20-Fonte.bundle"
+          git bundle create "$bundle" HEAD refs/heads/release/erp-2.3e.2.20 refs/heads/work/erp-2.3e.2.20-inventory-product-details refs/heads/rollback/erp-2.3e.2.19-preview refs/heads/rollback/erp-2.3e.2.19-production
+          git init -q "$RUNNER_TEMP/verifier"
+          git -C "$RUNNER_TEMP/verifier" bundle verify "$bundle"
+          git clone -q --branch release/erp-2.3e.2.20 "$bundle" "$RUNNER_TEMP/recovered"
+          git -C "$RUNNER_TEMP/recovered" fsck --full
+          test "$(git -C "$RUNNER_TEMP/recovered" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/recovered" rev-parse HEAD^{tree})" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git -C "$RUNNER_TEMP/recovered" status --porcelain)"
+          echo "PASS complete bundle restoration"
+      - name: Verify the release tests and prepare production source for rollback
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run test > "$OUT/testes.log" 2>&1 || { tail -50 "$OUT/testes.log"; exit 1; }
+          tail -6 "$OUT/testes.log"
+          bun run typecheck > "$OUT/typecheck.log" 2>&1
+          bun run typecheck:server >> "$OUT/typecheck.log" 2>&1
+          bun run lint > "$OUT/lint.log" 2>&1
+          git diff --exit-code
+          bun run build > "$OUT/build.log" 2>&1
+          mv dist "$OUT/frontend-2.20"
+          for pair in preview-2.19:268d6e2aa776cdd0c26d721afa6f0d0094e26cc4 preview-2.20:f45911743294e9aadfe356ab343b3c23a59eeb50 production-2.19:3f47db343f3be89873b0ac7e65561e38fd809a15; do
+            label="${pair%%:*}"
+            revision="${pair#*:}"
+            dest="$RUNNER_TEMP/$label"
+            git worktree add --detach "$dest" "$revision"
+            (
+              cd "$dest"
+              bun install --frozen-lockfile
+              bun run build > "$OUT/$label.log" 2>&1
+              if [[ "$label" == preview-* ]]; then
+                node infra/erp-preview/compile.mjs dist
+                test -s dist/_worker.js
+                test -s dist/_routes.json
+              fi
+              test -z "$(git status --porcelain)"
+              mv dist "$OUT/$label"
+            )
+          done
+          diff -qr -x _worker.js -x _routes.json "$OUT/preview-2.20" "$OUT/frontend-2.20"
+          git archive --format=zip --output="$OUT/producao-2.19-fonte.zip" 3f47db343f3be89873b0ac7e65561e38fd809a15
+          echo "PASS versioned builds and rollback sources"
+      - name: Include read-only Preview screenshots and check the rebuilt manifest
+        run: |
+          set -euo pipefail
+          bun tests/browser/persistence/product_fixture.ts "$RUNNER_TEMP/seed.json"
+          python tests/browser/persistence/product_details.py --origin https://rc.estockmerge-erp-staging.pages.dev --shots "$OUT/capturas" --seed "$RUNNER_TEMP/seed.json" | tee "$OUT/navegador.log"
+          test "$(find "$OUT/capturas" -type f -name '*.png' | wc -l)" -eq 32
+          cat > "$OUT/preview-2.20.sha256" <<'SUMS'
+          3c0dcb79ccc3e9a6a4fe7feb86b492bec52378c73085257e3278f8e6e7bfc50f  _redirects
+          360e860744356015a17e9e78ab59916576d7d31cea7a05e72d66a850bf17b56a  _routes.json
+          a06153a97ba2086312cccfd56358f15ab5f30a2281b8ef0a58224d14fc51257f  _worker.js
+          c1c92ca09ec90e63cd76f9e62fbad95a47dd5ae4d6b7e71fead6856b5a7beba6  assets/add-CW0alCEg.js
+          ed2d2e55fcb28a1861f8fba6b455a206bd465453fa95fcb6eb24c2af8d21512f  assets/all-wallets-Ce58gHIF.js
+          d002d3337f0fdad58616031181399f8fc1d970cfd0b9b181fc4f33c58260b8f8  assets/app-store-iVPPVnsd.js
+          428595ca6ef55503f9896825e048594154a2540d8ef7c358dee3d9b4cc82765f  assets/apple-DYPg_Nyq.js
+          b2f3c5a898d42095439053de120a943dbc560834eba915cb1d5fad8a0b7d54bb  assets/arrow-bottom-BTBE4I5p.js
+          dee1641c3dd94ada0a0cfa9ac45a16934f9c4e4bc51a8f92456e7d4ff65b49b7  assets/arrow-bottom-circle-CP5dDBuX.js
+          ac8894bf3018586dcaaf342d077f75cd698374bc6be3620ea78e5ea4c1ec4832  assets/arrow-left-BgBozPXH.js
+          ebf698029fea734d7dd516fbc0c60e9676df9f003784bffed1339f2c75e3d03e  assets/arrow-right-Woo7jJS0.js
+          2b508d1883787f5ffc92d3a650a94f89d9e0ed64974839a3f1908c4e5c2ad80e  assets/arrow-top-BSbFzHBE.js
+          ef1a8213a93b617e7f526079fac4f2fe4a973ae526531792ee800285d54ff431  assets/bank-CvxO1fI4.js
+          48f455057787703f86ff9396696ff7fbe130b1754e45d10f65e6294d20990b22  assets/basic-BbBekS3_.js
+          20eb36b7258ad2685096566e4ec86b383bc64874126f7db4361bb99a93e21005  assets/browser-MH8ahz7j.js
+          9af20fb663af83233a3d114602d27d4646583206e1f33e50b3c7b61e9a00d498  assets/card-BOxtUhnu.js
+          65cd308f10b99eb3faa63d569f1e50770716ecfc9f6eeec8d57bfae2367ca844  assets/ccip-DRWWE3bf.js
+          1bef918c47f45c4e41f9271e6aac6f948c6602a626a18da5dc9d3f2fa7847937  assets/checkmark-OigazNdW.js
+          2c260fab616ad9278dae550e8a796979746a1e93423ffea0d1182d7cd2205c0a  assets/checkmark-bold-CXYh8LGd.js
+          65ca60979fa56b0f768bb04f8e83e68769ab5f9a210d26709d898bd498376e87  assets/chevron-bottom-CScyGAPa.js
+          e4f441010fc013151c69082f9c36f612727850db6b4e0d3650b8ffa70a06244b  assets/chevron-left-BDsKa-E6.js
+          3b3c15c1cd79dd7727e2f8e1652469534a6bc38d367ee46b01d31f5719a74617  assets/chevron-right-vRqXGDKX.js
+          528c9ca3118e1a1000945dbf0d506f38c3d6828b2f5bbd7927d66985cb711ef2  assets/chevron-top-C45vm08Y.js
+          7f696e11c90d46803eb658a3e44db0546bf45f08abb5cf19bec80d8471ded9e8  assets/chrome-store-DvpGxCXt.js
+          bc929139152fcd5c69ba169aa0098c9f74f73f9c3d4f9195640e65b782c065c1  assets/clock-D26GJRN_.js
+          730f4af5f73ec31c2b5e03230df6e275989257cc9d7c33ac9a98434ed1b95f18  assets/close-D7Z1fPHy.js
+          46ac0159a3d84dc5eebb4736b4e5b7807a7ba99732dc6b0fc886a1c783dd8189  assets/coinPlaceholder-BEQ61auz.js
+          b1357bce41394bc6b061aec4becdbf4ef3b200ab46e0ad1a621b74d072119336  assets/compass-B6ZWPuMv.js
+          3ab17cc791b98b4845d0a08ef777eb5ba3e420ea1d9be3eb52e326b241c3f6bf  assets/copy-DOmhZdYC.js
+          fe0b804753105a692262ab8f71a9ab695c988399b9ce1bbf0e5871437bc1349c  assets/core-BhjCLhTU.js
+          7b1b184a4e31302e9329c38a86a9169efa49307861edf89b9a8b52baed2bf4bc  assets/cursor-mPN1kq-j.js
+          889850eed92a26a322fae8fc7716c6bbde6c9b08b834bbfdbcf747cbcb9f6d69  assets/cursor-transparent-DwGZoHEi.js
+          28a2f1b48e20b267d45e4979c2f64d05df1bcc7da0c84019e8e1de90ebe8bba5  assets/desktop-PEr99TnR.js
+          0d6a8b99c8c0e587f9b441de8ef05b293a9f8075ac35ecbb2d253658081fdf48  assets/disconnect-CWnhIiej.js
+          114099b7c86d8c3fbb1409901323b9af141ac801b9aa254281489378dd6f985e  assets/discord-pS_zdWBM.js
+          1f5c087efba5e0bc36ea6f99c73c354cfd0e40cc5d7dc8512374904022a07950  assets/etherscan-DuYXRZlK.js
+          a23d2309da77bb438c6486fae7ab1fbe07606f1cf754238ab82c31f397cefcde  assets/exclamation-triangle-Cnz8OkUb.js
+          315042b5c3e27d83fbf6ef1fedbbb5e2535d2ac4c0133a16ee15ac3ea47110dc  assets/extension-D5hcV7YX.js
+          30a6a97b66a9c43e222558d1a6d9ca57b0b8acf23bb50d44b526918a6f14b189  assets/external-link-D8cMNh3B.js
+          f0c722427d233105f493aba064c9c663efe903bac4cf037b04ae4c7b426801c1  assets/facebook-DOhFtNo_.js
+          1a70e5daca77ca7494efb9424a52743294b17d55f80797b5e82c4f049627979e  assets/farcaster-DDFYhQz_.js
+          6062d8b453d9fd9ad12e766dbb49b7576e7e4382e0df8becabe6330b7ba74d70  assets/filters-CxovMc4b.js
+          34189181147d79cc236e108fd26d977ffca5ab8462b7df1a20dcf8d5539b253c  assets/github-CvYSOcmT.js
+          abbb0953b6242f4f490baefcc7e211cdf599ed20af71edcf9fea7f6733c9be40  assets/google-Bn6Qrx4d.js
+          b54406bb1b884407b6d7469c954e1272d4b153654939a0c8d740fc8d98abbeaf  assets/help-circle-Bcx0szag.js
+          fca2408b4b233688ebfa329d2aa5dde5549f7252992ae796f0888ac8e8d9f6f2  assets/id-q9JsrWT2.js
+          171fd606248c339f8cd8dd9c6a2f6718c8d930fcbe8290d193ff05b95fb0329f  assets/image-CltH1NcW.js
+          862fe68c85b970e85c71cc9293c4ecfa32f6a5ec41a68a6d4968e146eecb7d5d  assets/index-BjVh695i.js
+          1be8c91487cea32122ba50c39b2fa338d2680f7004ea8a4fcfa7e00ca2dfa46a  assets/index-CG7faUlg.js
+          2fd78ed58e909ce3f661f0210b4bd21dce789c5288da7024de89070c5c9edde4  assets/index-CXqG-WZk.css
+          97fcd266623b4071c8c1ea8533cc48b66bce9d651a67c39fda356e3d3f0372c0  assets/index-DrAshLsx-Dnc0CmfR.js
+          2c5b458b12c15318a9862192ca99599ac39a64d2ecfd7639c41e011dd3863350  assets/index.es-CHmmm_YL.js
+          f34bca9cb0b4483e19830286f796245e09a4be6f501769bf0ac6536c053ca3d5  assets/info-CAOVsHsl.js
+          a84d7823d453ba7b65de602429069912405d064738b1fd01b9e01ac91fa41a17  assets/info-circle-qSxlZ_5v.js
+          25d7f9ace31eda9f97c6a1f789b8bc46a4e898d5302411eac3136d44fe9759a2  assets/lightbulb-CwIi84dM.js
+          d8ca69f16d5cd80344cb0118668142ba4656e057b0d61f1d63ad71608741abb9  assets/mail-Te0br56w.js
+          c8ce969e66162e5ea86c54e1e6756c097acdc6f27094eea1ecdfe65047de2170  assets/mobile-CIKzEV_W.js
+          4cf36a298ff5a03a7e336b6b2d401127d0392ba51a7430caf9407e063d52794e  assets/more-DBTyrJUu.js
+          e87e8e44daf37b67acbf945fdc04b7554dbfd9cbb42dd8f0804cb054ed8031ef  assets/network-placeholder-CTELOO6h.js
+          70337bae6ba68b9c647a3e01f0c0bb1317353d83bf4f1d7b81271cd9d648f023  assets/nftPlaceholder-Cz9YQ4Zh.js
+          27fad3dbe5cc455f355345927aa876118162bc7c49d2b99f0c615dc8525a2cf6  assets/off-CLotRxqw.js
+          31fcb2f0e44f15caf50d376e9c4dbd54a81986975e5ed108e584e29b7354f007  assets/pdf-C0k0z6i4.js
+          1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa  assets/pdf.worker.min-CIqJB0yW.mjs
+          ac2b36976716656a163412e3b38d22ac976d15304d407d4d4f1c2cc280220680  assets/pdf.worker.min-CznDVcar.js
+          605bae84a37ee3c6d0dd5f23a3ae270b7471c157b7b5e58fc23c5e5dd66c08c0  assets/play-store-DLlSQOt1.js
+          1d0dc9db17366ca31e29611e0abc8fbd1d23110ca48d350f479da05134483209  assets/plus-CJB-t36m.js
+          cb74445cbc431fe44bf60eac91f807e10e6a8f059bee6c62929e0618e3721653  assets/qr-code-jPbOCbtc.js
+          7b34204d633353136c6752581db069cab2e9d6f7e19a60be7bdebc928f3d0cfa  assets/recycle-horizontal-BJsw8J8d.js
+          de5bc6a1c80e6a2300a7784f62027005706e1f32611f6395da4dcbf829a577b5  assets/refresh-CfVcQxXO.js
+          67ea9cc3f0dd01722bb76475393a79bacb11e1a4659839620b603c510f170c6c  assets/reown-logo-B8sXI_hw.js
+          7bd25b45457f6c2cd2bc39836bf73d776421f327d207e810cddc8364086088eb  assets/search-B_ZXspdz.js
+          51b325dcda55f2463a83aede801198df921c29df683023991e0b4e897c10ee86  assets/send-qpIEsPlf.js
+          92f4dfb4754698516340185db376043c8fcc4227af7f3145a074009c1dbb3aff  assets/swapHorizontal-DAj4jQeQ.js
+          3160e8075d08c6b33507f11e44668e58814a0344e3e32e540663b4ac98b7955d  assets/swapHorizontalBold-C3_dxnD3.js
+          132f2115b790d12db50c36bc984e7b5871d52e5b6dc3eea631457dd89a19ec7f  assets/swapHorizontalMedium-AiIInVFn.js
+          60929b5aaa585ba410a947b64f97def8d1ae4301bd263782744f5a8f61978bff  assets/swapHorizontalRoundedBold-DJtCj37Z.js
+          8d18eac201c5afd541a7db42df0535356922fd8760b1141c0682e06b9875365a  assets/swapVertical-CXGPRAoz.js
+          4a881570723976b48b3fe7580123c6a6342dd1c4f3dba2b112c89b4a4deabb9f  assets/telegram-MsOkpuQH.js
+          a211a8792379066edd75083830a1a9972cef03c2164ef2f6862cbf894b9ebb20  assets/three-dots-CLk6sewL.js
+          0902b5f71d2c04cf13ce9a164359159c462560528a7dc0dee57641c1b25a927c  assets/twitch-uKKtQZQf.js
+          37de04f91e01a3e855d4215e2ef98a70b77473a7a021f0c5350ea214e3afb427  assets/twitterIcon-EDbpVnTR.js
+          4340a71ac8a569c07afc7febe1bbf545b13fee0c0e4f2d19f35ef3da70b46e1a  assets/verify-DTl2qBWY.js
+          5f8d8395ff350f52eb9d2a112b1ee908e39f284a13bf8ef4a45519371b758250  assets/verify-filled-6EtC27T7.js
+          453a07f76a4547bea1e4d5fc77ccdf828008a912fae92fc256f005efea19d1e8  assets/w3m-modal-Ct7S_xQf.js
+          4be99f20e5d7292798b68a0ab83265b2e026f5ac58f865d3230bad24c01da70c  assets/wallet-jG3LgCuX.js
+          7165268db5a229a64f48a7f99569b04b98108db8266092f59a77e46d383f8523  assets/wallet-placeholder-cgIq9UyJ.js
+          21e814d53f4b09188d33f288d7b7abfd61f0c18a334e75a6bfac5ebe9d647476  assets/walletconnect-CYNUf10a.js
+          022019ad5eb6d1092a497377544bc062a101958c3ae346ef9e1bd628b812ec7a  assets/warning-circle-VM9b9585.js
+          4704fbbbb04c3d44ec2e591bafaa6a9c9f21d43987c13788fb42504731e2e63c  assets/x-BF-Pzxnh.js
+          b0c2bf72d7cdb6b91f9f5a79e87217fc262bf253a6b74290990d26dea6bf02a2  assets/zip.js-8IS_JmhU.js
+          84f21f41d4756321fd565f4fc83c74907ed47675ef64170436d5c0e46b089aad  estockmerge.svg
+          18d4bf074340080ed004e27368871ca0ac2eaa1f5c9e1ff4d327fb5ac30f68b5  index.html
+          SUMS
+          (cd "$OUT/preview-2.20" && sha256sum -c --quiet ../preview-2.20.sha256)
+          echo "PASS all 92 exact Preview files"
+      - name: Write release evidence and confirm every file in the recovery kit
+        run: |
+          set -euo pipefail
+          cat > "$OUT/LEIA-ME.md" <<'INFO'
+          # eStockMerge 2.3E.2.20
+
+          Este pacote contém o código e as evidências de validação. Os dados de cada empresa ficam no navegador ou no servidor configurado para o seu ambiente. Os testes usaram perfis descartáveis.
+
+          ## Git e conferência
+
+          1. Confira os arquivos extraídos com `sha256sum -c SHA256SUMS.txt`.
+          2. Em uma pasta vazia, use `git clone --branch release/erp-2.3e.2.20 eStockMerge-2.3E.2.20-Fonte.bundle aplicativo`.
+          3. Confira `git -C aplicativo fsck --full` e `git -C aplicativo log -1 --format='%H %T'`. Compare com a última linha de `commits.txt`. As linhas anteriores registram, na ordem, o Preview 2.19, a produção 2.19 e o Preview 2.20.
+          4. Para reproduzir os testes em área isolada, instale as dependências com `bun install --frozen-lockfile` e execute `bun run test`, `bun run typecheck`, `bun run typecheck:server`, `bun run lint` e `bun run build`.
+
+          ## Reversão
+
+          Antes de reverter, suspenda a edição e preserve um backup atualizado de cada origem. Guarde os arquivos de produção e Preview separados e feche abas antigas depois de salvar. Não apague o armazenamento do navegador. Uma reversão de código não exige substituir registros financeiros.
+
+          - Para produção, a versão imediatamente anterior deste pacote é o deployment `e363fe16-3cab-41ee-9a15-20d369b9e022` do projeto `global-business-os`. Use a reversão de produção do Cloudflare Pages para esse deployment já testado. Verifique a página de estoque e o identificador do release. O código está no branch `rollback/erp-2.3e.2.19-production`. Para manter a origem Git alinhada, revise uma reversão do merge #38 em branch separada, execute a suíte e acompanhe a publicação automática.
+          - Para o Preview, o deployment anterior é `f81867b7-009b-4eaf-ac6b-21e848397bf3` no projeto `estockmerge-erp-staging`. Se a reversão for necessária, use o pacote `preview-2.19` com o worker, as rotas e a identificação exata do commit anterior em novo deploy de Preview na branch `rc`. Confira a resposta do worker em `/api/health` e os arquivos servidos.
+          - Os diretórios de frontend são reconstruções a partir dos commits registrados. Em produção, as Pages Functions são compiladas pelo projeto integrado ao GitHub. Os workers de Preview pertencem exclusivamente ao staging.
+          - O site de produção já usava armazenamento local com o backend de sessão sem configuração. Não restaure um backup sobre registros mais novos. A autenticação real e os registros privados não foram utilizados nos testes.
+
+          ## Evidências
+
+          - https://github.com/julenosinger/business/pull/38
+          - https://github.com/julenosinger/business/actions/runs/51434729366
+          - https://github.com/julenosinger/business/actions/runs/51434936411
+          - https://github.com/julenosinger/business/actions/runs/51435680389
+          - https://github.com/julenosinger/business/actions/runs/51436079824
+          INFO
+          cat > "$OUT/deployments.json" <<'EVIDENCE'
+          {"production":{"id":"8e437181-4676-4bf5-9e62-3f57b64e59b5","sha":"acbfbbe3967379f802137e020c5b602b6a334dd7","env":"production","url":"https://8e437181.global-business-os-746.pages.dev","usingFunctions":true,"stage":"deploy","state":"success","aliases":["https://estockmerge.com","https://www.estockmerge.com"]},"preview":{"name":"estockmerge-erp-staging","id":"48132c18-e4c5-4c65-a520-21cb813ad02d","prod":false,"env":"preview","branch":"rc","sha":"f45911743294e9aadfe356ab343b3c23a59eeb50","url":"https://48132c18.estockmerge-erp-staging.pages.dev","aliases":["https://rc.estockmerge-erp-staging.pages.dev"],"functions":true,"stage":"deploy","status":"success","prevId":"f81867b7-009b-4eaf-ac6b-21e848397bf3","prev":"success"},"previousProduction":{"id":"e363fe16-3cab-41ee-9a15-20d369b9e022","sha":"3f47db343f3be89873b0ac7e65561e38fd809a15","env":"production","url":"https://e363fe16.global-business-os-746.pages.dev","usingFunctions":true,"stage":"deploy","state":"success","aliases":["https://estockmerge.com","https://www.estockmerge.com"]},"previousPreview":{"id":"f81867b7-009b-4eaf-ac6b-21e848397bf3","sha":"268d6e2aa776cdd0c26d721afa6f0d0094e26cc4","env":"preview","url":"https://f81867b7.estockmerge-erp-staging.pages.dev","usingFunctions":true,"stage":"deploy","state":"success","aliases":["https://rc.estockmerge-erp-staging.pages.dev"]},"sourceTree":"848409ceee00b7b38959cbe157f379e066c9e6d0","releaseCI":"https://github.com/julenosinger/business/actions/runs/51436347569"}
+          EVIDENCE
+          cd "$OUT"
+          find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          sha256sum --check --quiet SHA256SUMS.txt
+          wc -l SHA256SUMS.txt
+          sha256sum SHA256SUMS.txt eStockMerge-2.3E.2.20-Fonte.bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: eStockMerge-2.3E.2.20-Fonte-Testes-Rollback
+          path: ${{ runner.temp }}/release/
+          retention-days: 90
+          if-no-files-found: error
