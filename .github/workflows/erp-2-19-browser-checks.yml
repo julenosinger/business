@@ -1,4 +1,4 @@
-name: eStockMerge 2.3E.2.19 production verification
+name: eStockMerge 2.3E.2.20 product details
 on:
   push:
     branches: ['work/erp-2.3e.2.19-release-checks']
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3f47db343f3be89873b0ac7e65561e38fd809a15
+          ref: 58de825173282c4958b374c94ce8aadd1f306f17
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the exact release revision
         run: |
           set -eu
           git log -1 --format='%H %T'
-          test "$(git rev-parse HEAD)" = "3f47db343f3be89873b0ac7e65561e38fd809a15"
-          test "$(git rev-parse HEAD^{tree})" = "27427be3f975ba34a0c51dfc53dd50b6e855804c"
+          test "$(git rev-parse HEAD)" = "58de825173282c4958b374c94ce8aadd1f306f17"
+          test "$(git rev-parse HEAD^{tree})" = "db5916ac5fd3bcd8357518a84b58967233db49ef"
           git --version
           git fsck --full
           test -z "$(git status --porcelain)"
@@ -35,50 +35,35 @@ jobs:
           google-chrome --version
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - name: Confirm deployed domain and revision on desktop and mobile, GET only
-        env:
-          EXPECTED: 3f47db343f3be89873b0ac7e65561e38fd809a15
+      - name: Compile two clean builds, verify byte equality and compile the isolated Pages worker
         run: |
-          python - <<'PY'
-          from playwright.sync_api import sync_playwright, expect
-          from urllib.parse import urlsplit
-          import os
-          origin='https://estockmerge.com'
-          with sync_playwright() as pw:
-              b=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
-              for width in [1440,390]:
-                  c=b.new_context(service_workers='block',viewport={'width':width,'height':840})
-                  writes,errors=[],[]
-                  def protect(route):
-                      r=route.request
-                      if r.method not in ('GET','HEAD','OPTIONS'):
-                          writes.append(r.method)
-                          return route.abort()
-                      if urlsplit(r.url).hostname!='estockmerge.com':
-                          return route.abort()
-                      return route.continue_()
-                  c.route('**/*',protect)
-                  p=c.new_page()
-                  p.on('pageerror',lambda e:errors.append(type(e).__name__))
-                  p.set_default_timeout(18000)
-                  for path in ['/stock','/purchases','/sales','/services/work-orders','/reports','/accounting']:
-                      res=p.goto(origin+path,wait_until='domcontentloaded',timeout=45000)
-                      assert res.status==200 and urlsplit(res.url).hostname=='estockmerge.com',(path,res.status)
-                      p.locator('main').wait_for()
-                      p.wait_for_timeout(510)
-                      assert p.locator('main').inner_text().strip()
-                      print('GET',width,path,res.status,'status button',p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').count(),'delivery widgets',p.get_by_test_id('trade-freight').count(),flush=True)
-                      assert not writes and not errors,(path,writes,errors)
-                      if path=='/stock':
-                          api=c.request.get(origin+'/api/chat/status?workspace=2',max_redirects=0)
-                          d=api.json()
-                          print('Session status',api.status,'Pages release matches:',d.get('release')==os.environ['EXPECTED'],'unconfigured:',d.get('error')=='backend_not_configured')
-                          assert d.get('release')==os.environ['EXPECTED']
-                          if d.get('error')=='backend_not_configured':
-                              expect(p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').first).to_be_visible()
-                              assert not p.get_by_role('alert').count()
-                          assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-                  print('PASS hosted availability and release, no writes or page exceptions',width,flush=True)
-                  c.close()
-              b.close()
-          PY
+          set -eu
+          bun install --frozen-lockfile
+          bun run build > "$RUNNER_TEMP/first-build.log"
+          mv dist "$RUNNER_TEMP/first"
+          bun run build > "$RUNNER_TEMP/second-build.log"
+          diff -qr "$RUNNER_TEMP/first" dist
+          git diff --exit-code
+          node infra/erp-preview/compile.mjs dist
+          test -f dist/_worker.js
+          test -f dist/_routes.json
+          (cd dist && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/manifest.txt"
+          wc -l "$RUNNER_TEMP/manifest.txt"
+          mkdir -p "$RUNNER_TEMP/evidence"
+      - name: Generate synthetic business records using the ERP in a disposable environment
+        run: bun tests/browser/persistence/product_fixture.ts "$RUNNER_TEMP/seed.json"
+      - name: Verify click targets, documents, immutability, navigation and two browser tabs
+        run: |
+          set -eu
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4180 --strictPort &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:4180/stock >/dev/null
+          python tests/browser/persistence/product_details.py --shots "$RUNNER_TEMP/evidence" --seed "$RUNNER_TEMP/seed.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: eStockMerge-2.3E.2.20-Chromium
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 30
+          if-no-files-found: warn
