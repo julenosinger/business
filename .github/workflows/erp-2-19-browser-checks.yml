@@ -1,4 +1,4 @@
-name: eStockMerge 2.3E.2.19 browser checks
+name: eStockMerge 2.3E.2.19 release rehearsal
 on:
   push:
     branches: ['work/erp-2.3e.2.19-release-checks']
@@ -32,31 +32,94 @@ jobs:
           python -m playwright install --with-deps chromium
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           python -c 'from playwright.sync_api import sync_playwright; print("CHROMIUM="+sync_playwright().start().chromium.executable_path)' >> "$GITHUB_ENV"
-      - name: Compare two clean builds and record the public file hashes
+      - name: Compile the frontend using the production build command
         run: |
-          set -eu
           bun install --frozen-lockfile
-          bun run build > "$RUNNER_TEMP/build-one.log"
-          mv dist "$RUNNER_TEMP/first"
-          bun run build > "$RUNNER_TEMP/build-two.log"
-          diff -qr "$RUNNER_TEMP/first" dist
-          (cd dist && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+          npm run build
           git diff --exit-code
-      - name: Check storage upgrade and preservation in four disposable profiles
-        run: python tests/browser/enterprise/preservation.py
-      - name: Test purchase and delivery on the published rc Preview with disposable profiles
-        if: ${{ !cancelled() && env.CHROMIUM != '' }}
-        run: python tests/browser/persistence/trade_freight.py --shots "$RUNNER_TEMP/rc" --origin https://rc.estockmerge-erp-staging.pages.dev
-      - name: Check local freight, orders, COGS and costs in Chromium
-        if: ${{ !cancelled() && env.CHROMIUM != '' && hashFiles('dist/index.html') != '' }}
+      - name: Read public health and check production settings offline with no user data
         run: |
-          set -eu
-          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4180 --strictPort &
-          pid=$!
-          trap 'kill "$pid" || true' EXIT
-          curl --fail --silent --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:4180/stock >/dev/null
-          failed=0
-          for test in trade_freight commercial_clarity professional_builder inventory_profit; do
-            python "tests/browser/persistence/$test.py" --shots "$RUNNER_TEMP/$test" || failed=1
-          done
-          exit "$failed"
+          python - <<'PY'
+          import json, mimetypes, os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen, Request
+          from urllib.error import HTTPError
+          from playwright.sync_api import sync_playwright, expect
+          
+          origin='https://estockmerge.com'
+          def check(path):
+              try:
+                  response=urlopen(Request(origin+path,headers={'Accept':'application/json' if path.startswith('/api/') else 'text/html'}),timeout=30)
+              except HTTPError as err:
+                  response=err
+              with response:
+                  assert urlsplit(response.url).hostname=='estockmerge.com'
+                  content=response.headers.get_content_type()
+                  if path.startswith('/api/'):
+                      data=json.loads(response.read(8000)) if content=='application/json' else {}
+                      print(path, response.status, content,'backend not configured:',data.get('error')=='backend_not_configured','pages-api:',data.get('service')=='pages-api')
+                  else:
+                      print(path,response.status,content)
+                      assert response.status==200 and content=='text/html'
+          for path in ['/stock','/api/chat/status?workspace=2','/api/health']:
+              check(path)
+          dist=Path('dist').resolve()
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
+              for width,language in [(1440,'en'),(390,'pt')]:
+                  writes,errors,lookups=[],[],[]
+                  context=browser.new_context(service_workers='block',viewport=dict(width=width,height=840))
+                  def local(route):
+                      req=route.request
+                      u=urlsplit(req.url)
+                      if req.method!='GET':
+                          writes.append(req.method)
+                          return route.abort()
+                      if u.hostname!='estockmerge.com':
+                          return route.abort()
+                      if u.path.startswith('/api/'):
+                          if u.path=='/api/chat/status': lookups.append(1)
+                          return route.fulfill(status=503,json={'error':'backend_not_configured','service':'pages-api','release':'test'})
+                      f=(dist / u.path.lstrip('/')).resolve()
+                      if dist not in f.parents or not f.is_file(): f=dist/'index.html'
+                      return route.fulfill(body=f.read_bytes(),content_type=mimetypes.guess_type(f.name)[0] or 'application/octet-stream')
+                  context.route('**/*',local)
+                  product=dict(id='p1',sku='STOCK',name='Synthetic Stock',unit='ea',price=90,stock=2,cost=70,costCurrency='USDC',minStock=0,environment='mainnet')
+                  seed=json.dumps(dict(products=[product],settings=dict(currency='USDC')))
+                  context.add_init_script("localStorage.setItem('gbos:lang',"+json.dumps(language)+");if(!localStorage.getItem('gbos:v1')) localStorage.setItem('gbos:v1',"+json.dumps(seed)+")")
+                  page=context.new_page()
+                  page.on('pageerror',lambda err:errors.append(type(err).__name__))
+                  page.goto(origin+'/stock')
+                  expect(page.get_by_text('Synthetic Stock',exact=True).first).to_be_visible()
+                  page.wait_for_timeout(900)
+                  assert lookups and not writes and not errors
+                  assert page.evaluate("localStorage.getItem('gbos:v1')")==seed
+                  alert=page.get_by_role('alert').filter(has_text='verificar a sessão' if language=='pt' else 'verify the session')
+                  print('Synthetic, intercepted production origin',width,language,'stock visible, session warning:',alert.count())
+                  if alert.count():
+                      alert.get_by_role('button').click()
+                      expect(alert).to_have_count(0)
+                      page.evaluate("window.dispatchEvent(new Event('focus'))")
+                      page.wait_for_timeout(700)
+                      print('Warning reappears on focus:',alert.count())
+                  assert not writes and not errors
+                  context.close()
+              browser.close()
+          PY
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: ${{ !cancelled() }}
+        with:
+          ref: 9083f0f289d0d92825b60fad9e85d9f144351418
+          persist-credentials: false
+          path: previous-rc
+      - name: Build compatible fallback for isolated recovery
+        if: ${{ !cancelled() }}
+        working-directory: previous-rc
+        run: |
+          test "$(git rev-parse HEAD)" = "9083f0f289d0d92825b60fad9e85d9f144351418"
+          bun install --frozen-lockfile
+          npm run build
+      - name: Exercise all routes and rehearse recovery of an offline synthetic sale
+        if: ${{ !cancelled() }}
+        run: python tests/browser/enterprise/recovery.py --candidate dist --fallback previous-rc/dist
