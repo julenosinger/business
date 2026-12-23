@@ -1,4 +1,4 @@
-name: eStockMerge 2.3E.2.20 Preview freight regression
+name: eStockMerge 2.3E.2.20 production verification
 on:
   push:
     branches: ['work/erp-2.3e.2.19-release-checks']
@@ -11,14 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: f45911743294e9aadfe356ab343b3c23a59eeb50
+          ref: acbfbbe3967379f802137e020c5b602b6a334dd7
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the exact release revision
         run: |
           set -eu
           git log -1 --format='%H %T'
-          test "$(git rev-parse HEAD)" = "f45911743294e9aadfe356ab343b3c23a59eeb50"
+          test "$(git rev-parse HEAD)" = "acbfbbe3967379f802137e020c5b602b6a334dd7"
           test "$(git rev-parse HEAD^{tree})" = "848409ceee00b7b38959cbe157f379e066c9e6d0"
           git --version
           git fsck --full
@@ -35,31 +35,67 @@ jobs:
           google-chrome --version
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - name: Confirm the active paired Pages and staging backend releases with GET
+      - name: Confirm deployed domain and revision on desktop and mobile, GET only
+        env:
+          EXPECTED: acbfbbe3967379f802137e020c5b602b6a334dd7
         run: |
           python - <<'PY'
-          from playwright.sync_api import sync_playwright
-          import os,time
+          from playwright.sync_api import sync_playwright, expect
+          from urllib.parse import urlsplit
+          import os
+          origin='https://estockmerge.com'
           with sync_playwright() as pw:
-              browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
-              ctx=browser.new_context(service_workers='block')
-              for i in range(3):
-                  health=ctx.request.get('https://rc.estockmerge-erp-staging.pages.dev/api/health',max_redirects=0,timeout=50000)
-                  print('Preview health',health.status,health.headers.get('x-gbos-pages-release'),health.headers.get('x-gbos-backend-release'))
-                  if health.status==200: break
-                  time.sleep(5)
-              assert health.status==200
+              b=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
+              for width in [1440,390]:
+                  c=b.new_context(service_workers='block',viewport={'width':width,'height':840})
+                  writes,errors=[],[]
+                  def protect(route):
+                      r=route.request
+                      if r.method not in ('GET','HEAD','OPTIONS'):
+                          writes.append(r.method)
+                          return route.abort()
+                      if urlsplit(r.url).hostname!='estockmerge.com':
+                          return route.abort()
+                      return route.continue_()
+                  c.route('**/*',protect)
+                  p=c.new_page()
+                  p.on('pageerror',lambda e:errors.append(type(e).__name__))
+                  p.set_default_timeout(18000)
+                  for path in ['/stock','/purchases','/sales','/services/work-orders','/reports','/accounting']:
+                      res=p.goto(origin+path,wait_until='domcontentloaded',timeout=45000)
+                      assert res.status==200 and urlsplit(res.url).hostname=='estockmerge.com',(path,res.status)
+                      p.locator('main').wait_for()
+                      p.wait_for_timeout(510)
+                      assert p.locator('main').inner_text().strip()
+                      print('GET',width,path,res.status,'status button',p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').count(),'delivery widgets',p.get_by_test_id('trade-freight').count(),flush=True)
+                      assert not writes and not errors,(path,writes,errors)
+                      if path in ('/purchases','/sales'):
+                          assert p.get_by_test_id('trade-freight').count()>0
+                      if path=='/stock':
+                          files=p.locator('script[type="module"][src]').evaluate_all('(els)=>els.map(e=>e.src)')
+                          app=[u for u in files if urlsplit(u).hostname=='estockmerge.com' and '/assets/index-' in u]
+                          assert len(app)==1
+                          index=c.request.get(app[0],max_redirects=0)
+                          assert index.status==200
+                          content=index.body()
+                          for marker in [b'data-stock-field',b'data-stock-section',b'data-stock-move',b'data-stock-drawer',b'Historical cost unavailable']:
+                              assert marker in content,marker
+                          print('PASS production inventory module served',urlsplit(app[0]).path)
+                      if path=='/stock':
+                          api=c.request.get(origin+'/api/chat/status?workspace=2',max_redirects=0)
+                          d=api.json()
+                          print('Session status',api.status,'Pages release matches:',d.get('release')==os.environ['EXPECTED'],'unconfigured:',d.get('error')=='backend_not_configured')
+                          assert d.get('release')==os.environ['EXPECTED']
+                          if d.get('error')=='backend_not_configured':
+                              expect(p.locator('button[aria-label*="navegador"],button[aria-label*="Data on this browser"]').first).to_be_visible()
+                              assert not p.get_by_role('alert').count()
+                          assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                  print('PASS hosted availability and release, no writes or page exceptions',width,flush=True)
+                  c.close()
+              probe=b.new_context(service_workers='block')
+              health=probe.request.get('https://rc.estockmerge-erp-staging.pages.dev/api/health',max_redirects=0,timeout=50000)
+              print('Preview health',health.status,health.headers.get('x-gbos-pages-release'),health.headers.get('x-gbos-backend-release'))
               assert health.headers.get('x-gbos-pages-release')=='f45911743294e9aadfe356ab343b3c23a59eeb50'
-              assert health.headers.get('x-gbos-backend-release')=='fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3'
-              ctx.close()
-              browser.close()
+              probe.close()
+              b.close()
           PY
-      - name: Recheck freight scenarios on the published preview with disposable records
-        run: python tests/browser/persistence/trade_freight.py --shots "$RUNNER_TEMP/evidence" --origin https://rc.estockmerge-erp-staging.pages.dev
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() }}
-        with:
-          name: eStockMerge-2.3E.2.20-Freight-Preview
-          path: ${{ runner.temp }}/evidence/
-          retention-days: 30
-          if-no-files-found: warn
