@@ -5,7 +5,7 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { formatMinorCurrency } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { creditTargetBalance, reversibleCreditApplication, supplierCreditPlan, type SupplierRefundAction } from '@/lib/supplier-credit'
 import type { Account } from '@/lib/types'
 

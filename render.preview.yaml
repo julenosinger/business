@@ -1,0 +1,34 @@
+# Apply explicitly to a new Preview service after cost approval.
+services:
+  - type: web
+    name: estockmerge-bun-preview
+    runtime: docker
+    repo: https://github.com/julenosinger/business
+    branch: work/erp-2.0.1a.5.1-backend-activation
+    autoDeployTrigger: "off"
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /api/health
+    disk:
+      name: estockmerge-preview-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: GBOS_DEPLOYMENT
+        value: preview
+      - key: GBOS_DB_PATH
+        value: /data/preview.sqlite
+      - key: GBOS_COOKIE_SECURE
+        value: "1"
+      - key: GBOS_ORG_ID
+        value: estockmerge-preview
+      - key: GBOS_API_TOKEN
+        generateValue: true
+      - key: GBOS_LOGIN_SECRET
+        sync: false
+      - key: GBOS_ALLOWED_ORIGIN
+        sync: false
+      - key: GBOS_DEPOSITOR_MAINNET
+        sync: false
+      - key: GBOS_ACCOUNTING_TIME_ZONE
+        sync: false

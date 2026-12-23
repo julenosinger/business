@@ -160,6 +160,7 @@ export function explain(errors: readonly ErrorCode[]): string {
     not_inbound: t('Só remessas de entrada podem ser recebidas.', 'Only inbound shipments can be received.'),
     not_delivered: t('A remessa precisa estar entregue (chegada confirmada).', 'The shipment must be delivered (arrival confirmed).'),
     already_received: t('Esta remessa já foi recebida. O estoque não é somado duas vezes.', 'This shipment was already received. Stock is never added twice.'),
+    freight_review: t('Concilie o frete em Compras antes de receber. Diferenças de quantidade ou moeda exigem revisão.', 'Resolve pending freight in Purchases first. Quantity or currency differences require reconciliation.'),
     invalid_receipt: t('Confira todos os itens: recebido não pode ser negativo e os danificados não podem passar do recebido.', 'Check every item: received cannot be negative and damaged cannot exceed received.'),
     receipt_note_required: t('Há divergência: descreva o que aconteceu nas observações.', 'There is a discrepancy: describe what happened in the notes.'),
     stock_mode_required: t('Escolha se o estoque deve ser somado ou se já foi lançado.', 'Choose whether to add the stock or whether it was already counted.'),

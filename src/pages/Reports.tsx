@@ -1,3 +1,7 @@
+import { ServiceReport } from '@/components/ServiceReport'
+import { costCurrency } from '@/lib/inventory-currency'
+import { reportingContext } from '@/lib/reporting-fx'
+import { FxNotice } from '@/components/accounting/FxNotice'
 import { BRAND_NAME } from '@/lib/brand'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis, treasuryReportSeries, treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
@@ -6,11 +10,12 @@ import { BarChart3, Download, FileSpreadsheet, LineChart, PieChart, PiggyBank, P
 import { AreaChart, Bar, C, Donut } from '@/components/charts'
 import { Button, Empty } from '@/components/ui'
 import { KpiTile } from '@/components/ds/KpiTile'
+import {FreightReport} from '@/components/FreightTrace'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
 import { periodFor, rangeTabs } from '@/pages/Accounting'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, productsForEnvironment, salesForEnvironment, topProductsForEnvironment } from '@/lib/selectors'
 import { marginPercent, fmtDate, downloadCsv, money, num } from '@/lib/format'
@@ -28,9 +33,10 @@ export function Reports() {
   const top = topProductsForEnvironment(data, network, period, 8)
   const series = treasuryReportSeries(data, network, 6)
   const catTotal = cats.reduce((s, c) => s + c.total, 0)
-  const margin = k.revenue > 0 ? (k.profit / k.revenue) * 100 : 0
+  const margin = !Number.isFinite(k.revenue) ? NaN : k.revenue > 0 ? (k.profit / k.revenue) * 100 : 0
   const topMax = Math.max(...top.map((p) => p.revenue), 1)
   const liveSales = salesForEnvironment(data, network).filter((s) => !s.canceledAt)
+  const fx = reportingContext(data)
   const scopedProducts = productsForEnvironment(data, network)
   const scopedAccounts = accountsForEnvironment(data.accounts, network)
   const records = (n: number) => `${n} ${n === 1 ? t('registro', 'record') : t('registros', 'records')}`
@@ -43,8 +49,8 @@ export function Reports() {
       disabled: liveSales.length === 0,
       run: () =>
         downloadCsv('sales.csv', [
-          [t('Data', 'Date'), t('Cliente', 'Customer'), t('Pagamento', 'Payment'), 'Total', t('Custo', 'Cost')],
-          ...liveSales.map((s) => [fmtDate(s.date), s.customerName, s.method, s.total, s.cogs]),
+          [t('Data', 'Date'), t('Cliente', 'Customer'), t('Pagamento', 'Payment'), 'Total', t('Custo', 'Cost'), t('Moeda','Currency')],
+          ...liveSales.map((s) => [fmtDate(s.date), s.customerName, s.method, s.total, s.cogsStatus ? t('CMV pendente', 'COGS pending') : s.cogs, fx.saleSource(s).currency ?? "?"]),
         ]),
     },
     {
@@ -54,8 +60,8 @@ export function Reports() {
       disabled: scopedProducts.length === 0,
       run: () =>
         downloadCsv('inventory.csv', [
-          ['SKU', t('Produto', 'Product'), t('Categoria', 'Category'), t('Estoque', 'Stock'), t('Mínimo', 'Minimum'), t('Custo', 'Cost'), t('Preço', 'Price')],
-          ...scopedProducts.map((p) => [p.sku, p.name, p.category, p.stock, p.minStock, p.cost, p.price]),
+          ['SKU', t('Produto', 'Product'), t('Categoria', 'Category'), t('Estoque', 'Stock'), t('Mínimo', 'Minimum'), t('Custo', 'Cost'), t('Moeda do custo','Cost currency'), t('Preço', 'Price')],
+          ...scopedProducts.map((p) => [p.sku, p.name, p.category, p.stock, p.minStock, costCurrency(data,p) ? p.cost : '', costCurrency(data,p) ?? '?', p.price]),
         ]),
     },
     {
@@ -65,8 +71,8 @@ export function Reports() {
       disabled: scopedAccounts.length === 0,
       run: () =>
         downloadCsv('bills.csv', [
-          [t('Tipo', 'Type'), t('Descrição', 'Description'), t('Parte', 'Party'), t('Vencimento', 'Due date'), t('Valor', 'Amount'), t('Situação', 'Status')],
-          ...scopedAccounts.map((a) => [a.kind === 'payable' ? t('A pagar', 'Payable') : t('A receber', 'Receivable'), a.description, a.contactName, fmtDate(a.dueDate), a.amount, a.status === 'paid' ? t('Liquidada', 'Settled') : t('Em aberto', 'Open')]),
+          [t('Tipo', 'Type'), t('Descrição', 'Description'), t('Parte', 'Party'), t('Vencimento', 'Due date'), t('Valor', 'Amount'), t('Situação', 'Status'), t('Moeda','Currency')],
+          ...scopedAccounts.map((a) => [a.kind === 'payable' ? t('A pagar', 'Payable') : t('A receber', 'Receivable'), a.description, a.contactName, fmtDate(a.dueDate), a.amount, a.status === 'paid' ? t('Liquidada', 'Settled') : t('Em aberto', 'Open'), a.currency ?? '?']),
         ]),
     },
   ]
@@ -80,6 +86,13 @@ export function Reports() {
       />
 
       <CashFlowDetails data={data} period={period} />
+      <FreightReport period={period}/>
+      <ServiceReport key={network + range} period={period} />
+      <div>
+        <h2 className="font-semibold">{t('Indicadores gerais da empresa', 'Company indicators')}</h2>
+        <p className="mt-1 text-xs text-muted">{t('O lucro bruto abaixo desconta o CMV das vendas. Para incluir materiais consumidos e horas alocadas à OS, consulte o desempenho dos serviços.', 'Gross profit below deducts cost of goods sold. See service performance for materials consumed and hours allocated to each order.')}</p>
+      </div>
+      <FxNotice lines={k.pending} currency={data.settings.currency} />
       {k.unconverted.map(({code, amount}) => <p key={code} className="text-sm text-muted">{t('Valores da Treasury aguardando câmbio','Treasury amounts awaiting FX')} · {amount} {code}</p>)}
       {k.cogsIncomplete ? (
         <div className="rounded-xl border border-warn/40 bg-warn/10 p-4 text-sm" role="status">
@@ -94,7 +107,7 @@ export function Reports() {
         <KpiTile tone="ok" icon={<TrendingUp size={20} />} label={t('Receita', 'Revenue')} value={money(k.revenue)} sub={period.label} />
         <KpiTile tone="sky" icon={<Wallet size={20} />} label={t('Lucro bruto', 'Gross profit')} value={money(k.grossProfit)} valueTone={k.grossProfit < 0 ? 'bad' : undefined} sub={t('Receita menos custo das mercadorias', 'Revenue minus cost of goods')} />
         <KpiTile tone="violet" icon={<PiggyBank size={20} />} label={t('Lucro líquido', 'Net profit')} value={money(k.profit)} valueTone={k.profit < 0 ? 'bad' : undefined} sub={k.profit < 0 ? t('Resultado negativo no período', 'Negative result in the period') : t('Após custos e despesas', 'After costs and expenses')} />
-        <KpiTile tone="warn" icon={<Percent size={20} />} label={t('Margem líquida', 'Net margin')} value={marginPercent(margin)} valueTone={margin < 0 ? 'bad' : undefined} sub={k.revenue > 0 ? t('Lucro líquido sobre a receita', 'Net profit over revenue') : t('Sem receita no período', 'No revenue in this period')} />
+        <KpiTile tone="warn" icon={<Percent size={20} />} label={t('Margem líquida', 'Net margin')} value={marginPercent(margin)} valueTone={margin < 0 ? 'bad' : undefined} sub={!Number.isFinite(k.revenue) ? t("Conversão pendente","Pending currency conversion") : k.revenue > 0 ? t('Lucro líquido sobre a receita', 'Net profit over revenue') : t('Sem receita no período', 'No revenue in this period')} />
       </div>
 
       <div className="grid items-stretch gap-4 sm:gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">

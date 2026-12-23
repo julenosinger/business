@@ -1,0 +1,39 @@
+# Existing commissioned service only. Preserve /data, all secrets and auto-deploy off.
+services:
+  - type: web
+    name: estockmerge-bun-staging
+    runtime: docker
+    repo: https://github.com/julenosinger/business
+    branch: work/erp-2.3e.2.2-final-enterprise-readiness
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: bun server/staging-host.ts serve
+    autoDeployTrigger: "off"
+    numInstances: 1
+    plan: 0.5c-512mb
+    healthCheckPath: /api/health
+    disk:
+      name: estockmerge-erp-staging-sqlite
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: GBOS_DEPLOYMENT
+        value: staging
+      - key: GBOS_ORG_ID
+        value: estockmerge-staging
+      - key: GBOS_COOKIE_SECURE
+        value: "1"
+      - key: GBOS_DB_PATH
+        value: /data/staging.sqlite
+      - key: GBOS_ALLOWED_ORIGIN
+        value: https://rc.estockmerge-erp-staging.pages.dev
+      - key: GBOS_ACCOUNTING_TIME_ZONE
+        value: America/Sao_Paulo
+      - key: GBOS_RELEASE
+        sync: false
+      - key: GBOS_STAGING_KEY
+        sync: false
+      - key: GBOS_API_TOKEN
+        sync: false
+      - key: GBOS_LOGIN_USERS
+        sync: false

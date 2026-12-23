@@ -15,6 +15,7 @@
 export type Role = 'owner' | 'accountant' | 'financial_manager' | 'operator' | 'auditor'
 
 export type Permission =
+  | 'copilot.execute'
   | 'ledger.read'
   | 'entry.post'
   | 'entry.reverse'
@@ -32,6 +33,7 @@ export type Permission =
 export const ROLES: Role[] = ['owner', 'accountant', 'financial_manager', 'operator', 'auditor']
 
 const ALL: Permission[] = [
+  'copilot.execute',
   'ledger.read',
   'entry.post',
   'entry.reverse',

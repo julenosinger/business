@@ -136,9 +136,9 @@ export function merchandiseValue(lines: readonly MerchandiseLine[], currency: Cu
 }
 
 /** Subtotais de apresentação, na ordem do documento. Nunca alteram o custo de aquisição. */
-export function merchandiseBreakdown(lines: readonly MerchandiseLine[], currency: CurrencyCode) {
+export function merchandiseBreakdown(lines: readonly MerchandiseLine[], currency: CurrencyCode, valuation = false) {
   const subtotals: bigint[] = []
-  const total = sumMerchandise(lines, currency, false, subtotals)
+  const total = sumMerchandise(lines, currency, valuation, subtotals)
   return total === null ? null : { total, subtotals }
 }
 

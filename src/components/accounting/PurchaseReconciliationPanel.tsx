@@ -1,9 +1,10 @@
+import { uiAction } from '@/lib/ui-action'
 import { useMemo, useState } from 'react'
 import { BookText, CheckCircle2, ExternalLink, FileSearch, PackageCheck, ShieldAlert, Truck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
 import { planPurchaseReconciliation, type PurchaseAcctStatus, type PurchaseReconItem } from '@/lib/accounting/purchase-reconcile'
 import { fmtDate, money } from '@/lib/format'
@@ -43,9 +44,9 @@ export function PurchaseReconciliationPanel() {
   const review = plan.filter((i) => i.status === 'requires_review')
   const posted = plan.filter((i) => i.status === 'posted')
 
-  const apply = () => {
+  const apply = async () => {
     if (ready.length === 0) return
-    const r = reconcilePurchases(ready.map((i) => i.purchaseId))
+    const r = (await reconcilePurchases(ready.map((i) => i.purchaseId)))
     if (!r.ok) {
       toast.error(t('Falha ao conciliar compras.', 'Failed to reconcile purchases.'))
       return
@@ -75,7 +76,7 @@ export function PurchaseReconciliationPanel() {
         {ready.length > 0 ? <Badge tone="neutral">{ready.length} {t('prontas para lançar', 'ready to post')}</Badge> : null}
         {review.length > 0 ? <Badge tone="bad">{review.length} {t('requerem revisão', 'require review')}</Badge> : null}
         {ready.length > 0 ? (
-          <Button small onClick={apply}>
+          <Button small onClick={uiAction(apply)}>
             <PackageCheck size={15} /> {t('Lançar', 'Post')} {ready.length}
           </Button>
         ) : null}

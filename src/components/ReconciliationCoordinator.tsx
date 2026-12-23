@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { backoffDelay, isAutoReconcilable } from '@/lib/reconciliation'
 
 const BASE_MS = 30_000

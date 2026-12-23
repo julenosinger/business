@@ -10,7 +10,7 @@ const TODAY = '2026-11-21'
 const base = (): AppData =>
   ({
     products: [
-      { id: 'p1', sku: 'CAF-001', name: 'Café', category: 'x', unit: 'un', cost: 10, price: 20, stock: 10, minStock: 1 },
+      { id: 'p1', costCurrency: 'BRL', sku: 'CAF-001', name: 'Café', category: 'x', unit: 'un', cost: 10, price: 20, stock: 10, minStock: 1 },
       { id: 'p2', sku: 'CHA-002', name: 'Chá', category: 'x', unit: 'un', cost: 5, price: 9, stock: 4, minStock: 1 },
     ],
     moves: [],
@@ -23,8 +23,8 @@ const base = (): AppData =>
     requests: [],
     shipments: [],
     purchases: [
-      { id: 'PUR-0001', date: TODAY, supplierName: 'Forn A', items: [{ productId: 'p1', name: 'Café', sku: 'CAF-001', qty: 20, cost: 12 }], total: 240, stockPosted: false, createdAt: NOW },
-      { id: 'PUR-0002', date: TODAY, supplierName: 'Forn B', items: [{ productId: 'p2', name: 'Chá', sku: 'CHA-002', qty: 8, cost: 6 }], total: 48, stockPosted: true, createdAt: NOW },
+      { id: 'PUR-0001', currency: 'BRL', date: TODAY, supplierName: 'Forn A', items: [{ productId: 'p1', name: 'Café', sku: 'CAF-001', qty: 20, cost: 12 }], total: 240, stockPosted: false, createdAt: NOW },
+      { id: 'PUR-0002', currency: 'BRL', date: TODAY, supplierName: 'Forn B', items: [{ productId: 'p2', name: 'Chá', sku: 'CHA-002', qty: 8, cost: 6 }], total: 48, stockPosted: true, createdAt: NOW },
     ] satisfies PurchaseRef[],
     receipts: [],
     settings: { company: 'X', branch: 'Y', owner: 'Z', currency: 'BRL', usdcRate: null, approvalLimit: null },

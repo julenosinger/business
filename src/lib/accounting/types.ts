@@ -12,7 +12,9 @@ export type AccountSubtype =
   | 'usdc_gateway'
   | 'receivable'
   | 'inventory'
+  | 'customer_advance'
   | 'supplier_advance'
+  | 'freight_transit'
   | 'unallocated_receipt'
   | 'customer_refund'
   | 'payable'
@@ -54,6 +56,7 @@ export type SourceModule = 'cashbook' | 'sales' | 'purchases' | 'payables' | 're
 export type EventType =
   | 'cashbook.income'
   | 'cashbook.expense'
+  | 'customer.advance'
   | 'sale.recorded'
   | 'receivable.settled'
   | 'purchase.recorded'

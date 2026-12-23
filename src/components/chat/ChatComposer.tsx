@@ -8,11 +8,12 @@ interface Props {
   onSend: (text: string) => void
   /** Incrementar para devolver o foco ao campo (ex.: após escolher uma sugestão). */
   focusTick?: number
+  sendAvailable?: boolean
   disabled?: boolean
 }
 
 /** Campo de composição fixo no rodapé do workspace (controlado pelo pai). Enter envia, Shift+Enter quebra linha. */
-export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled = false }: Props) {
+export function ChatComposer({ value, onChange, onSend, focusTick = 0, sendAvailable = true, disabled = false }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null)
 
   // Cresce com o conteúdo até o limite (max-h do CSS) e volta ao tamanho mínimo quando esvazia.
@@ -27,7 +28,7 @@ export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled 
     if (focusTick > 0) ref.current?.focus()
   }, [focusTick])
 
-  const canSend = !disabled && value.trim().length > 0
+  const canSend = sendAvailable && !disabled && value.trim().length > 0
 
   const submit = () => {
     if (!canSend) return
@@ -54,6 +55,7 @@ export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled 
               submit()
             }
           }}
+          maxLength={4000}
           rows={1}
           aria-label={t('Escreva sua mensagem', 'Type your message')}
           placeholder={t('Pergunte sobre o seu negócio…', 'Ask about your business…')}
@@ -70,7 +72,7 @@ export function ChatComposer({ value, onChange, onSend, focusTick = 0, disabled 
       </form>
       <p className="mx-auto mt-2 flex w-full max-w-5xl items-start gap-1.5 text-[11px] text-subtle">
         <Info size={12} className="mt-px shrink-0" />
-        <span>{t('As respostas usam apenas os dados reais da sua empresa (somente leitura). Nenhuma operação é executada automaticamente.', 'Responses use only your real business data (read-only). No operation is performed automatically.')}</span>
+        <span>{t('Revise e confirme antes de gravar alterações. Não envie credenciais.', 'Review and confirm before saving changes. Never send credentials.')}</span>
       </p>
     </div>
   )

@@ -1,5 +1,8 @@
+import { uiAction } from '@/lib/ui-action'
+import { FxNotice } from '@/components/accounting/FxNotice'
 import { serviceRevenueMinor } from '@/lib/sale-pricing'
-import { toDisplayNumber } from '@/lib/accounting/money'
+import { displayProjection, saleProjection, reportingContext } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { CashFlowDetails } from '@/components/accounting/CashFlowDetails'
 import {treasuryReportKpis,treasuryReportExpenses} from '@/lib/accounting/treasury-reports'
 import { useState } from 'react'
@@ -16,8 +19,10 @@ import { GeneralLedgerTab } from '@/components/accounting/GeneralLedgerTab'
 import { ChartOfAccountsTab } from '@/components/accounting/ChartOfAccountsTab'
 import { ReconciliationTab } from '@/components/accounting/ReconciliationTab'
 import { PeriodsTab } from '@/components/accounting/PeriodsTab'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
+import { CashPurchase, PurchaseDisclosure } from '@/components/PurchaseDisclosure'
+import { CashSale, SaleDisclosure } from '@/components/SaleDisclosure'
 import { useNetwork } from '@/lib/network'
 import { useUrlParam } from '@/lib/router'
 import { entriesForEnvironment, inPeriod, monthPeriod, salesForEnvironment, type Period } from '@/lib/selectors'
@@ -104,12 +109,12 @@ function EntryModal({ target, onClose }: { target: Entry | 'new' | null; onClose
           </Button>
           <Button
             disabled={!(value > 0) || !description.trim() || !isValidIso(date)}
-            onClick={() => {
+            onClick={uiAction(async () => {
               const payload = { type, category, description: description.trim(), amount: value, date }
-              const res = editing ? updateEntry(editing.id, payload) : addEntry(payload)
+              const res = editing ? (await updateEntry(editing.id, payload)) : (await addEntry(payload))
               // Fecha somente após sucesso confirmado; em falha, preserva os dados digitados.
               if (res.ok) onClose()
-            }}
+            })}
           >
             {t('Salvar', 'Save')}
           </Button>
@@ -145,11 +150,12 @@ export function Accounting() {
   const period = periodFor(range)
   const k = treasuryReportKpis(data, network, period)
   const cats = treasuryReportExpenses(data, network, period).filter((c) => c.category !== CAT_PURCHASE && c.category !== CAT_SALES)
+  const periodPurchases = data.purchases.filter(p => p.environment === network && inPeriod(p.date, period))
   const periodSales = salesForEnvironment(data, network).filter(sale => !sale.canceledAt && inPeriod(sale.date, period))
-  const salesRev = periodSales.reduce((sum, sale) => sum + sale.total, 0)
-  const currency = data.settings.currency
-  const servicesRev = toDisplayNumber(periodSales.reduce((sum, sale) =>
-    sum + (serviceRevenueMinor(sale.items, sale.total, currency) ?? 0n), 0n), currency)
+  const fx = reportingContext(data)
+  const salesRev = displayProjection(saleProjection(data,periodSales))
+  const servicesRev = displayProjection(saleProjection(data,periodSales.filter(s => s.items.some(i=>i.serviceId)),
+    (sale,currency)=>serviceRevenueMinor(sale.items,sale.total,currency)))
   const entries = entriesForEnvironment(data, network).filter((e) => inPeriod(e.date, period) && (filter === 'all' || e.type === filter))
   const shown = entries.slice(0, limit)
   const margin = k.revenue > 0 ? (k.profit / k.revenue) * 100 : null
@@ -158,11 +164,11 @@ export function Accounting() {
   const totalCats = cats.reduce((s, c) => s + c.total, 0)
   const unassignedEntries = data.entries.filter((e) => !e.environment || e.environment === 'unassigned')
 
-  const classifyEntry = (id: string, env: 'mainnet' | 'testnet') => {
+  const classifyEntry = async (id: string, env: 'mainnet' | 'testnet') => {
     const e = data.entries.find((x) => x.id === id)
     if (!e) return
     if (window.confirm(t(`Classificar o lançamento "${e.description}" como ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? Esta ação fica registrada na auditoria.`, `Classify the "${e.description}" entry as ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? This action is recorded in the audit trail.`))) {
-      setEntryEnvironment(id, env)
+      (await setEntryEnvironment(id, env))
     }
   }
 
@@ -186,7 +192,7 @@ export function Accounting() {
       </button>
       <button
         aria-label={t('Remover lançamento', 'Remove entry')}
-        onClick={() => removeEntry(e.id)}
+        onClick={uiAction(async () => (await removeEntry(e.id)))}
         className="flex size-9 items-center justify-center rounded-lg text-subtle hover:bg-fill/10 hover:text-bad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60"
       >
         <Trash2 size={15} />
@@ -196,6 +202,7 @@ export function Accounting() {
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      <FxNotice lines={k.pending} currency={data.settings.currency} />
       <PageTop
         title={t('Contabilidade', 'Accounting')}
         subtitle={t('Livro-caixa com entradas e saídas, e o resultado do período (DRE simplificada).', 'Cash book with inflows and outflows, plus the period result (simplified income statement).')}
@@ -244,14 +251,14 @@ export function Accounting() {
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold">{e.description}</div>
                     <div className="text-[11px] text-subtle">
-                      {fmtDate(e.date)} · {cat(e.category)} · {e.type === 'in' ? '+' : '-'} {money(e.amount)} · {origin}
+                      {fmtDate(e.date)} · {cat(e.category)} · {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)} · {origin}
                     </div>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <Button small variant="subtle" onClick={() => classifyEntry(e.id, 'mainnet')}>
+                    <Button small variant="subtle" onClick={uiAction(() => classifyEntry(e.id, 'mainnet'))}>
                       {t('Mainnet', 'Mainnet')}
                     </Button>
-                    <Button small variant="subtle" onClick={() => classifyEntry(e.id, 'testnet')}>
+                    <Button small variant="subtle" onClick={uiAction(() => classifyEntry(e.id, 'testnet'))}>
                       {t('Testnet', 'Testnet')}
                     </Button>
                   </div>
@@ -382,6 +389,18 @@ export function Accounting() {
             </div>
           </div>
 
+          {filter !== 'in' && periodPurchases.length > 0 && <details className="border-b border-line px-4 py-3 text-sm sm:px-5">
+            <summary className="cursor-pointer font-semibold text-sky">{t('Compras do período', 'Period purchases')} · {periodPurchases.length}</summary>
+            <p className="mt-2 text-xs text-muted">{t('Por data da compra. Apenas pagamentos entram no caixa.', 'By purchase date. Only payments enter the cash book.')}</p>
+            <ul className="divide-y divide-line">{periodPurchases.map(p =>
+              <li key={p.id} className="py-2">{p.supplierName} · {fmtDate(p.date)} · {originalMoney(p.total,p.currency)}<PurchaseDisclosure purchase={p}/></li>)}</ul>
+          </details>}
+          {periodSales.some(s => s.accountId) && <details className="border-b border-line px-4 py-3 text-sm sm:px-5">
+            <summary className="cursor-pointer font-semibold text-sky">{t('Vendas com contas a receber', 'Sales linked to receivables')} · {periodSales.filter(s => s.accountId).length}</summary>
+            <p className="mt-2 text-xs text-muted">{t('Por data da venda. Somente recebimentos entram no caixa.', 'By sale date. Only collections enter the cash book.')}</p>
+            <ul className="divide-y divide-line">{periodSales.filter(s => s.accountId).map(s =>
+              <li key={s.id} className="py-2">{s.customerName} · {fmtDate(s.date)} · {originalMoney(s.total, s.currency)}<SaleDisclosure sale={s}/></li>)}</ul>
+          </details>}
           {entries.length === 0 ? (
             <Empty icon={<BookOpen size={22} />} title={t('Sem lançamentos no período', 'No entries in this period')} text={t('Vendas, pagamentos e recebimentos aparecem aqui automaticamente.', 'Sales, payments and receipts show up here automatically.')} />
           ) : (
@@ -404,9 +423,9 @@ export function Accounting() {
                         <td className={td}>
                           <Badge tone={e.type === 'in' ? 'ok' : 'bad'}>{cat(e.category)}</Badge>
                         </td>
-                        <td className={`${td} max-w-[280px] truncate`}>{e.description}</td>
+                        <td className={`${td} max-w-[280px]`}><p className="truncate">{e.description}</p><CashSale entry={e} /><CashPurchase entry={e}/></td>
                         <td className={`${td} num text-right font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>
-                          {e.type === 'in' ? '+' : '-'} {money(e.amount)}
+                          {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)}
                         </td>
                         <td className={`${td} text-right`}>{rowActions(e)}</td>
                       </tr>
@@ -423,11 +442,11 @@ export function Accounting() {
                         <Badge tone={e.type === 'in' ? 'ok' : 'bad'}>{cat(e.category)}</Badge>
                         <span className="text-xs text-subtle">{fmtDate(e.date)}</span>
                       </div>
-                      <p className="mt-1.5 truncate text-sm">{e.description}</p>
+                      <p className="mt-1.5 truncate text-sm">{e.description}</p><CashSale entry={e} /><CashPurchase entry={e}/>
                     </div>
                     <div className="shrink-0 text-right">
                       <div className={`num whitespace-nowrap text-sm font-semibold ${e.type === 'in' ? 'text-ok' : 'text-bad'}`}>
-                        {e.type === 'in' ? '+' : '-'} {money(e.amount)}
+                        {e.type === 'in' ? '+' : '-'} {originalMoney(e.amount,fx.entrySource(e).currency ?? undefined)}
                       </div>
                       <div className="mt-1">{rowActions(e)}</div>
                     </div>

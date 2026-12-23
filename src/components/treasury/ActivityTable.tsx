@@ -6,7 +6,7 @@ import { ChainIcon } from '@/components/ChainIcon'
 import { chainByKey } from '@/lib/gateway'
 import { shortAddr, usdcFmt } from '@/lib/format'
 import { locale, t } from '@/lib/i18n'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { TreasuryOp } from '@/lib/types'
 import type { Movement } from '@/lib/treasury-movement'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
@@ -133,7 +133,7 @@ export function ActivityTable({ rows, zone }: { rows: Movement[]; zone?: string 
         return
       }
     }
-    const r = reconcileAccounting(op.id)
+    const r = (await reconcileAccounting(op.id))
     if (!r.ok) toast.error(r.error === 'not_confirmed' ? t('A liquidação on-chain ainda não está confirmada.', 'On-chain settlement is not confirmed yet.') : t('Operação não encontrada.', 'Operation not found.'))
     else if (r.status === 'settled' || r.status === 'partially_settled') toast.success(t('Contabilidade reconciliada.', 'Accounting reconciled.'))
     else toast.warning(t('Ainda requer revisão (ex.: moeda ou câmbio ausentes).', 'Still requires review (e.g. missing currency or FX).'))

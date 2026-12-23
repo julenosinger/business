@@ -1,4 +1,10 @@
-import { payrollNeedsProof } from '@/lib/payroll-payment'
+import { uiAction } from '@/lib/ui-action'
+import { displayProjection, outstandingProjection } from '@/lib/reporting-fx'
+import { PayrollLinks, PayrollReview, salaryState, salaryTotal } from '@/components/PayrollReview'
+import { payrollEligible } from '@/lib/payroll-review'
+import { SUPPORTED_CURRENCIES } from '@/lib/accounting/money'
+import { exactAmount } from '@/lib/sale-pricing'
+import { payrollMonth, payrollNeedsProof } from '@/lib/payroll-payment'
 import { useState } from 'react'
 import { Briefcase, CalendarCheck, ClipboardList, Coins, Copy, Eye, Pencil, Plus, Receipt, Trash2, UserRound, Users, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
@@ -14,24 +20,25 @@ import { Bar, C } from '@/components/charts'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, employeesForEnvironment } from '@/lib/selectors'
 import { CountryField, PhoneField } from '@/components/RegistrationFields'
 import { phoneDetails } from '@/lib/registration'
 import { isValidAddress } from '@/lib/gateway'
-import { addDays, fmtDate, money, monthTitle, parseNum, shortAddr, today } from '@/lib/format'
+import { fmtDate, money, monthTitle, formatCurrency, shortAddr, today } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { Employee } from '@/lib/types'
 
-const blank = { countryCode: '', name: '', role: '', salary: '', wallet: '', admission: today(), registration: '', department: '', email: '', phone: '', contractType: '', costCenter: '', notes: '' }
+const blank = { salaryCurrency: '', countryCode: '', name: '', role: '', salary: '', wallet: '', admission: today(), registration: '', department: '', email: '', phone: '', contractType: '', costCenter: '', notes: '' }
 
 function employeeToForm(e?: Employee, countryCode = ''): typeof blank {
   if (!e) return { ...blank, countryCode }
   return {
     countryCode: e.countryCode ?? '',
     name: e.name,
+    salaryCurrency: e.salaryCurrency ?? '',
     role: e.role,
     salary: String(e.salary),
     wallet: e.wallet,
@@ -58,7 +65,9 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
     setForm(employeeToForm(editing ?? undefined, data.settings.businessRegistration?.countryCode))
   }
   const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [k]: e.target.value }))
-  const salary = parseNum(form.salary)
+  const stale = editing && !data.employees.some(e => e.id === editing.id && JSON.stringify(e) === JSON.stringify(editing))
+  const salaryCurrency = SUPPORTED_CURRENCIES.find(c => c === form.salaryCurrency) ?? data.settings.currency
+  const salary = exactAmount(form.salary, salaryCurrency)
   const walletOk = form.wallet.trim() === '' || isValidAddress(form.wallet.trim())
   const unchangedPhone = !!editing && form.phone === (editing.phone ?? '') && form.countryCode === (editing.countryCode ?? '')
   const phone = phoneDetails(form.phone,form.countryCode)
@@ -113,9 +122,17 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
         </FormSection>
 
         <FormSection title={t('Remuneração', 'Compensation')} icon={<Coins size={14} />}>
+          <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
           <Field label={t('Salário mensal', 'Monthly salary')} required>
             <input className={`${inputCls} num`} inputMode="decimal" value={form.salary} onChange={set('salary')} placeholder={t('0,00', '0.00')} />
           </Field>
+          <Field label={t('Moeda do salário','Salary currency')}>
+            <select className={inputCls} value={salaryCurrency} onChange={ev => setForm(f=>({...f,salaryCurrency:ev.target.value}))}>
+              {SUPPORTED_CURRENCIES.map(c => <option key={c}>{c}</option>)}
+            </select>
+          </Field>
+          </div>
+          {form.salary && !(salary > 0) && <FormFieldError>{t('Confira o valor e as casas decimais da moeda.', 'Check the amount and currency precision.')}</FormFieldError>}
         </FormSection>
 
         <FormSection title={t('Pagamento digital', 'Digital payment')} icon={<Wallet size={14} />}>
@@ -156,13 +173,14 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
           </div>
         ) : null}
 
+        {stale && <p role="alert" className="text-bad">{t('O cadastro foi alterado. Reabra para revisar.', 'Employee changed. Reopen to review.')}</p>}
         <FormFooter
           left={<EnvironmentBadge />}
           onCancel={onClose}
-          submitDisabled={!form.name.trim() || !(salary > 0) || !walletOk || !isValidIso(form.admission) || emailInvalid || (!phone.valid && !unchangedPhone)}
-          onSubmit={() => {
-            const payload = { ...form, phoneE164: phone.e164, name: form.name.trim(), salary, wallet: form.wallet.trim(), email: form.email.trim() }
-            const res = editing ? updateEmployee(editing.id, payload) : addEmployee({ ...payload, active: true })
+          submitDisabled={!!stale || !form.name.trim() || !(salary > 0) || !walletOk || !isValidIso(form.admission) || emailInvalid || (!phone.valid && !unchangedPhone)}
+          onSubmit={uiAction(async () => {
+            const payload = { ...form, salaryCurrency, phoneE164: phone.e164, name: form.name.trim(), salary, wallet: form.wallet.trim(), email: form.email.trim() }
+            const res = editing ? (await updateEmployee(editing.id, payload)) : (await addEmployee({ ...payload, active: true }))
             if (res.ok) {
               draft.clear()
               onClose()
@@ -170,7 +188,7 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
             } else {
               toast.error(res.message)
             }
-          }}
+          })}
         />
       </div>
     </Modal>
@@ -178,29 +196,27 @@ function EmployeeModal({ target, onClose }: { target: Employee | 'new' | null; o
 }
 
 export function Employees() {
-  const { data, updateEmployee, removeEmployee, runPayroll } = useStore()
+  const { data, updateEmployee, removeEmployee } = useStore()
   const { requestPay, requestIntent } = useNav()
   const network = useNetwork()
   const employees = employeesForEnvironment(data, network)
   const [target, setTarget] = useState<Employee | 'new' | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const month = today().slice(0, 7)
+  const [month,setMonth] = useState(today().slice(0,7))
+  const [generating,setGenerating] = useState(false)
+  const [query,setQuery] = useState('')
+  const [filter,setFilter] = useState('all')
+  const visible = employees.filter(e => (filter === 'all' || e.active === (filter === 'active')) &&
+    [e.name,e.role,e.registration,e.department,e.costCenter,e.email].some(x => x?.toLowerCase().includes(query.trim().toLowerCase())))
+  const eligible = employees.filter(e => payrollEligible(e,month,network))
   const active = employees.filter((e) => e.active)
-  const payroll = active.reduce((s, e) => s + e.salary, 0)
-  const payrollAccounts = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.description.endsWith(month))
-  const openPayroll = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && a.status === 'open')
-  const openTotal = openPayroll.reduce((s, a) => s + a.amount, 0)
+  const payroll = salaryTotal(active,data.settings.currency)
+  const payrollAccounts = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && payrollMonth(a) === month)
+  const openPayroll = accountsForEnvironment(data.accounts, network).filter((a) => a.source === 'payroll' && !a.canceledAt && a.status === 'open')
+  const openTotal = displayProjection(outstandingProjection(data,openPayroll))
   const paidThisMonth = payrollAccounts.filter((a) => a.status === 'paid' && !payrollNeedsProof(data,a)).length
-  const complete = active.length > 0 && payrollAccounts.length >= active.length
-
-  const generate = () => {
-    const n = runPayroll(month, addDays(`${month}-01`, 34).slice(0, 8) + '05')
-    toast[n ? 'success' : 'info'](
-      n
-        ? t(`Folha de ${monthTitle(month)} gerada: ${n} pagamento(s).`, `${monthTitle(month)} payroll created: ${n} payment(s).`)
-        : t('A folha deste mês já foi gerada.', 'This month payroll was already created.'),
-    )
-  }
+  const count = eligible.filter(e => payrollAccounts.some(a => !a.canceledAt && a.employeeId === e.id)).length
+  const complete = eligible.length > 0 && count === eligible.length
 
   const copyWallet = (w: string) => {
     void navigator.clipboard.writeText(w).then(
@@ -224,17 +240,15 @@ export function Employees() {
     )
 
   const activeBadge = (e: Employee) => (
-    <button onClick={() => updateEmployee(e.id, { active: !e.active })} aria-label={e.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
+    <button onClick={uiAction(async () => (await updateEmployee(e.id, { active: !e.active })))} aria-label={e.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet/60">
       <Badge tone={e.active ? 'ok' : 'neutral'}>{e.active ? t('Ativo', 'Active') : t('Inativo', 'Inactive')}</Badge>
     </button>
   )
 
   const payrollBadge = (e: Employee) => {
-    if (!e.active) return <span className="text-xs text-subtle">—</span>
     const acc = payrollAccounts.find((a) => a.employeeId === e.id)
     if (!acc) return <Badge>{t('Não gerada', 'Not created')}</Badge>
-    if (payrollNeedsProof(data,acc)) return <Badge tone="warn">{t('Baixa em revisão','Settlement under review')}</Badge>
-    return acc.status === 'paid' ? <Badge tone="ok">{t('Paga', 'Paid')}</Badge> : <Badge tone="warn">{t('Pendente', 'Pending')}</Badge>
+    return <Badge tone={acc.status === 'paid' && !payrollNeedsProof(data,acc) ? 'ok' : 'warn'}>{salaryState(data,acc)}</Badge>
   }
 
   const actions = (e: Employee) => {
@@ -252,7 +266,7 @@ export function Employees() {
         <button aria-label={t('Editar', 'Edit')} onClick={() => setTarget(e)} className={`${iconBtn} text-muted`}>
           <Pencil size={15} />
         </button>
-        <button aria-label={t('Remover', 'Remove')} onClick={() => removeEmployee(e.id)} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
+        <button aria-label={t('Remover', 'Remove')} onClick={uiAction(async () => (await removeEmployee(e.id)))} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
           <Trash2 size={15} />
         </button>
       </div>
@@ -277,8 +291,8 @@ export function Employees() {
                 <Coins size={16} /> {t(`Pagar folha em USDC (${openPayroll.length})`, `Pay payroll in USDC (${openPayroll.length})`)}
               </Button>
             ) : null}
-            <Button variant="ghost" onClick={generate} disabled={active.length === 0}>
-              <Receipt size={16} /> {t('Gerar folha de', 'Create payroll for')} {monthTitle(month)}
+            <Button variant="ghost" onClick={() => setGenerating(true)} disabled={active.length === 0}>
+              <Receipt size={16} /> {t('Preparar folha', 'Prepare payroll')}
             </Button>
             <Button onClick={() => setTarget('new')}>
               <Plus size={16} /> {t('Novo funcionário', 'New employee')}
@@ -293,13 +307,13 @@ export function Employees() {
         <>
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
         <KpiTile tone="sky" icon={<Users size={20} />} label={t('Funcionários ativos', 'Active employees')} value={String(active.length)} sub={`${employees.length - active.length} ${t('inativo(s)', 'inactive')}`} />
-        <KpiTile tone="violet" icon={<Wallet size={20} />} label={t('Folha mensal', 'Monthly payroll')} value={money(payroll)} sub={t('soma dos salários ativos', 'sum of active salaries')} />
+        <KpiTile tone="violet" icon={<Wallet size={20} />} label={t('Folha mensal', 'Monthly payroll')} value={payroll} sub={t('soma dos salários ativos', 'sum of active salaries')} />
         <KpiTile
           tone="ok"
           icon={<CalendarCheck size={20} />}
-          label={t('Folha do mês gerada', 'Payroll created this month')}
-          value={`${payrollAccounts.length}/${active.length}`}
-          sub={active.length === 0 ? '—' : complete ? t('Folha completa', 'Payroll complete') : t('Falta gerar a folha', 'Payroll still to create')}
+          label={monthTitle(month)}
+          value={`${count}/${eligible.length}`}
+          sub={eligible.length === 0 ? '—' : complete ? t('Folha completa', 'Payroll complete') : t('Falta gerar a folha', 'Payroll still to create')}
         />
         <KpiTile
           tone="warn"
@@ -310,6 +324,19 @@ export function Employees() {
           sub={openPayroll.length ? `${openPayroll.length} ${t('pagamento(s) em aberto', 'open payment(s)')}` : t('Nada pendente', 'Nothing pending')}
         />
       </div>
+
+      <TCard className="p-4 sm:p-5">
+        <div className="grid items-end gap-3 sm:grid-cols-[1fr_2fr_1fr]">
+          <Field label={t('Competência','Payroll month')}>
+            <input className={inputCls} type="month" value={month} onChange={e => { if (isValidIso(e.target.value+'-01')) setMonth(e.target.value) }}/>
+          </Field>
+          <Field label={t('Buscar na equipe','Search team')}><input type="search" className={inputCls} placeholder={t('Nome, matrícula, cargo ou setor','Name, ID, role or department')} value={query} onChange={e => setQuery(e.target.value)}/></Field>
+          <Field label={t('Situação','Status')}><select className={inputCls} value={filter} onChange={e => setFilter(e.target.value)}>
+            <option value="all">{t('Todos','All')}</option><option value="active">{t('Ativos','Active')}</option><option value="inactive">{t('Inativos','Inactive')}</option>
+          </select></Field>
+        </div>
+        <PayrollLinks accounts={payrollAccounts}/>
+      </TCard>
 
       {openPayroll.length > 0 ? (
         <TCard tint="warn" className="p-4 sm:p-5">
@@ -336,7 +363,7 @@ export function Employees() {
         <div className="border-b border-line p-4 sm:px-5">
           <PanelTitle icon={<UserRound size={18} />} title={t('Equipe', 'Team')} subtitle={`${employees.length} ${employees.length === 1 ? t('funcionário', 'employee') : t('funcionários', 'employees')}`} />
         </div>
-        {employees.length === 0 ? (
+        {visible.length === 0 && employees.length > 0 ? <p className="p-4">{t('Nenhum resultado','No matches')}</p> : employees.length === 0 ? (
           <Empty
             icon={<UserRound size={22} />}
             title={t('Nenhum funcionário cadastrado', 'No employees yet')}
@@ -362,7 +389,7 @@ export function Employees() {
                   </tr>
                 </thead>
                 <tbody>
-                  {employees.map((e) => (
+                  {visible.map((e) => (
                     <tr key={e.id} className="transition hover:bg-fill/5">
                       <td className={td}>
                         <div className="flex items-center gap-3">
@@ -379,7 +406,7 @@ export function Employees() {
                       <td className={td}>{walletCell(e)}</td>
                       <td className={td}>{activeBadge(e)}</td>
                       <td className={td}>{payrollBadge(e)}</td>
-                      <td className={`${td} num text-right font-semibold`}>{money(e.salary)}</td>
+                      <td className={`${td} num text-right font-semibold`}>{formatCurrency(e.salary,e.salaryCurrency ?? data.settings.currency)}</td>
                       <td className={`${td} text-right`}>{actions(e)}</td>
                     </tr>
                   ))}
@@ -388,7 +415,7 @@ export function Employees() {
             </div>
 
             <ul className="divide-y divide-line md:hidden">
-              {employees.map((e) => (
+              {visible.map((e) => (
                 <li key={e.id} className="space-y-3 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
@@ -402,7 +429,7 @@ export function Employees() {
                         </p>
                       </div>
                     </div>
-                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{money(e.salary)}</div>
+                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{formatCurrency(e.salary,e.salaryCurrency ?? data.settings.currency)}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {activeBadge(e)}
@@ -421,6 +448,7 @@ export function Employees() {
         </>
       )}
 
+      {generating && <PayrollReview key={month+network} month={month} onClose={() => setGenerating(false)}/>}
       {target && <EmployeeModal key={target === 'new' ? 'new' : target.id} target={target} onClose={() => setTarget(null)} />}
     </div>
   )

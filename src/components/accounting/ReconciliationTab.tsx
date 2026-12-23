@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { openingCandidates } from '@/lib/accounting/opening-stock'
 import { usdcFmt } from '@/lib/format'
 import { gatewayDirectDepositor } from '@/lib/gateway-direct'
@@ -14,7 +15,7 @@ import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { RecoveryPanel } from './RecoveryPanel'
 import { EntryDrawer } from './EntryDrawer'
 import { explainLedger, reasonText } from './messages'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { appDataForEnvironment } from '@/lib/environment-scope'
 import { buildReconciliation, summarize, type ReconGroup, type ReconItem, type ReconState } from '@/lib/accounting/reconcile-center'
@@ -32,7 +33,7 @@ const ADAPTERS: { key: AdapterKey; title: () => string; text: () => string }[] =
   { key: 'sales', title: () => t('Vendas e PDV', 'Sales and POS'), text: () => t('Receita e custo das mercadorias; cancelamento estorna. Venda a prazo: ligue também Contas a pagar e receber.', 'Revenue and cost of goods; cancellation reverses. For credit sales also turn on Payables and receivables.') },
   { key: 'payables', title: () => t('Contas a pagar e receber (inclui frete)', 'Payables and receivables (incl. freight)'), text: () => t('Criação, edição e remoção da obrigação e a baixa. A baixa em USDC depende da verificação da rede.', 'Obligation creation, edit, removal and settlement. USDC settlement requires network verification.') },
   { key: 'purchases', title: () => t('Compras', 'Purchases'), text: () => t('Estoque e fornecedor; só lança quando o estoque efetivamente entra.', 'Inventory and supplier; posts only when stock actually enters.') },
-  { key: 'payroll', title: () => t('Folha de pagamento', 'Payroll'), text: () => t('Apropriação do salário e pagamento.', 'Salary accrual and payment.') },
+  { key: 'payroll', title: () => t('Folha de pagamento', 'Payroll'), text: () => t('Com competência informada, Contas a pagar e receber também contabiliza a folha. Os registros anteriores permanecem iguais.', 'Payables and receivables also posts payroll with an explicit month. Earlier records stay unchanged.') },
   { key: 'treasury', title: () => t('Tesouraria (depósitos)', 'Treasury (deposits)'), text: () => t('Depósitos são lançados após a verificação do crédito na Gateway.', 'Deposits post after the Gateway credit is verified.') },
 ]
 
@@ -53,13 +54,14 @@ function AutoPostingPanel() {
             <div className="min-w-0 text-sm">
               <div className="font-semibold">{a.title()}</div>
               <p className="text-xs text-subtle text-pretty">{a.text()}</p>
+              {a.key === 'payroll' && !flags.payroll && flags.payables && <p className="mt-1 text-xs font-semibold text-sky">{t('Folha por competência ativa via Contas a pagar.', 'Monthly payroll active through Payables.')}</p>}
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={flags[a.key]}
               aria-label={a.title()}
-              onClick={() => setLedgerAdapter(a.key, !flags[a.key])}
+              onClick={uiAction(async () => (await setLedgerAdapter(a.key, !flags[a.key])))}
               className={clsx('relative mt-0.5 h-6 w-11 shrink-0 rounded-full border border-line transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:transition-none', flags[a.key] ? 'bg-ok/60' : 'bg-fill/15')}
             >
               <span className={clsx('absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left] duration-150 motion-reduce:transition-none', flags[a.key] ? 'left-[22px]' : 'left-0.5')} />
@@ -68,7 +70,7 @@ function AutoPostingPanel() {
         ))}
       </ul>
       <p className="mt-3 text-xs text-subtle text-pretty">
-        {t('Modo transitório: os dados ficam no navegador (localStorage), sem consistência multiusuário de produção. Lançamentos postados são imutáveis; correções usam estorno vinculado.', 'Transitional mode: data lives in the browser (localStorage), without production-grade multi-user consistency. Posted entries are immutable; corrections use linked reversals.')}
+        {t('Os registros deste navegador ficam no IndexedDB. Não há sincronização automática entre dispositivos. Correções usam estorno vinculado.', 'Browser records are held in IndexedDB. Devices do not sync automatically. Corrections use linked reversals.')}
       </p>
     </TCard>
   )
@@ -122,9 +124,9 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
     setError('')
   }
   const pending = item?.state === 'pending' && item.refs.eventKey !== undefined
-  const send = (decision: 'confirmed' | 'failed' | 'dismissed') => {
+  const send = async (decision: 'confirmed' | 'failed' | 'dismissed') => {
     if (!item) return
-    const r = reviewLedgerItem({ itemKey: item.key, decision, note, ...(hash || url ? { evidence: { ...(hash ? { txHash: hash.trim() } : {}), ...(url ? { explorerUrl: url.trim() } : {}) } } : {}) })
+    const r = (await reviewLedgerItem({ itemKey: item.key, decision, note, ...(hash || url ? { evidence: { ...(hash ? { txHash: hash.trim() } : {}), ...(url ? { explorerUrl: url.trim() } : {}) } } : {}) }))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -160,11 +162,11 @@ function ReviewModal({ item, onClose, onOpenEntry }: { item: ReconItem | null; o
             <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
             {pending ? (
               <>
-                <Button variant="danger" onClick={() => send('failed')}>{t('Marcar como falha', 'Mark as failed')}</Button>
-                <Button onClick={() => send('confirmed')}>{t('Confirmar liquidação', 'Confirm settlement')}</Button>
+                <Button variant="danger" onClick={uiAction(() => send('failed'))}>{t('Marcar como falha', 'Mark as failed')}</Button>
+                <Button onClick={uiAction(() => send('confirmed'))}>{t('Confirmar liquidação', 'Confirm settlement')}</Button>
               </>
             ) : (
-              <Button onClick={() => send('dismissed')}>{t('Dispensar com nota', 'Dismiss with note')}</Button>
+              <Button onClick={uiAction(() => send('dismissed'))}>{t('Dispensar com nota', 'Dismiss with note')}</Button>
             )}
           </div>
         </>
@@ -184,13 +186,13 @@ function FeeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [paidFrom, setPaidFrom] = useState<FeePaidFrom>('usdc_gateway')
   const [date, setDate] = useState(today)
   const [error, setError] = useState('')
-  const submit = () => {
+  const submit = async () => {
     const minor = parseMinor(amount.trim().replace(',', '.'), 'USDC')
     if (minor === null || minor <= 0n) {
       setError(t('Informe o valor em USDC (até 6 casas).', 'Enter the amount in USDC (up to 6 decimals).'))
       return
     }
-    const r = registerLedgerFee({ source: { module: 'treasury', recordId: source.trim() }, kind, status, amountMinor: minor.toString(), currency: 'USDC', ...(rate.trim() ? { rate: rate.trim().replace(',', '.') } : {}), ...(ref.trim() ? { relatedRef: ref.trim() } : {}), paidFrom, accountingDate: date })
+    const r = (await registerLedgerFee({ source: { module: 'treasury', recordId: source.trim() }, kind, status, amountMinor: minor.toString(), currency: 'USDC', ...(rate.trim() ? { rate: rate.trim().replace(',', '.') } : {}), ...(ref.trim() ? { relatedRef: ref.trim() } : {}), paidFrom, accountingDate: date }))
     if (!r.ok) {
       setError(explainLedger(r.errors))
       return
@@ -244,7 +246,7 @@ function FeeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
       {error ? <p role="alert" className="mt-3 text-sm text-bad">{error}</p> : null}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button onClick={submit} disabled={!source.trim()}>{t('Registrar', 'Record')}</Button>
+        <Button onClick={uiAction(submit)} disabled={!source.trim()}>{t('Registrar', 'Record')}</Button>
       </div>
     </Modal>
   )
@@ -277,8 +279,8 @@ export function ReconciliationTab() {
     setState(state === s ? '' : s)
     setPage(0)
   }
-  const confirmEstimated = (dedupeKey: string) => {
-    const r = confirmLedgerFee(dedupeKey, { accountingDate: today() })
+  const confirmEstimated = async (dedupeKey: string) => {
+    const r = (await confirmLedgerFee(dedupeKey, { accountingDate: today() }))
     if (r.ok) toast.success(t('Taxa confirmada e lançada.', 'Fee confirmed and posted.'))
     else toast.error(explainLedger(r.errors))
   }
@@ -379,7 +381,7 @@ export function ReconciliationTab() {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="num">{formatCurrency(Number(formatDecimal(BigInt(f.amountMinor), f.currency)), f.currency)}</span>
-                  {f.status === 'estimated' ? <Button variant="ghost" onClick={() => confirmEstimated(f.dedupeKey)}>{t('Confirmar', 'Confirm')}</Button> : null}
+                  {f.status === 'estimated' ? <Button variant="ghost" onClick={uiAction(() => confirmEstimated(f.dedupeKey))}>{t('Confirmar', 'Confirm')}</Button> : null}
                 </div>
               </li>
             ))}

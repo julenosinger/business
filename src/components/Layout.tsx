@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { ConnectKitButton } from 'connectkit'
 import { clsx } from 'clsx'
 import { Menu, Moon, Sun, Wallet } from 'lucide-react'
+import { ErpAccountButton } from './ErpSession'
 import { Brand } from '@/components/Brand'
 import { MobileDrawer, Sidebar, useSidebarWidth } from '@/components/sidebar/Sidebar'
 import { BottomNav } from '@/components/BottomNav'
@@ -9,7 +10,7 @@ import { NetworkSelector } from '@/components/NetworkSelector'
 import { sidebar, useSidebar } from '@/lib/sidebar'
 import { useNav } from '@/lib/nav'
 import { pageLabel } from '@/components/sidebar/nav-config'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { shortAddr } from '@/lib/format'
 import { t, useLang } from '@/lib/i18n'
 import { setTheme, useTheme } from '@/lib/theme'
@@ -56,7 +57,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <MobileDrawer />
       <BottomNav />
 
-      <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col')} style={{ paddingLeft: width }}>
+      <div className={clsx('min-w-0 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none', bleed && 'flex h-dvh flex-col max-md:!pl-0 max-md:transition-none')} style={{ paddingLeft: width }}>
         <header className="sticky top-0 z-30 flex shrink-0 items-center gap-1.5 border-b border-line bg-bg/80 px-2 py-3 backdrop-blur max-[479px]:flex-wrap sm:gap-3 sm:px-6">
           <button
             type="button"
@@ -69,14 +70,17 @@ export function Layout({ children }: { children: ReactNode }) {
           >
             <Menu size={18} />
           </button>
-          <div className="min-w-0 flex-1 max-[479px]:order-last max-[479px]:basis-full max-[479px]:px-1">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Brand compact className="md:hidden [&_img]:size-5" />
-              <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 max-[479px]:order-last max-[479px]:basis-full max-[479px]:px-1">
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Brand compact className="md:hidden [&_img]:size-5" />
+                <div className="display truncate text-base font-semibold">{pageLabel(page)}</div>
+              </div>
+              <div className="truncate text-xs text-subtle">
+                {data.settings.company} · {data.settings.branch} · {data.settings.currency}
+              </div>
             </div>
-            <div className="truncate text-xs text-subtle">
-              {data.settings.company} · {data.settings.branch} · {data.settings.currency}
-            </div>
+            <ErpAccountButton />
           </div>
           <NetworkSelector />
           <Toggles />

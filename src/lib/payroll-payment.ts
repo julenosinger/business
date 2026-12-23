@@ -1,7 +1,7 @@
 import { referencesHash } from './accounting/direct-receipt'
 import { activeJournal } from './accounting/obligations'
 import type { Account, AppData, TreasuryOp } from './types'
-import { treasuryOpEnv } from './treasury-selectors'
+import { gatewayChainEnv } from './network'
 import { accountOutstandingMinor } from './account-balances'
 import { EXPONENT, formatDecimal, parseMinor, parseRate, toDisplayNumber } from './accounting/money'
 import { findFxRate } from './accounting/reviews'
@@ -123,7 +123,11 @@ export function salaryAuthorization(
   if (
     !/^0x[0-9a-f]{40}$/i.test(op.wallet ?? '') ||
     !/^0x[0-9a-f]{40}$/i.test(op.recipient ?? '') ||
-    treasuryOpEnv(op) !== 'live'
+    !d.ledger.orgId.trim() ||
+    (a.paymentNetwork && a.paymentNetwork !== a.environment) ||
+    gatewayChainEnv(op.chain) !== 'live' ||
+    gatewayChainEnv(op.destChain ?? '') !== 'live' ||
+    !sameAddress(op.wallet, gatewayDirectDepositor(d.settings, 'mainnet'))
   )
     return
   if (

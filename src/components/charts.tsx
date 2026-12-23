@@ -23,6 +23,8 @@ export function AreaChart({ labels, series, height = 220 }: { labels: string[]; 
   const W = 640
   const H = height
   const pad = { l: 92, r: 12, t: 12, b: 26 }
+  if (series.some(s=>s.values.some(v=>!Number.isFinite(v))))
+    return <p role="status" className="text-sm text-muted">{t('Gráfico incompleto: confira a moeda e as cotações do período.', 'Incomplete chart: review currencies and rates for this period.')}</p>
   const all = series.flatMap((s) => s.values)
   const max = Math.max(1, ...all)
   const min = Math.min(0, ...all)
@@ -80,6 +82,8 @@ export interface Segment {
 }
 
 export function Donut({ segments, size = 168, thickness = 22, children }: { segments: Segment[]; size?: number; thickness?: number; children?: React.ReactNode }) {
+  if (segments.some(s=>!Number.isFinite(s.value)))
+    return <p className="text-sm text-muted">{t('Distribuição incompleta', 'Incomplete breakdown')}</p>
   const total = segments.reduce((s, x) => s + Math.max(0, x.value), 0)
   const r = (size - thickness) / 2
   const c = 2 * Math.PI * r
@@ -115,7 +119,7 @@ export function Donut({ segments, size = 168, thickness = 22, children }: { segm
 }
 
 export function Bar({ value, max, color = C.accent }: { value: number; max: number; color?: string }) {
-  const w = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0
+  const w = Number.isFinite(max) && Number.isFinite(value) && max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-fill/10">
       <div className="h-full rounded-full" style={{ width: `${w}%`, background: color }} />

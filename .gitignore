@@ -19,3 +19,29 @@ business-os-backup*.json
 *.sqlite-*
 *.db
 *.db-*
+
+# Offline recovery custody. Keep these outside the checkout, even locally.
+eStockMerge-staging-PQ-v1/
+eStockMerge-staging-X25519/
+identity.txt
+recipient.txt
+*.age
+*.agekey
+
+# Offline verification outputs, private receipts and recovery identities
+estockmerge-*.json
+archive.der
+private-manifest.json
+recovery-receipt.json
+verification.json
+legacy-partial.json
+staging-before.json
+staging-after.json
+b2-version.json
+records.json
+verified.json
+pending-evidence.json
+*.pfx
+*.p12
+*.pem
+*.key

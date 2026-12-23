@@ -1,7 +1,9 @@
+import { uiAction } from '@/lib/ui-action'
 import { useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { Badge, Button, Modal } from '@/components/ui'
-import { useStore, type EntityKind } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
+import { type EntityKind } from '@/lib/store'
 import { money } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { NetworkId } from '@/lib/network'
@@ -47,8 +49,8 @@ export function EnvironmentReview() {
 
   if (rows.length === 0) return null
 
-  const classify = (row: Row, env: NetworkId) => {
-    if (window.confirm(t(`Definir o ambiente de "${row.label}" como ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}?`, `Set the "${row.label}" environment to ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}?`))) setRecordEnvironment(row.kind, row.id, env)
+  const classify = async (row: Row, env: NetworkId) => {
+    if (window.confirm(t(`Definir o ambiente de "${row.label}" como ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}?`, `Set the "${row.label}" environment to ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}?`))) (await setRecordEnvironment(row.kind, row.id, env))
   }
 
   return (
@@ -82,10 +84,10 @@ export function EnvironmentReview() {
                   <div className="mt-0.5 truncate text-xs text-subtle">{row.detail}</div>
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  <Button small variant="subtle" onClick={() => classify(row, 'mainnet')}>
+                  <Button small variant="subtle" onClick={uiAction(() => classify(row, 'mainnet'))}>
                     {t('Mainnet', 'Mainnet')}
                   </Button>
-                  <Button small variant="subtle" onClick={() => classify(row, 'testnet')}>
+                  <Button small variant="subtle" onClick={uiAction(() => classify(row, 'testnet'))}>
                     {t('Testnet', 'Testnet')}
                   </Button>
                 </div>

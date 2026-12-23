@@ -122,4 +122,4 @@ export function markupOf(product: Pick<Product, 'price' | 'cost'>): number {
 }
 
 /** Campos cuja edição NÃO pode alterar custo médio, estoque ou ambiente (integridade patrimonial). */
-export const IMMUTABLE_PRODUCT_FIELDS = ['cost', 'stock', 'environment'] as const
+export const IMMUTABLE_PRODUCT_FIELDS = ['cost', 'costCurrency', 'stock', 'environment'] as const

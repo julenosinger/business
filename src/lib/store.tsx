@@ -1,14 +1,25 @@
+import { payExpense, type ExpenseInstruction, type CashLeg } from './service-payments'
+import { applyCost, linkedCost, planPatch, usedAccount, validDates, type CostRequest, type CostError } from './service-costs'
+import { documentSaleCosts, type CostReview } from './accounting/documented-cogs'
+import { reverseDocumentedCogs } from './accounting/engine'
 import { accountHasSupplierCredit, applySupplierCredit, registerSupplierCredit, reverseAppliedSupplierCredit, updateSupplierRefund, type SupplierRefundAction } from './supplier-credit'
 import { decidePurchaseDiscrepancy, type PurchaseDiscrepancyStatus } from './purchase-discrepancy'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from './purchase-packaging'
 import { adjustWeightStock, weightInGrams } from './quantity'
 import { supplierPaymentPending, evidenceUsedElsewhere, supplierRecipients } from './supplier-payment'
 import { recoverSupplierFunding, documentSeparatePayment } from './accounting/supplier-funding'
+import { checkoutTerms, postApplications, reviewStandalone, type ReceiptRequest, type ReviewRequest } from './service-billing'
+import { applyReceipt, type ReceiptIntent, type ReceiptResult } from './admin-receipts'
+import type { OrderTerms } from './types'
+import { activeJournal as billingJournal } from './accounting/obligations'
+import { pendingPayroll, salaryPosting, type PayrollReview } from './payroll-review'
+import { isValidIso } from './dates'
 import { recoverPayroll, type PayrollAction } from './accounting/payroll-recovery'
 import { sameAddress, salaryAuthorization, gatewaySalary, payrollMonth, attributable } from './payroll-payment'
 import { bookBurnFee, readFeeReceipts, type FeeReceipts } from './accounting/gateway-burn-fee'
 import { bookArcGas, type GasSource } from './accounting/arc-fee'
 import { ownDestination } from './treasury-selectors'
+import { validProfileId } from './ai-storage'
 import { finishSpendLedger } from './accounting/verified-spend'
 import { treasuryEvent as verifiedTreasuryEvent } from './accounting/adapters'
 import { postEvent as postVerifiedEvent } from './accounting/engine'
@@ -53,9 +64,9 @@ import {
 } from './types'
 import { businessDate, deviceTimeZone, setBusinessZone } from './business-date'
 import { addDays, setCurrency, today } from './format'
-import { canMoveWorkOrder, orderItemKey } from './work-orders'
+import { advanceOrder, finalizedPrices, orderItemKey, validFiles } from './work-orders'
 import { appointmentTime } from './appointments'
-import { weightedAverageFromValue } from './costing'
+import { addAcquisition, costInCurrency } from './inventory-currency'
 import { tierValidationError } from './supplier-costs'
 import { validateProduct, IMMUTABLE_PRODUCT_FIELDS, type ProductErrorCode } from './product'
 import { accountOutstanding, accountOutstandingMinor, accountPaidAmount } from './account-balances'
@@ -65,6 +76,8 @@ import * as fulfillment from './fulfillment'
 import * as receiving from './receiving'
 import * as carriers from './carriers'
 import * as freight from './freight'
+import {addExact,capital,exact,freightBill,invoiceFreight,issueLanded,prepareFreight,type FreightInput} from './trade-freight'
+import {postTrade,payFreight} from './freight-posting'
 import * as international from './international'
 import * as returns from './returns'
 import { buildDemoData } from './demo'
@@ -77,7 +90,12 @@ import { confirmFee, registerFee, type FeeInput } from './accounting/engine'
 import { planPurchaseReconciliation, applyPurchaseReconciliation } from './accounting/purchase-reconcile'
 import { planReconciliation, applyReconciliation } from './accounting/reconcile-missing'
 import { reconcileTreasuryOp, allocationMinor, planAllocationMinor } from './settlement-service'
-import { saleTotal } from './sale-pricing'
+import {canAmend, physicalLines, validBuilder, validRoles, validPurposes} from './order-builder'
+import { captureStockQuote } from './service-stock'
+import {can as hasPermission} from './accounting/auth'
+import {advanceTotal, billing as orderBalance} from './service-billing'
+import { quoteRevisions, snapshot } from './quotation'
+import { exactAmount, saleTotal } from './sale-pricing'
 import { merchandiseValue, fromNumber, toDisplayNumber, EXPONENT, parseRate, parseMinor } from './accounting/money'
 import { canCancel, canClassifyEnvironment, inFlightIntentEnv } from './treasury-selectors'
 import { addContactTransition, addEmployeeTransition, updateContactTransition, updateEmployeeTransition, type SaveCode } from './save-transitions'
@@ -455,18 +473,25 @@ function setEntityRecord(d: AppData, kind: EntityKind, id: string, environment: 
   }
 }
 
-function load(): AppData {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return emptyData()
-    const parsed = JSON.parse(raw) as Partial<AppData>
-    const base = emptyData()
-    const data: AppData = { ...base, ...parsed, ledger: normalizeLedger(parsed.ledger), settings: { ...base.settings, ...(parsed.settings ?? {}) } }
-    return migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data))))))
-  } catch {
-    return emptyData()
-  }
+// An archive without a profile ID starts a distinct AI history, even for an identically named company.
+function withAiProfile(data:AppData):AppData {
+  if(data.ledger.orgId!=='local'||validProfileId(data.settings.aiWorkspaceId))return data
+  // An unavailable secure RNG must never prevent loading existing ERP data.
+  try {return {...data,settings:{...data.settings,aiWorkspaceId:crypto.randomUUID()}}}catch{return data}
 }
+export function hydrateStore(raw: string | null): AppData {
+  if (raw === null) return withAiProfile(emptyData())
+  const parsed = JSON.parse(raw) as Partial<AppData>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('invalid_erp_snapshot')
+  const base = emptyData()
+  const ledger = normalizeLedger(parsed.ledger)
+  // Hydration must distinguish omitted history from a recorded empty list. Only
+  // drop the synthetic default on this fresh copy. Explicit v1 restores keep it.
+  if (parsed.ledger?.purchaseOrders === undefined) delete ledger.purchaseOrders
+  const data: AppData = { ...base, ...parsed, ledger, settings: { ...base.settings, ...parsed.settings } }
+  return withAiProfile(migrateIncidentResolutions(migrateLedgerEnvironments(migrateErpEnvironments(migrateEntryEnvironments(migrateAccountEnvironments(migrateAccountCurrencies(data)))))))
+}
+function load(): AppData { return hydrateStore(localStorage.getItem(STORAGE_KEY)) }
 
 export type LedgerResult<T> = { ok: true; value: T } | { ok: false; errors: PostErrorCode[] }
 
@@ -488,6 +513,8 @@ export type SaveResult = { ok: true; id: string } | { ok: false; code: SaveCode;
 export type EntityKind = 'product' | 'sale' | 'purchase' | 'contact' | 'employee' | 'shipment' | 'carrier' | 'return' | 'receipt'
 
 export interface SaleInput {
+  delivery?:FreightInput
+  terms?: OrderTerms
   workOrderId?: string
   appointmentId?: string
   customerId?: string
@@ -499,6 +526,11 @@ export interface SaleInput {
 }
 
 /** Resultado explícito do registro de venda. `accountId` presente quando a venda gera uma obrigação a receber. */
+export function saleIntent(input: SaleInput) {
+  return JSON.stringify([input.method,input.customerId,input.workOrderId,input.appointmentId,input.dueDate,
+    input.items.map(i => [i.productId,i.serviceId,i.qty,i.price]), ...(input.terms ? [input.terms] : []), ...(input.delivery?[{...input.delivery,files:input.delivery.files?.map(a=>a.id)}]:[])])
+}
+
 export type SaleResult = { ok: true; saleId: string; accountId?: string } | { ok: false }
 
 export interface PaymentIntentInput {
@@ -544,6 +576,7 @@ export type GatewayChargeResult =
   | { ok: false; reason: 'not_found' | 'invalid_amount' | 'not_configured' | 'invalid_expiration' | 'conflict' }
 
 export interface PurchaseInput {
+  freight?:FreightInput
   supplierId?: string
   paidNow: boolean
   dueDate: string
@@ -559,7 +592,8 @@ export type LogisticsResult<T> = { ok: true; value: T } | { ok: false; errors: l
 
 export interface Store {
   data: AppData
-  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string) => string
+  snapshot: () => AppData
+  addProduct: (p: Omit<Product, 'id'>, classifyOpening?: boolean, document?: string, documentedCurrency?: CurrencyCode | null) => string
   updateProduct: (id: string, patch: Partial<Product>) => boolean
   removeProduct: (id: string) => void
   moveStock: (productId: string, kind: 'in' | 'out' | 'adjust', qty: number, note: string, opening?: {unitCost:string; document:string}) => void
@@ -588,6 +622,7 @@ export interface Store {
   reconcilePurchases: (ids: string[]) => LedgerResult<{ posted: number; duplicates: number; rejected: number }>
   /** Reconciliação unificada (compras + vendas + liquidações): aplica apenas itens seguros selecionados. */
   correctSaleRecognition: (entryId: string) => boolean
+  recoverSaleCosts: (review: CostReview) => string | undefined
   recoverOpeningStock: (id: string, cost: string, currency: CurrencyCode, document: string) => boolean
   checkBurnFee: (id:string, reads?:FeeReceipts) => Promise<boolean>
   bookVerifiedGas: (source:GasSource, read:DepositReceipt, document:string) => Promise<boolean>
@@ -612,9 +647,9 @@ export interface Store {
   setAccountEnvironment: (id: string, environment: NetworkId) => ClassifyResult
   /** Reclassifica manualmente o ambiente de um registro operacional legado (`unassigned`), com auditoria. */
   setRecordEnvironment: (kind: EntityKind, id: string, environment: NetworkId) => ClassifyResult
-  settleAccount: (id: string, treasuryTx?: string) => void
+  settleAccount: (id: string, treasuryTx?: string) => void | false
   /** Liquidação parcial: reduz o saldo em aberto sem fechar a conta. Recusa valor acima do saldo. */
-  settleAccountPartial: (id: string, amount: number, treasuryTx?: string) => void
+  settleAccountPartial: (id: string, amount: number, treasuryTx?: string, instruction?: ExpenseInstruction) => void | false
   removeAccount: (id: string) => void
   /** Associa EXPLICITAMENTE uma obrigação a um ambiente de pagamento (preparação). */
   preparePayment: (id: string, network: NetworkId) => void
@@ -622,19 +657,25 @@ export interface Store {
   cancelAccount: (id: string) => CancelResult
   /** Cancelamento em lote com resultado por item. */
   cancelAccounts: (ids: string[]) => BatchCancelResult
-  saveWorkOrder: (input: WorkOrderInput, id?: string) => boolean
-  moveWorkOrder: (id: string, status: WorkOrderStatus) => boolean
+  recordOrderAdvance: (input:ReceiptRequest)=>boolean
+  submitReceipt: (input:ReceiptIntent)=>ReceiptResult
+  receiveAdministrative: (input:ReceiptRequest)=>boolean
+  reconcileWorkOrder: (input:ReviewRequest)=>boolean
+  saveWorkOrder: (input: WorkOrderInput & {amendment?: string; estimates?: import('./service-costs').CostDraft[]}, id?: string) => boolean
+  manageOrder: (request: CostRequest) => CostError | null
+  moveWorkOrder: (id: string, status: WorkOrderStatus, reason?: string) => boolean
   saveAppointment: (input: AppointmentInput, id?: string) => 'ok' | 'invalid' | 'conflict'
   closeAppointment: (id: string, status: 'completed' | 'canceled') => boolean
   saveService: (input: Omit<CatalogService, 'id' | 'environment'>, id?: string) => boolean
   recordSale: (input: SaleInput) => SaleResult
   cancelSale: (id: string) => void
   saveSupplierCostTable: (table: SupplierCostTable) => boolean
+  confirmInbound: (id:string,input:FreightInput)=>boolean
   recordPurchase: (input: PurchaseInput) => boolean
   addEmployee: (e: Omit<Employee, 'id'>) => SaveResult
   updateEmployee: (id: string, patch: Partial<Employee>) => SaveResult
   removeEmployee: (id: string) => void
-  runPayroll: (month: string, dueDate: string) => number
+  runPayroll: (month: string, dueDate: string, selected?: PayrollReview[]) => number
   addRequest: (r: Omit<PaymentRequest, 'id' | 'status' | 'createdAt'>) => string
   updateRequest: (id: string, patch: Partial<PaymentRequest>) => void
   receiveRequest: (id: string, txHash: string, payer: string, explorerUrl: string) => void
@@ -642,8 +683,9 @@ export interface Store {
   recoverGatewayCredit: (id: string, hash: string, url: string, read: DepositReceipt) => Promise<GatewayDirectSettleResult>
   receiveGatewayDirect: (id: string, txHash: string, payer: string, explorerUrl: string, read?: DepositReceipt) => GatewayDirectSettleResult
   reserveSalary: (op: Omit<TreasuryOp,'date'|'id'>) => Promise<string | undefined>
+  salaryApprovalIsCurrent: (op: Omit<TreasuryOp,'date'|'id'>, reservation?: string) => Promise<boolean>
   submitSalary: (id:string, result:Pick<TreasuryOp,'txHash'|'explorerUrl'|'transferId'|'reportedFees'>) => Promise<boolean>
-  addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>) => void
+  addTreasuryOp: (op: Omit<TreasuryOp, 'id' | 'date'>, submittedAt?: string) => void
   /** Verifica a liquidação de uma operação de tesouraria e, se confirmada, baixa a conta uma única vez. */
   verifyAndSettle: (opId: string, recheck?: boolean) => Promise<VerifyOutcome>
   /** Reconcilia APENAS a contabilidade de uma operação já confirmada on-chain (sem re-verificar nem reenviar). */
@@ -697,7 +739,7 @@ export interface Store {
   markAttemptAmbiguous: (attemptId: string, reason?: string) => boolean
 }
 
-const StoreContext = createContext<Store | null>(null)
+export const StoreContext = createContext<Store | null>(null)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(load)
@@ -743,45 +785,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const store = useMemo<Store>(() => {
-    /**
-     * Commit autoritativo (fase UI 2.1.3): `fn` é avaliado UMA vez contra o snapshot sincronizado
-     * (`dataRef.current`), o resultado é aplicado ao snapshot e agendado no React. O razão contábil
-     * acompanha na MESMA atualização (atômico na memória). `auto: false` é só para substituição total.
-     */
-    const apply = (fn: (d: AppData) => AppData, auto = true): void => {
-      const d = dataRef.current
-      const n = fn(d)
-      const final = !auto || n === d ? n : autoPost(d, n, { today: today(), actorId: n.settings.owner.trim() || 'local-user', now: new Date().toISOString() })
-      dataRef.current = final
-      setData(final)
-    }
-    const set = (fn: (d: AppData) => AppData) => apply(fn)
-    /** Substituição direta do estado (backup/demonstração/apagar tudo), mantendo o snapshot sincronizado. */
-    const replace = (next: AppData): void => {
-      dataRef.current = next
+    const replace = (next: AppData) => {
+      if (persisted.current && localStorage.getItem(STORAGE_KEY) !== saved.current) throw Error('stale_state')
+      const raw = JSON.stringify(next)
+      localStorage.setItem(STORAGE_KEY, raw)
+      saved.current = raw
+      persisted.current = dataRef.current = next
       setData(next)
     }
-
-    // Acquire the snapshot after the RPC call. Commit a verified effect and its evidence in the same storage write.
-    const persistRecovery = async <T,>(org: string, update: (d: AppData) => { next: AppData; value: T }) => {
+    const recover: RecoveryWriter = async (org, update) => {
       const commit = () => {
         const raw = localStorage.getItem(STORAGE_KEY)
-        if (!raw || persisted.current !== dataRef.current) return undefined
-        const current = raw === saved.current ? dataRef.current : load()
+        if (!raw) return undefined
+        const current = raw === saved.current ? dataRef.current : hydrateStore(raw)
         if (current.ledger.orgId !== org) return undefined
-        const {next,value} = update(current)
-        if (next === current) return value
-        const encoded = JSON.stringify(next)
-        localStorage.setItem(STORAGE_KEY, encoded)
-        saved.current = encoded
-        persisted.current = next
-        replace(next)
-        return value
+        saved.current = raw
+        const result = update(current)
+        if (result.next !== current) replace(result.next)
+        return result.value
       }
       try { return navigator.locks ? await navigator.locks.request(STORAGE_KEY, commit) : commit() }
       catch { return undefined }
     }
+    const commands = () => storeCommands(data, dataRef, replace, recover, (before, after, message) => {
+      toast(message, {duration:8000, action:{label:t('Desfazer','Undo'),onClick:() => {
+        if (dataRef.current === after) replace(before)
+        else toast.info(t('Houve alterações posteriores.', 'Subsequent changes exist.'))
+      }}})
+    })
+    return new Proxy({data} as Store, {
+      get(target, key: keyof Store) {
+        if (key === 'data') return target.data
+        return (...args: unknown[]) => {
+          const raw = localStorage.getItem(STORAGE_KEY)
+          if (raw && raw !== saved.current) {
+            saved.current = raw
+            persisted.current = dataRef.current = hydrateStore(raw)
+            setData(dataRef.current)
+          }
+          const domain = commands()
+          return Reflect.apply(domain[key], domain, args) as unknown
+        }
+      },
+    })
+  }, [data])
+  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
+}
 
+type RecoveryWriter = <T,>(org: string, update: (d: AppData) => { next: AppData; value: T }) => Promise<T | undefined>
+
+/** Synchronous domain transitions. The persistence boundary owns their snapshot and acknowledgement. */
+export function storeCommands(data: AppData, dataRef: {current: AppData}, replace: (next: AppData) => void,
+  persistRecovery: RecoveryWriter, offerUndo: (before: AppData, after: AppData, message: string) => void): Store {
+    const apply = (fn: (d: AppData) => AppData, auto = true) => {
+      const current = dataRef.current
+      const next = fn(current)
+      if (current !== next) replace(auto ? autoPost(current, next, {today: today(), actorId: next.settings.owner.trim() || 'local-user', now:new Date().toISOString()}) : next)
+    }
+    const set = (fn: (d: AppData) => AppData) => apply(fn)
     /** Operações do razão (plano de contas, revisões, câmbio, taxas): valida e aplica sobre o snapshot sincronizado. */
     const runLedger = <T,>(op: (l: LedgerState, ctx: Ctx) => OpResult<T>): LedgerResult<T> => {
       const mk = (d: AppData): Ctx => ({ now: new Date().toISOString(), actor: { id: d.settings.owner.trim() || 'local-user', kind: 'user' } })
@@ -793,25 +854,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     /** Aplica uma mudança destrutiva e oferece desfazer por alguns segundos. */
     const undoable = (fn: (d: AppData) => AppData, message: string, auto = true) => {
-      const snapshot = dataRef.current
+      const before = dataRef.current
       apply(fn, auto)
-      const after = dataRef.current
-      toast(message, {
-        duration: 8000,
-        action: {
-          label: t('Desfazer', 'Undo'),
-          onClick: () => {
-            // Impede restaurar um snapshot completo quando houve alterações posteriores (evita perda de dados).
-            if (dataRef.current !== after) {
-              toast.info(t('Não foi possível desfazer: houve alterações posteriores.', 'Could not undo: later changes occurred.'))
-              return
-            }
-            replace(snapshot)
-          },
-        },
-      })
+      if (before !== dataRef.current) offerUndo(before, dataRef.current, message)
     }
-
     const actor = (): string => data.settings.owner || 'user'
 
     /** Executa a operação de logística UMA vez contra o snapshot autoritativo e integra o resultado ao commit. */
@@ -820,7 +866,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const out = op(dataRef.current, now)
       if (!out.ok) return out
       // Integra o estado já calculado (com autoPost) — sem reexecutar a operação.
-      apply(() => out.data)
+      const receipt=out.data.receipts[0]
+      if(receipt?.freightMinor!==undefined && receipt!==dataRef.current.receipts[0] && receipt.stockMode==='posted' && receipt.acquisitionValue){
+        const posted=autoPost(dataRef.current,out.data,{today:today(),now,actorId:actor()})
+        if(!posted.ledger.events.some(e=>e.type==='purchase.recorded'&&e.payload.receiptId===receipt.id&&billingJournal(posted.ledger,e)))return {ok:false,errors:['invalid_receipt']}
+        apply(()=>posted,false)
+      }else apply(() => out.data)
       return { ok: true, value: out.value }
     }
 
@@ -853,7 +904,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         type: acc.kind === 'payable' ? 'out' : 'in',
         category: acc.category,
         description: acc.description,
-        amount,
+        amount, currency: acc.currency,
         environment: acc.environment ?? 'unassigned',
         sourceKind: 'account',
         sourceId: acc.id,
@@ -866,6 +917,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    // A linked payable cannot be marked paid unless the corresponding cash and GL legs commit together.
+    const settleFreight=(id:string,amount:number):false|void=>{
+      const d=dataRef.current
+      const posted=payFreight(d,id,amount,today(),ledgerCtx(d),cashLeg)
+      if(!posted){
+        toast.error(t('Confira o saldo e o período contábil. Frete não baixado.','Check balance and accounting period. Freight was not settled.'))
+        return false
+      }
+      replace(posted)
+    }
+    const cashLeg:CashLeg = (d,id,amount,date)=>settle(d,id,amount,undefined,undefined,undefined,date)
+    const settleLinked = (id:string,amount:number,instruction?: ExpenseInstruction): false | void => {
+      const d=dataRef.current
+      const row=linkedCost(d,id)
+      const next=row && d.workOrders.some(o=>o.id===row.orderId&&o.environment===getNetwork()&&o.costing?.orgId===d.ledger.orgId)
+        ?payExpense(d,row,ledgerCtx(d),amount,cashLeg,instruction):'access'
+      if (typeof next==='string') {
+        toast.error(next==='stale'?t('O saldo mudou. Reabra a conta.', 'Balance changed. Reopen this bill.'):
+          next==='dates'?t('Confira a data da última baixa.', 'Check the last payment date.'):
+          next==='period'?t('O período contábil está fechado.', 'Accounting period is closed.'):
+          t('Baixa não registrada. Confira o vínculo, o valor e o razão.', 'Payment not recorded. Check the link, amount and ledger.'))
+        return false
+      }
+      if(next!==d)replace(next)
+    }
+
+    const applyAdministrative = (d:AppData, request:ReceiptRequest & {kind:'advance'|'receivable'}, checkout=false) =>
+      applyReceipt(d,request,ledgerCtx(d),today(),(state,id,amount,date)=>settle(state,id,amount,undefined,undefined,undefined,date),checkout)
+    const submit = (request:ReceiptRequest & {kind:'advance'|'receivable'}) => {
+      const {next,result}=applyAdministrative(dataRef.current,request)
+      if(next)replace(next)
+      return result
+    }
+    const rejectReceiptEdit=()=>{
+      toast.error(t('Recebimento vinculado. Confira a origem e o razão antes de solicitar um estorno.', 'Linked receipt. Review the source and ledger before requesting a reversal.'))
+      return {ok:false as const,reason:'linked_receipt'}
+    }
+    const protectedEntry=(e:Entry)=>e.sourceKind==='work-order'||(e.sourceKind==='account'&&dataRef.current.accounts.some(a=>a.id===e.sourceId&&a.settlements?.some(s=>s.id===e.settlementId&&(s.administrative||linkedCost(dataRef.current,a.id)))))
     /**
      * Aplica a alocação contábil de uma operação JÁ confirmada on-chain (idempotente).
      * - Depósito (sem `accountId`): só marca o crédito confirmado (sem obrigação).
@@ -998,7 +1087,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     return {
       data,
-      addProduct: (p, classifyOpening = true, document) => {
+      snapshot: () => dataRef.current,
+      addProduct: (p, classifyOpening = true, document, documentedCurrency) => {
         const env = getNetwork()
         if (p.saleByWeight && p.unit !== 'kg') {
           toast.error(t('A venda por peso usa quilogramas (kg).', 'Sales by weight use kilograms (kg).'))
@@ -1023,8 +1113,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const id = uid()
         set((d) => {
           const envNow = getNetwork()
-          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && p.cost > 0 ? { openingCurrency: d.settings.currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
-          return { ...d, products: [{ ...p, sku, id, environment: envNow }, ...d.products], moves: [...first, ...d.moves] }
+          const currency = documentedCurrency === undefined ? d.settings.currency : documentedCurrency
+          const first = p.stock > 0 ? [{ id: uid(), productId: id, kind: 'in' as const, qty: p.stock, date: today(), note: t('Estoque inicial', 'Opening stock'), environment: envNow, openingOrigin: classifyOpening ? 'opening' as const : 'unclassified' as const, ...(classifyOpening && currency && p.cost > 0 ? { openingCurrency: currency, openingUnitCost: String(p.cost), ...(document?.trim() ? {openingDocument:document.trim()} : {}) } : {}) }] : []
+          return { ...d, products: [{ ...p, sku, id, environment: envNow, costCurrency: currency }, ...d.products], moves: [...first, ...d.moves] }
         })
         return id
       },
@@ -1075,7 +1166,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, products: d.products.map((p) => (p.id === id ? { ...p, ...patch, environment: cur.environment } : p)) }))
         return true
       },
-      removeProduct: (id) => undoable((d) => ({
+      removeProduct: (id) => undoable((d) => d.workOrders.some(o=>o.costing?.rows.some(r=>r.productId===id&&r.state==='posted')) ? d : ({
         ...d,
         products: d.products.filter(p => p.id !== id || p.environment !== getNetwork()),
         supplierCostTables: d.supplierCostTables.filter(table => table.productId !== id || table.environment !== getNetwork()),
@@ -1090,7 +1181,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return {
             ...d,
             products: d.products.map((p) =>
-              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost)} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
+              p.id === productId ? { ...p, ...(opening ? {cost:Number(opening.unitCost),costCurrency:d.settings.currency} : {}), stock: kind === 'adjust' ? qty : Math.max(0, p.saleByWeight ? adjustWeightStock(p.stock, delta) : p.stock + delta) } : p,
             ),
             moves: [{ id: uid(), productId, kind, qty, date: today(), note, environment: getNetwork(),
               ...(opening ? {openingOrigin:'opening' as const,openingUnitCost:opening.unitCost,openingCurrency:d.settings.currency,openingDocument:opening.document.trim()} : {}) }, ...d.moves],
@@ -1129,7 +1220,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ok: false, reason: 'unsupported_category' }
         }
         set((d) => {
-          const entry = { ...e, id: uid(), environment: getNetwork() }
+          const entry = { ...e, currency: d.settings.currency, id: uid(), environment: getNetwork() }
           return { ...d, entries: [entry, ...d.entries], ledger: guardLedger(d, (ctx) => syncAdded(d.ledger, entry, ctx)) }
         })
         return { ok: true }
@@ -1169,6 +1260,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...d, ledger: applyPurchaseReconciliation(d.ledger, again, mk(d)).ledger }
         }, false)
         return { ok: true as const, value: { posted: out.posted, duplicates: out.duplicates, rejected: out.rejected } }
+      },
+      recoverSaleCosts: review => {
+        const current = dataRef.current
+        if (!current.settings.owner.trim()) return undefined
+        const recovered = documentSaleCosts(current, review, ledgerCtx(current))
+        if (recovered && recovered.data !== current) replace(recovered.data)
+        return recovered?.entryId
       },
       recoverOpeningStock: (id, cost, currency, document) => {
         const current = dataRef.current
@@ -1211,6 +1309,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       recordPurchaseCash: async (id,amount) => !!(await persistRecovery(data.ledger.orgId,current => {
         const a = current.accounts.find(a => a.id === id && a.source === 'purchase' && a.kind === 'payable')
         if (!a) return {next:current,value:false}
+        if(freightBill(current,id)){
+          if(JSON.stringify(data.accounts.find(v=>v.id===id))!==JSON.stringify(a))return {next:current,value:false}
+          const next=payFreight(current,id,amount??accountOutstanding(a),today(),ledgerCtx(current),cashLeg)
+          return {next:next??current,value:!!next}
+        }
         const change = settle(current,id,amount ?? accountOutstanding(a))
         const next = change === current ? current : autoPost(current,change,{today:today(),now:new Date().toISOString(),actorId:current.settings.owner || 'local-user'})
         return {next,value:next !== current}
@@ -1250,6 +1353,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       updateEntry: (id, patch) => {
         const before = dataRef.current.entries.find((e) => e.id === id)
         if (!before) return { ok: false, reason: 'not_found' }
+        if(protectedEntry(before))return rejectReceiptEdit()
         // Proteção (FIN-01.1): não editar lançamento de outro ambiente.
         if (before.environment && before.environment !== 'unassigned' && before.environment !== getNetwork()) {
           toast.error(t('Este lançamento pertence a outro ambiente e não pode ser editado aqui.', 'This entry belongs to another environment and cannot be edited here.'))
@@ -1277,6 +1381,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       removeEntry: (id) => {
         const gone = dataRef.current.entries.find((e) => e.id === id)
         if (!gone) return { ok: false, reason: 'not_found' }
+        if(protectedEntry(gone))return rejectReceiptEdit()
         if (gone.environment && gone.environment !== 'unassigned' && gone.environment !== getNetwork()) {
           toast.error(t('Este lançamento pertence a outro ambiente e não pode ser removido aqui.', 'This entry belongs to another environment and cannot be removed here.'))
           return { ok: false, reason: 'wrong_environment' }
@@ -1363,6 +1468,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           toast.error(t('Conta não encontrada.', 'Bill not found.'))
           return false
         }
+        if (usedAccount(dataRef.current,id) && Object.keys(patch).some(k=>!['notes','dueDate'].includes(k) && patch[k as keyof Account]!==cur[k as keyof Account])) {
+          toast.error(t('Despesa vinculada. Corrija o custo na ordem de serviço.', 'Linked expense. Correct the cost on its work order.'))
+          return false
+        }
+        if (cur.source==='sale' && (['id','source','sourceId','contactId','amount','currency','kind','canceledAt','settlements','status','installments',...(cur.installments?.length?['dueDate'] as const:[])] as const)
+          .some(k=>k in patch && patch[k]!==cur[k])) {
+          toast.error(t('Preserve cliente, valores e parcelas da venda original.', 'Keep the original customer, amounts and installments.'))
+          return false
+        }
+        if (cur.source === 'payroll' && (['id','source','employeeId','amount','currency','competence','payrollBeneficiary','kind','canceledAt'] as const)
+          .some(key => key in patch && patch[key] !== cur[key])) return false
         const hasCredit = accountHasSupplierCredit(dataRef.current, cur)
         if (patch.supplierCredit !== undefined || patch.purchaseDiscrepancyHistory !== undefined ||
             ((hasCredit || cur.purchaseDiscrepancyHistory?.some(d => d.status === 'discounted')) &&
@@ -1443,24 +1559,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       settleAccount: (id, treasuryTx) => {
         const acc = data.accounts.find((a) => a.id === id)
-        if (!acc || acc.status === 'paid') return
+        if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
+        if(!treasuryTx&&freightBill(dataRef.current,id))return settleFreight(id,accountOutstanding(acc))
+        if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,accountOutstanding(acc))
         set((d) => settle(d, id, accountOutstanding(acc), treasuryTx))
       },
-      settleAccountPartial: (id, amount, treasuryTx) => {
+      settleAccountPartial: (id, amount, treasuryTx, instruction) => {
+        if(instruction) return treasuryTx ? false : settleLinked(id,amount,instruction)
         const acc = data.accounts.find((a) => a.id === id)
-        if (!acc || acc.status === 'paid') return
+        if (!acc || acc.status === 'paid') return linkedCost(dataRef.current,id) ? false : undefined
         if (!(amount > 0)) {
           toast.error(t('Informe um valor positivo.', 'Enter a positive amount.'))
-          return
+          return linkedCost(dataRef.current,id) ? false : undefined
         }
         if (amount > accountOutstanding(acc)) {
           toast.error(t('Valor acima do saldo em aberto. Pagamento recusado.', 'Amount exceeds the outstanding balance. Payment rejected.'))
-          return
+          return linkedCost(dataRef.current,id) ? false : undefined
         }
+        if(!treasuryTx&&freightBill(dataRef.current,id))return settleFreight(id,amount)
+        if (!treasuryTx && linkedCost(dataRef.current,id)) return settleLinked(id,amount)
         set((d) => settle(d, id, amount, treasuryTx))
       },
       removeAccount: (id) => {
+        if (usedAccount(dataRef.current,id)) {
+          toast.error(t('Preserve a conta vinculada ao custo.', 'Keep the bill linked to the cost.'))
+          return
+        }
         const account = dataRef.current.accounts.find(a => a.id === id)
+        if (account?.source==='sale' && (account.installments || account.settlements?.length || dataRef.current.workOrders.some(o=>o.saleId===account.sourceId))) return
+        if (account?.source === 'payroll') {
+          toast.error(t('Preserve a folha lançada. Revise a obrigação na contabilidade.', 'Keep posted payroll. Review the obligation in accounting.'))
+          return
+        }
         if (account && accountHasSupplierCredit(dataRef.current, account)) {
           toast.error(t('A conta integra o histórico de crédito do fornecedor.', 'The bill is part of the supplier credit history.'))
           return
@@ -1488,6 +1618,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         set((d) => ({ ...d, accounts: d.accounts.map((a) => (a.id === id ? { ...a, paymentNetwork: network } : a)) }))
       },
       cancelAccount: (id) => {
+        if (usedAccount(dataRef.current,id)){
+          toast.error(t('Corrija o custo na ordem vinculada.', 'Correct the cost on the linked order.'))
+          return {ok:false, reason:'linked_service_cost'}
+        }
         const decision = canCancel(data.accounts.find((a) => a.id === id), data.treasuryOps)
         if (!decision.ok) {
           toast.error(cancelReasonText(decision.reason))
@@ -1505,6 +1639,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const canceled: string[] = []
         const refused: { id: string; reason: string }[] = []
         for (const id of ids) {
+          if (usedAccount(dataRef.current,id)) { refused.push({id,reason:'linked_service_cost'}); continue }
           const decision = canCancel(data.accounts.find((a) => a.id === id), data.treasuryOps)
           if (decision.ok) canceled.push(id)
           else refused.push({ id, reason: decision.reason })
@@ -1515,40 +1650,119 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         return { canceled, refused }
       },
+      submitReceipt: input=>input.operationId ? submit(input) : {ok:false,code:'invalid'},
+      recordOrderAdvance: input=>submit({...input,kind:'advance'}).ok,
+      receiveAdministrative: input=>submit({...input,kind:'receivable'}).ok,
+      reconcileWorkOrder: input=>{
+        const d=dataRef.current
+        const order=d.workOrders.find(o=>o.id===input.orderId&&o.environment===getNetwork())
+        const next=order&&reviewStandalone(d,order,input,ledgerCtx(d))
+        if(!next)return false
+        replace({...next,ledger:withAudit(next.ledger,ledgerCtx(d),'record.classified','OS '+input.orderId+' · '+input.saleId+' · '+input.decision)})
+        return true
+      },
+      manageOrder: (request) => {
+        const d=dataRef.current
+        const result=applyCost(d,request,ledgerCtx(d),cashLeg)
+        if (!result.ok) return result.error
+        if (result.next!==d) replace(result.next)
+        return null
+      },
       saveWorkOrder: (input, id) => {
         const d = dataRef.current
         const environment = getNetwork()
         const currency = d.settings.currency
         const current = id ? d.workOrders.find(item => item.id === id && item.environment === environment) : undefined
         const customer = d.contacts.find(item => item.id === input.customerId && item.kind === 'customer' && item.environment === environment)
+        const amending=!!(current && input.amendment)
+        const context=ledgerCtx(d)
+        if ((input.plan && !validDates(input.plan)) || !validPurposes(input.items,amending,currency) || (input.amendment && !amending)) return false
+        if (amending && current && (!canAmend(current)|| !input.amendment?.trim()||input.amendment.length>400||
+            !hasPermission(context.actor.role,'posting.approve') || input.customerId!==current.customerId ||
+            input.noCharge || input.estimates?.length || orderBalance(d,current).state!=='unbilled' ||
+            current.costing?.rows.some(r=>r.actual&&['draft','posted'].includes(r.state))||
+            current.progressLog?.some(log=>!input.items.some(i=>i.serviceId===log.serviceId&&i.qty>=log.completed))))return false
+        if (current?.costing && (current.costing.orgId!==d.ledger.orgId || current.costing.rows.some(r=>r.state==='draft' && r.productId && input.items.some(i=>i.productId===r.productId)))) return false
         const description = input.description.trim()
-        if ((id && (current?.status !== 'draft' || current.currency !== currency)) || !customer ||
+        const employee = d.employees.find(e => e.id === input.employeeId && e.active && e.environment === environment)
+        if (input.requestId && d.workOrders.some(o => o.requestId === input.requestId && o.id !== id)) return false
+        if ((input.scheduled && !isValidIso(input.scheduled)) || (input.employeeId && !employee) ||
+          (input.durationMinutes !== undefined && (!Number.isSafeInteger(input.durationMinutes) || input.durationMinutes <= 0)) ||
+          (input.internalNotes?.length ?? 0) > 2000 || (input.instructions?.length ?? 0) > 2000 ||
+          !validFiles(input.attachments ?? [])) return false
+        if ((id && (!current || (!amending && current.status !== 'draft') || current.currency !== currency)) || !customer ||
             !description || description.length > 1000 || !input.items.length) return false
 
+        const appointmentId = current?.appointmentId ?? input.appointmentId
+        if (appointmentId !== undefined) {
+          const appt = d.appointments.find(a => a.id === appointmentId && a.environment === environment)
+          if (!appt || appt.saleId || appt.status !== 'completed' || appt.customerId !== customer.id ||
+              !input.items.some(line => line.serviceId === appt.serviceId) ||
+              d.workOrders.some(w => w.environment === environment && w.appointmentId === appointmentId && w.id !== id && w.status !== 'canceled')) return false
+        }
         const lines: WorkOrderInput['items'] = []
         const keys = new Set<string>()
         for (const item of input.items) {
-          const key = orderItemKey(item)
+          const key = item.use ? 'allocation:'+item.use.id : orderItemKey(item)
+          if (item.use?.mode === 'extra' && !item.price && !item.use.gift) return false
+          if(item.task?.employeeId&&!d.employees.some(e=>e.active&&e.environment===environment&&e.id===item.task?.employeeId))return false
+          if(item.productId && item.use && !d.products.some(p=>p.id===item.productId&&p.environment===environment&&p.unit===item.use?.unit))return false
           const catalogItem = item.serviceId !== undefined
             ? d.services.find(row => row.id === item.serviceId && row.environment === environment && row.active)
             : d.products.find(row => row.id === item.productId && row.environment === environment)
           if (!catalogItem || keys.has(key) || !Number.isSafeInteger(item.qty) || item.qty <= 0 ||
-              !Number.isFinite(item.price) || item.price < 0) return false
+              !Number.isFinite(exactAmount(String(item.price), currency)) ||
+              ('currency' in catalogItem && catalogItem.currency && catalogItem.currency !== currency)) return false
+          // An enrolled service keeps its original material roles even if the catalog later changes.
+          if(item.serviceId){
+            const prior=current?.items.find(i=>i.serviceId===item.serviceId)
+            const roles=prior?prior.task?.roles:('materials' in catalogItem?catalogItem.materials:undefined)
+            if(roles?.some(role=>role.required&&!item.task?.roles.some(r=>r.id===role.id&&r.required&&r.qty===role.qty)))return false
+          }
+          const pricing = 'pricing' in catalogItem ? catalogItem.pricing : undefined
+          if (pricing && pricing !== 'fixed' && (!(item.price > 0) ||
+              (pricing === 'starting' && (catalogItem.price === undefined || item.price < catalogItem.price)))) return false
           keys.add(key)
-          lines.push({ ...item, name: catalogItem.name })
+          lines.push({ ...item, serviceCategory:item.serviceId ? catalogItem.category:undefined, pricing, name: catalogItem.name, description: 'description' in catalogItem ? catalogItem.description : undefined })
         }
         const total = saleTotal(lines, currency)
-        if (total === null) return false
-        const order: WorkOrder = { ...input, description, items: lines, total, currency, environment,
+        if (total === null || total < 0 || (total===0 && !input.noCharge?.trim()))return false
+        const order: WorkOrder = { ...current, noCharge:input.noCharge?.trim(), customerId:input.customerId, employeeId:input.employeeId, scheduled:current?.scheduled??input.scheduled,
+          durationMinutes:input.durationMinutes, priority:input.priority, instructions:input.instructions, internalNotes:input.internalNotes, attachments:input.attachments,
+          ...planPatch(current,input.plan,ledgerCtx(d)), ...(appointmentId ? { appointmentId } : {}), schema: 1, originalQuoteMinor:current?.originalQuoteMinor??String(fromNumber(current?.total??total,currency)),
+          requestId: current?.requestId ?? input.requestId,
+          history: current?.history ?? [{ status: 'draft', at: new Date().toISOString() }],
+          employeeName: employee?.name, description, items: lines, total, currency, environment,
           id: current?.id ?? uid(), date: current?.date ?? today(), customerName: customer.name, status: 'draft' }
-        replace({ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] })
+        if(!validBuilder(d,order)||(order.noCharge&&!hasPermission(context.actor.role,'posting.approve')))return false
+        order.quoteRevisions = quoteRevisions(current, order, context.actor.id, context.now)
+        if(amending&&current){
+          if(advanceTotal(order)===null || !finalizedPrices(order) || current.quoteRevisions===order.quoteRevisions) return false
+          order.status=current.status
+          if(order.costing?.reviewed)order.costing={...order.costing,reviewed:undefined}
+          order.amendments=[...(current.amendments??[]),{at:context.now,actor:context.actor.id,reason:input.amendment!.trim(),prior:snapshot(current),estimate:current.inventoryEstimate,status:current.status}]
+          order.inventoryEstimate=lines.some(i=>i.productId)? captureStockQuote(d,order,context.now):undefined
+          order.history=[...(order.history??[]),{status:'approved',at:context.now,reason:input.amendment!.trim()}]
+        }
+        let next={ ...d, workOrders: current ? d.workOrders.map(row => row === current ? order : row) : [...d.workOrders, order] }
+        for(const draft of input.estimates??[]){
+          if(draft.actual || !['labor','expense'].includes(draft.source)||next.workOrders.some(w=>w.costing?.rows.some(r=>r.id===draft.id)))return false
+          const res=applyCost(next,{orderId:order.id,orgId:d.ledger.orgId,currency,revision:next.workOrders.find(w=>w.id===order.id)?.costing?.audit.length??0,action:{kind:'save',draft}},context)
+          if(!res.ok)return false
+          next=res.next
+        }
+        replace(amending?{...next,ledger:withAudit(next.ledger,context,'record.classified','OS '+order.id+' · '+input.amendment)}:next)
         return true
       },
-      moveWorkOrder: (id, status) => {
+      moveWorkOrder: (id, status, reason) => {
         const d = dataRef.current
         const order = d.workOrders.find(row => row.id === id && row.environment === getNetwork())
-        if (!order || order.saleId || !canMoveWorkOrder(order.status, status)) return false
-        replace({ ...d, workOrders: d.workOrders.map(row => row === order ? { ...row, status } : row) })
+        const next = order && advanceOrder(order, status, new Date().toISOString(), reason, d.settings.accountingTimeZone, d)
+        if (!next) return false
+        if (next.appointmentId && order?.status === 'canceled' &&
+            (!d.appointments.some(a => a.id === next.appointmentId && a.environment === next.environment && !a.saleId) ||
+             d.workOrders.some(w => w.environment === next.environment && w.appointmentId === next.appointmentId && w.id !== next.id && w.status !== 'canceled'))) return false
+        replace({ ...d, workOrders: d.workOrders.map(row => row === order ? next : row) })
         return true
       },
       saveAppointment: (input, id) => {
@@ -1587,10 +1801,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const category = input.category?.trim() || undefined
         const description = input.description?.trim() || undefined
         const duration = input.durationMinutes
+        const currency = current?.currency ?? d.settings.currency
+        const mode = input.pricing ?? 'fixed'
+        if ((input.materials!==undefined&&!validRoles(input.materials))||!['fixed','starting','quote'].includes(mode)) return false
+        if (mode === 'quote' ? input.price !== undefined :
+            typeof input.price !== 'number' || !Number.isFinite(exactAmount(String(input.price), currency)) ||
+            (mode === 'starting' && input.price <= 0)) return false
         if ((id && !current) || !name || name.length > 120 || (category?.length ?? 0) > 80 ||
-            (description?.length ?? 0) > 500 || !Number.isFinite(input.price) || input.price < 0 ||
+            (description?.length ?? 0) > 500 ||
             (duration !== undefined && (!Number.isSafeInteger(duration) || duration <= 0))) return false
-        const service: CatalogService = { ...input, name, category, description, id: current?.id ?? uid(), environment }
+        const service: CatalogService = { ...input, currency, name, category, description, id: current?.id ?? uid(), environment }
         replace({ ...d, services: current ? d.services.map(row => row === current ? service : row) : [...d.services, service] })
         return true
       },
@@ -1598,19 +1818,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         undoable((d) => {
           const sale = d.sales.find((s) => s.id === id)
           if (!sale || sale.canceledAt) return d
+          if(sale.items.some(i=>i.landedBasis&&d.products.find(p=>p.id===i.productId)?.cost!==i.landedBasis.unit)){
+            toast.error(t('Custo médio alterado. Concilie a devolução antes de estornar.','Average cost changed. Reconcile this return before reversing.'))
+            return d
+          }
+          if(sale.delivery){
+            const shipment=d.shipments.find(s=>s.id===sale.delivery?.shipmentId)
+            if(!shipment||!['cancelled','ready'].includes(shipment.status)||shipment.fulfillment||sale.delivery.billId||
+               !sale.accountId||d.accounts.some(a=>a.id===sale.accountId&&(a.status==='paid'||a.settlements?.length))||
+               isDateClosed(d.ledger,today(),sale.environment??getNetwork())){
+              toast.error(t('Concilie entrega, recebimentos e conta de frete antes de estornar. Nada foi alterado.', 'Reconcile delivery, receipts and carrier bill before reversal. No records changed.'))
+              return d
+            }
+          }
+          if(d.workOrders.some(o=>o.saleId===sale.id&&(o.reviews?.some(r=>r.decision==='linked')||o.advances?.length||
+            d.accounts.some(a=>a.id===sale.accountId&&a.settlements?.length)))) {
+            toast.error(t('Revise os recebimentos e o histórico antes de qualquer estorno.', 'Review receipts and history before reversing.'))
+            return d
+          }
+          let ledger = d.ledger
+          if (sale.cogsRecoveryId) {
+            const reversed = reverseDocumentedCogs(ledger,sale.id,sale.cogsRecoveryId,t('Cancelamento da venda','Sale cancellation'),ledgerCtx(d))
+            if (!reversed.ok) throw Error('cogs_reversal_requires_review')
+            ledger = reversed.ledger
+          }
           const date = today()
           const acc = sale.accountId ? d.accounts.find((a) => a.id === sale.accountId) : undefined
           // Valor efetivamente recebido: venda a prazo/USDC → soma das liquidações; demais → caixa imediato (total).
+          if (sale.accountId && !acc) {
+            toast.error(t('Confira a conta vinculada antes de cancelar a venda.', 'Verify the linked account before canceling the sale.'))
+            return d
+          }
           const received = acc ? accountPaidAmount(acc) : sale.total
+          const restored = sale.workOrderId ? physicalLines(sale.items) : sale.items
           const next: AppData = {
             ...d,
+            ledger,
             sales: d.sales.map((s) => (s.id === id ? { ...s, canceledAt: date } : s)),
+            ...(sale.delivery?{shipments:d.shipments.map(s=>s.id===sale.delivery?.shipmentId&&s.status==='ready'
+              ?{...s,status:'cancelled' as const,updatedAt:new Date().toISOString(),events:[...s.events,logistics.event({kind:'status',at:new Date().toISOString(),toStatus:'cancelled',description:sale.id,actor:actor()})]}:s)}:{}),
             products: d.products.map((p) => {
-              const it = sale.items.find((i) => i.productId === p.id)
+              const it = restored.find((i) => i.productId === p.id)
               return it ? { ...p, stock: it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, it.qty) : p.stock + it.qty } : p
             }),
             moves: [
-              ...sale.items.flatMap((i) => i.productId === undefined ? [] : [{
+              ...restored.flatMap((i) => i.productId === undefined ? [] : [{
                 id: uid(),
                 productId: i.productId,
                 kind: 'in' as const,
@@ -1646,19 +1898,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         let result: SaleResult = { ok: false }
         // Toda a validação e a mutação acontecem DENTRO do updater, contra o estado autoritativo
         // (dataRef.current via `apply`): nada de snapshot desatualizado. Execução atômica.
-        set((d) => {
+        apply((d) => {
           const workOrder = input.workOrderId === undefined ? undefined : d.workOrders.find(item =>
             item.id === input.workOrderId && item.environment === env)
-          if (input.workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' || workOrder.saleId ||
+          if (input.workOrderId !== undefined && (!workOrder || workOrder.noCharge || workOrder.status !== 'completed' || workOrder.saleId || !finalizedPrices(workOrder) ||
+              d.sales.some(s => s.environment === env && s.workOrderId === workOrder.id) ||
+              (input.method === 'prazo' && input.dueDate !== undefined && !isValidIso(input.dueDate)) ||
               input.appointmentId !== undefined || workOrder.customerId !== input.customerId || workOrder.currency !== d.settings.currency ||
               !d.contacts.some(item => item.id === workOrder.customerId && item.kind === 'customer' && item.environment === env))) {
             toast.error(t('A ordem de serviço não está disponível para cobrança.', 'The work order is unavailable for billing.'))
             return d
           }
-          const appointment = input.appointmentId === undefined ? undefined : d.appointments.find(item =>
-            item.id === input.appointmentId && item.environment === env)
-          if (input.appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
-              appointment.customerId !== input.customerId || !input.items.some(item => item.serviceId === appointment.serviceId) ||
+          if (workOrder && (!d.ledger.flags.adapters.sales || isDateClosed(d.ledger, today(), env))) {
+            toast.error(t('Revise a integração de vendas e o período contábil antes de faturar.', 'Review sales posting and the accounting period before invoicing.'))
+            return d
+          }
+          const appointmentId = workOrder?.appointmentId ?? input.appointmentId
+          const appointment = appointmentId === undefined ? undefined : d.appointments.find(item =>
+            item.id === appointmentId && item.environment === env)
+          if (appointmentId !== undefined && (!appointment || appointment.status !== 'completed' || appointment.saleId ||
+              d.workOrders.some(o => o.environment === env && o.appointmentId === appointmentId && o.id !== workOrder?.id && o.status !== 'canceled') ||
+              appointment.customerId !== input.customerId || !(workOrder?.items ?? input.items).some(item => item.serviceId === appointment.serviceId) ||
               !d.contacts.some(item => item.id === appointment.customerId && item.kind === 'customer' && item.environment === env))) {
             toast.error(t('Confira o atendimento, o cliente e o serviço antes de registrar a venda.', 'Check the appointment, customer, and service before recording the sale.'))
             return d
@@ -1681,13 +1941,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const previous = grouped.get(key)
             grouped.set(key, previous ? { ...previous, qty: weighted ? adjustWeightStock(previous.qty, it.qty) : previous.qty + it.qty } : it)
           }
+          // Keep negotiated rows distinct but validate and issue the combined physical quantity.
+          const checkout = workOrder?.items ?? [...grouped.values()]
           const customer = d.contacts.find((c) => c.id === input.customerId)
           if (customer && customer.environment && customer.environment !== env) {
             toast.error(t('Há cliente de outro ambiente neste pedido. Revalide o carrinho.', 'This order has a customer from another environment. Revalidate the cart.'))
             return d
           }
+          const date = today()
           const items: SaleItem[] = []
-          for (const line of grouped.values()) {
+          for (const line of checkout) {
             const { productId, serviceId, qty, price } = line
             const weighted = serviceId === undefined && productId !== undefined && weightedProducts.has(productId)
             if (qty <= 0 || (weighted ? weightInGrams(qty) === null : !Number.isSafeInteger(qty))) {
@@ -1696,7 +1959,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
             if (serviceId !== undefined) {
               const service = d.services.find(row => row.id === serviceId && row.environment === env && (row.active || !!workOrder))
-              if (!service || (!workOrder && price !== service.price)) {
+              if (!service || (!workOrder && ((service.pricing ?? 'fixed') !== 'fixed' || service.price === undefined || price !== service.price || (service.currency && service.currency !== d.settings.currency)))) {
                 toast.error(t('O serviço está indisponível ou o preço mudou. Revise o carrinho.', 'The service is unavailable or its price changed. Review the cart.'))
                 return d
               }
@@ -1712,28 +1975,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               toast.error(t('Há produtos de outro ambiente neste pedido. Revalide o carrinho.', 'This order has products from another environment. Revalidate the cart.'))
               return d
             }
-            if (qty > p.stock) {
+            if ((grouped.get(JSON.stringify([productId,undefined]))?.qty ?? qty) > p.stock) {
               toast.error(t(`Estoque insuficiente para "${p.name}". Disponíveis: ${p.stock}.`, `Insufficient stock for "${p.name}". Available: ${p.stock}.`))
               return d
             }
-            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: p.cost, ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
+            const basis = costInCurrency(d, p, d.settings.currency, date)
+            items.push({ productId: p.id, name: workOrder?.items.find(item => item.productId === productId)?.name ?? p.name, qty, price: price ?? p.price, cost: basis?.unit ?? 0, ...(!basis ? { costPending: true as const } : basis.fxId ? {costFxId: basis.fxId} : {}), ...(weighted ? { quantityUnit: 'kg' as const } : {}) })
           }
-          const date = today()
+          if(!issueLanded(d,items,d.settings.currency)){
+            toast.error(t('Confira o custo e o saldo do estoque antes de vender.','Reconcile inventory cost and quantity before selling.'))
+            return d
+          }
+          const costPending = items.some(item => item.costPending)
+          const delivery=input.delivery&&prepareFreight(d,input.delivery,env,date)
+          if(typeof delivery==='string'){
+            toast.error(t('Revise o frete e o documento de entrega.', 'Check the charge and delivery document.'))
+            return d
+          }
+          const charge=BigInt(delivery?.charge??'0')
+          const terms=workOrder?checkoutTerms(d,workOrder,input.terms,date,charge):null
+          if((input.terms&&!workOrder)||(workOrder&&(!terms ||
+              ((terms.advanced>0n||input.terms?.receipt||input.terms?.installments) && input.method!=='prazo' && !(input.method==='usdc' && !input.terms?.receipt&&!input.terms?.installments&&terms.balance>0n))))){
+            toast.error(t('Revise a cobrança, os adiantamentos e as parcelas.', 'Review billing, advances and installments.'))
+            return d
+          }
           const saleId = uid()
-          const total = saleTotal(items, d.settings.currency)
-          const cogs = merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
-          if (total === null || cogs === null || (workOrder && total !== workOrder.total)) {
+          if (workOrder) {
+            for (const [index,item] of items.entries()) {
+              const source = workOrder.items[index]
+              if(source.use)item.use=source.use
+              if (source?.discount) item.discount = source.discount
+              if (source?.description) item.description = source.description
+            }
+          }
+          const net = saleTotal(items, d.settings.currency)
+          const total=net===null||!charge?net:addExact(net,charge,d.settings.currency)
+          const cogs = costPending ? 0 : merchandiseValue(items.map((i) => ({ quantity: i.qty, unitValue: i.cost })), d.settings.currency, true)
+          if (total === null || cogs === null || (workOrder && net !== workOrder.total)) {
             toast.error(t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.'))
             return d
           }
-          const customerName = customer?.name ?? t('Consumidor final', 'Walk-in customer')
+          const customerName = workOrder?.customerName ?? customer?.name ?? t('Consumidor final', 'Walk-in customer')
+          const physical=workOrder?physicalLines(items):items
           const next: AppData = {
             ...d,
             products: d.products.map((p) => {
-              const it = items.find((i) => i.productId === p.id)
+              const it = physical.find((i) => i.productId === p.id)
               return it ? { ...p, stock: Math.max(0, it.quantityUnit === 'kg' ? adjustWeightStock(p.stock, -it.qty) : p.stock - it.qty) } : p
             }),
-            moves: [...items.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
+            moves: [...physical.flatMap((i) => i.productId === undefined ? [] : [{ id: uid(), productId: i.productId, kind: 'out' as const, qty: i.qty, date, ...(workOrder||delivery ? { saleId } : {}), note: t(`Venda ${saleId}`, `Sale ${saleId}`), environment: env }]), ...d.moves],
           }
           let accountId: string | undefined
           // USDC e a prazo geram uma OBRIGAÇÃO a receber (não caixa imediato). USDC aguarda a Treasury confirmar o recebimento.
@@ -1746,10 +2036,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               contactId: customer?.id,
               contactName: customerName,
               amount: total,
-              dueDate: input.dueDate ?? addDays(date, input.method === 'usdc' ? 1 : 30),
+              ...(input.terms?.installments?.length?{installments:input.terms.installments}:{}),
+              dueDate: input.terms?.installments?.[0]?.dueDate??input.dueDate ?? addDays(date, input.method === 'usdc' ? 1 : 30),
               category: CAT_SALES,
               status: 'open',
               source: 'sale',
+              ...(workOrder ? { documentNumber: 'OS-' + workOrder.id, issuedAt: date } : {}),
               sourceId: saleId,
               currency: d.settings.currency,
               environment: env,
@@ -1757,23 +2049,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             next.accounts = [acc, ...d.accounts]
           } else {
             next.entries = [
-              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, environment: env, sourceKind: 'sale', sourceId: saleId },
+              { id: uid(), date, type: 'in', category: CAT_SALES, description: t(`Venda para ${customerName} (${input.method})`, `Sale to ${customerName} (${input.method})`), amount: total, currency: d.settings.currency, environment: env, sourceKind: 'sale', sourceId: saleId },
               ...d.entries,
             ]
           }
-          const sale: Sale = { id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId } : {}) }
+          const sale: Sale = { ...(delivery?{delivery}:{}), ...(costPending ? { cogsStatus: 'pending_review' as const } : {}), currency: d.settings.currency, id: saleId, date, customerId: customer?.id, customerName, items, total, cogs, method: input.method, accountId, environment: env, ...(input.intentId ? { intentId: input.intentId, intentPayload: saleIntent(input) } : {}) }
           if (workOrder) {
             sale.workOrderId = workOrder.id
-            next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId } : row)
+            next.workOrders = d.workOrders.map(row => row === workOrder ? { ...row, saleId,
+              history: [...(row.history ?? []), { status: 'invoiced' as const, at: new Date().toISOString() }] } : row)
           }
           if (appointment) {
             sale.appointmentId = appointment.id
             next.appointments = d.appointments.map(item => item === appointment ? { ...item, saleId } : item)
           }
           next.sales = [sale, ...d.sales]
+          const ctx=ledgerCtx(d)
+          let posted=delivery?postTrade(d,next,sale,delivery,ctx,cashLeg):autoPost(d,next,{today:date,actorId:ctx.actor.id,now:ctx.now})
+          if(!posted){
+            toast.error(t('Frete não contabilizado. Verifique contas e período. Venda não registrada.', 'Freight posting failed. Check accounts and period. Sale not saved.'))
+            return d
+          }
+          if(workOrder){
+            const event=posted.ledger.events.find(e=>e.type==='sale.recorded'&&e.source.recordId===saleId&&e.environment===env)
+            if(!event||!billingJournal(posted.ledger,event))return d
+            if(accountId && terms && (terms.advanced>0n||terms.receipt)){
+              if(!d.ledger.flags.adapters.payables)return d
+              const applied=postApplications(posted,workOrder,posted.accounts[0],ctx,date)
+              if(!applied)return d
+              posted=applied
+              if(terms.receipt){
+                const received=applyAdministrative(posted,{id:posted.accounts[0].id, kind:'receivable',
+                  receipt:terms.receipt,expected:String(accountOutstandingMinor(posted.accounts[0]))},true).next
+                if(!received)return d
+                posted=received
+              }
+              if(accountOutstandingMinor(posted.accounts[0])!==terms.balance)return d
+            }
+          }
           result = { ok: true, saleId, ...(accountId ? { accountId } : {}) }
-          return next
-        })
+          return posted
+        },false)
         return result
       },
       saveSupplierCostTable: (table) => {
@@ -1798,11 +2114,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         replace({ ...d, supplierCostTables: tables })
         return true
       },
+      confirmInbound:(id,input)=>{
+        const d=dataRef.current
+        const env=getNetwork()
+        const p=d.purchases.find(r=>r.id===id&&r.environment===env)
+        const old=p?.inbound
+        if(!p?.awaitsReceipt||p.stockPosted||!old?.terms.deferred||old.id!==input.id||old.org!==d.ledger.orgId||
+          old.terms.currency!==input.currency||input.deferred||d.receipts.some(r=>r.purchaseId===p.id)||
+          !d.shipments.some(s=>s.tradeFreightId===old.id&&s.id===old.shipmentId&&s.status==='ready'&&s.orderRef?.id===p.id))return false
+        const f=prepareFreight({...d,purchases:d.purchases.filter(r=>r!==p)},input,env,today(),{lines:p.items,supplier:p.supplierName})
+        if(typeof f==='string'||invoiceFreight(f))return false
+        f.review={proposal:old.terms,at:today(),by:actor()}
+        const updated={...p,inbound:f}
+        const result=postTrade(d,{...d,purchases:d.purchases.map(v=>v===p?updated:v)},updated,f,ledgerCtx(d),cashLeg)
+        if(!result)return false
+        replace(result)
+        return true
+      },
       recordPurchase: (input) => {
         const env = getNetwork()
         let recorded = false
         // Validação e mutação DENTRO do updater (estado autoritativo) — nada de snapshot desatualizado.
-        set((d) => {
+        apply((d) => {
           // Idempotência por intenção: a mesma chave não gera duas compras.
           if (input.intentId && d.purchases.some((p) => p.intentId === input.intentId)) {
             toast.error(t('Operação já registrada.', 'Operation already recorded.'))
@@ -1842,21 +2175,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           const date = today()
           const now = new Date().toISOString()
-          const total = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
+          const base = merchandiseValue(input.items.map(purchaseMoneyLine), d.settings.currency)
+          const inbound=input.freight&&prepareFreight(d,input.freight,env,date,{lines:input.items,supplier:supplier?.name??''})
+          if(typeof inbound==='string'){
+            toast.error(t('Revise o frete, a alocação e o documento.','Review freight, allocation and document.'))
+            return d
+          }
+          const total=base===null||!inbound?base:addExact(base,invoiceFreight(inbound),d.settings.currency)
           if (total === null) {
             toast.error(t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.'))
             return d
           }
+          if(capital(inbound)&&input.items.some(i=>{
+            const p=products.get(i.productId)!
+            return p.stock>0&&!costInCurrency(d,p,d.settings.currency,date)
+          })){
+            toast.error(t('Concilie a moeda do estoque anterior antes de incorporar o frete.', 'Reconcile existing stock currency before capitalizing freight.'))
+            return d
+          }
           const name = supplier?.name ?? t('Fornecedor avulso', 'One-off supplier')
           const awaiting = !!input.awaitReceipt
+          if(inbound?.terms.deferred&&!awaiting)return d
           const purchaseId = receiving.nextPurchaseId(d.purchases)
           // Consolida produtos repetidos: soma quantidade e valor total por produto (integridade do estoque/custo).
           const consolidated = new Map<string, { qty: number; value: number }>()
-          for (const it of input.items) {
+          for (const [index,it] of input.items.entries()) {
             const cur = consolidated.get(it.productId) ?? { qty: 0, value: 0 }
             cur.qty = products.get(it.productId)?.saleByWeight ? adjustWeightStock(cur.qty, it.qty) : cur.qty + it.qty
             const amount = purchaseMoneyLine(it)
-            cur.value += amount.quantity * amount.unitValue
+            const share=inbound?.shares?.[index]
+            if(share){
+              const sum=addExact(cur.value,BigInt(share.goods)+(capital(inbound)?BigInt(share.freight):0n),d.settings.currency)
+              if(sum===null||exact(BigInt(share.goods)+BigInt(share.freight),d.settings.currency)===null)return d
+              cur.value=sum
+            }else cur.value += amount.quantity * amount.unitValue
             consolidated.set(it.productId, cur)
           }
           const purchaseItems = input.items.map((i) => {
@@ -1892,12 +2244,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (p !== products.get(p.id)) return p
                   const c = consolidated.get(p.id)
                   // Custo médio ponderado móvel (nunca o último custo; consolida linhas repetidas).
-                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, cost: weightedAverageFromValue(p.stock, p.cost, c.qty, c.value) } : p
+                  return c ? { ...p, stock: p.saleByWeight ? adjustWeightStock(p.stock, c.qty) : p.stock + c.qty, ...addAcquisition(d, p, c.qty, c.value, d.settings.currency, date) } : p
                 }),
             moves: awaiting
               ? d.moves
               : [
-                  ...input.items.map((i) => ({ id: uid(), productId: i.productId, kind: 'in' as const, qty: i.qty, date, note: t(`Compra de ${name}`, `Purchase from ${name}`), environment: env })),
+                  ...input.items.map((i,k) => ({ id: uid(), purchaseId,
+                    ...(inbound?.shares?{freightMinor:inbound.shares[k].freight,costAddedMinor:capital(inbound)?inbound.shares[k].freight:'0'}:{}), productId: i.productId, kind: 'in' as const, qty: i.qty, date, note: t(`Compra de ${name}`, `Purchase from ${name}`), environment: env })),
                   ...d.moves,
                 ],
             purchases: [
@@ -1907,7 +2260,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 supplierId: supplier?.id,
                 supplierName: name,
                 items: purchaseItems,
+                ...(inbound?{inbound}:{}),
                 total,
+                currency: d.settings.currency,
                 stockPosted: !awaiting,
                 awaitsReceipt: awaiting,
                 createdAt: now,
@@ -1922,9 +2277,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ? [receiving.awaitingReceiptShipment(d, { id: purchaseId, supplierName: name, items: purchaseItems, total }, now, env), ...d.shipments]
               : d.shipments,
           }
+          if(inbound){
+            const posted=postTrade(d,next,next.purchases[0],inbound,ledgerCtx(d),cashLeg)
+            if(!posted){
+              toast.error(t('Falha na contabilização. Revise o período e o plano de contas. Compra não registrada.','Posting failed. Check period and chart. Purchase not saved.'))
+              return d
+            }
+            recorded=true
+            return posted
+          }
           recorded = true
           return next
-        })
+        },!input.freight)
         return recorded
       },
       addEmployee: (e) => {
@@ -1943,33 +2307,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: true, id: result.id }
       },
       removeEmployee: (id) => undoable((d) => ({ ...d, employees: d.employees.filter((e) => e.id !== id) }), t('Funcionário removido.', 'Employee removed.')),
-      runPayroll: (month, dueDate) => {
-        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return 0
-        const pending = (d: AppData) =>
-          d.employees
-            .filter((e) => e.active && e.environment === getNetwork())
-            .filter((e) => !d.accounts.some((a) => a.source === 'payroll' && a.employeeId === e.id && a.environment === getNetwork() && payrollMonth(a) === month))
-        const created = pending(data).length
-        apply((d) => {
-          const accs: Account[] = pending(d).map((e) => ({
+      runPayroll: (month, dueDate, selected) => {
+        const d = dataRef.current
+        if (!isValidIso(dueDate)) return 0
+        const rows = pendingPayroll(d, getNetwork(), month, selected)
+        if (!rows.length) return 0
+        const accs: Account[] = rows.map(e => ({
             id: uid(),
             kind: 'payable',
             description: t(`Salário ${e.name} - ${month}`, `Salary ${e.name} - ${month}`),
-            contactName: e.name,
-            amount: e.salary,
-            dueDate,
-            category: CAT_PAYROLL,
-            status: 'open',
-            source: 'payroll',
-            competence: month,
-            payrollBeneficiary: e.wallet,
-            currency: d.settings.currency,
-            environment: getNetwork(),
-            employeeId: e.id,
-          }))
-          return { ...d, accounts: [...accs, ...d.accounts] }
+            contactName: e.name, amount: e.salary, dueDate, category: CAT_PAYROLL, status: 'open',
+            source: 'payroll', competence: month, payrollBeneficiary: e.wallet,
+            currency: e.salaryCurrency ?? d.settings.currency, environment: getNetwork(), employeeId: e.id,
+        }))
+        const next = autoPost(d, { ...d, accounts: [...accs, ...d.accounts] }, {
+          today: today(), actorId: d.settings.owner.trim() || 'local-user', now: new Date().toISOString(),
         })
-        return created
+        // A closed period or missing posting must not leave a partial batch in accounts payable.
+        if (accs.some(a => !salaryPosting(next, a))) return 0
+        replace(next)
+        return accs.length
       },
       addRequest: (r) => {
         const id = uid()
@@ -2074,13 +2431,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const reserved: TreasuryOp = { ...op, id, date:at, status:'pending', reviewReason:'awaiting_submission', payrollAuthorization:auth }
         return {next:{...current, treasuryOps:[reserved,...current.treasuryOps]},value:id}
       }),
+      salaryApprovalIsCurrent: async (op, reservation) => !!(await persistRecovery(data.ledger.orgId, current => {
+        const held = reservation ? current.treasuryOps.find(item => item.id === reservation) : undefined
+        const auth = held?.payrollAuthorization
+        if (reservation && (!held || !auth || held.status !== 'pending' || held.reviewReason !== 'awaiting_submission' ||
+            held.txHash || held.accountId !== op.accountId || !sameAddress(held.wallet, op.wallet) ||
+            held.chain !== op.chain || held.destChain !== op.destChain || held.amount !== op.amount))
+          return {next:current, value:false}
+        const snapshot = held ? {...current, treasuryOps:current.treasuryOps.filter(item => item !== held)} : current
+        const approved = op.kind === 'spend' && op.accountId && salaryAuthorization(snapshot, op.accountId, op, new Date().toISOString())
+        const matches = !!approved && (!auth || (auth.orgId === approved.orgId && auth.employeeId === approved.employeeId &&
+          auth.month === approved.month && auth.amountMinor === approved.amountMinor && sameAddress(auth.beneficiary, approved.beneficiary)))
+        return {next:current, value:matches}
+      })),
       submitSalary: async (id,result) => !!(await persistRecovery(data.ledger.orgId, current => {
         const op=current.treasuryOps.find(o=>o.id===id)
         if (!op?.payrollAuthorization || op.payrollAuthorization.orgId!==current.ledger.orgId || op.status==='failed' || op.txHash || !result.txHash || !/^0x[0-9a-f]{64}$/i.test(result.txHash) ||
             current.treasuryOps.some(o=>o.txHash?.toLowerCase() === result.txHash!.toLowerCase())) return {next:current,value:false}
         return {next:{...current,treasuryOps:current.treasuryOps.map(o=>o.id===id ? {...o,...result,monitorBurnFee:true,reviewReason:undefined} : o)},value:true}
       })),
-      addTreasuryOp: (op) => set((d) => ({ ...d, treasuryOps: [{ ...op, ...(op.kind==='spend' ? {monitorBurnFee:true} : {}), id: uid(), date: new Date().toISOString(), status: op.status ?? 'pending' }, ...d.treasuryOps] })),
+      addTreasuryOp: (op, submittedAt) => set(d => {
+        if (submittedAt !== undefined && !Number.isFinite(Date.parse(submittedAt))) throw Error('invalid_submission_date')
+        const previous=d.treasuryOps.find(o => o.kind===op.kind && o.chain===op.chain &&
+          (op.transferId && o.transferId===op.transferId || op.txHash && o.txHash?.toLowerCase()===op.txHash.toLowerCase() && o.transferId===op.transferId))
+        if (previous) {
+          if (previous.accountId!==op.accountId || previous.amount!==op.amount || previous.wallet?.toLowerCase()!==op.wallet?.toLowerCase() ||
+            previous.recipient?.toLowerCase()!==op.recipient?.toLowerCase() || previous.destChain!==op.destChain) throw Error('submission_requires_review')
+          return d
+        }
+        return {...d,treasuryOps:[{...op,...(op.kind==='spend' ? {monitorBurnFee:true} : {}),id:uid(),date:submittedAt ?? new Date().toISOString(),status:op.status ?? 'pending'},...d.treasuryOps]}
+      }),
       createPaymentIntent: (input) => {
         const env = getNetwork()
         const orgId = dataRef.current.ledger.orgId
@@ -2616,8 +2996,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       updateSettings: (patch) => set((d) => ({ ...d, settings: { ...d.settings, ...patch } })),
-      importData: (next) => undoable(() => migrateIncidentResolutions(next), t('Backup restaurado.', 'Backup restored.'), false),
-      resetAll: () => undoable(() => emptyData(), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
+      importData: (next) => undoable(() => withAiProfile(migrateIncidentResolutions(next)), t('Backup restaurado.', 'Backup restored.'), false),
+      resetAll: () => undoable(() => withAiProfile(emptyData()), t('Todos os dados foram apagados.', 'All data was deleted.'), false),
       clearSandboxData: () => {
         if (getNetwork() !== 'testnet') {
           toast.error(t('A limpeza de dados de teste só está disponível na Testnet (Sandbox).', 'Test data clearing is only available on Testnet (Sandbox).'))
@@ -2696,9 +3076,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return { ok: true }
       },
     }
-  }, [data])
-
-  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>
 }
 
 export function useStore(): Store {

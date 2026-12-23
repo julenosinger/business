@@ -227,7 +227,7 @@ describe('preços do PDV', () => {
     const legacy = { id: 'antiga', method: 'pix', date: '2026-01-10', customerName: 'Cliente',
       items: [{ productId: 'p1', name: 'Produto', qty: 1, price: 11, cost: 4 }], total: 11, cogs: 4 }
     const backup = parseBackup(JSON.stringify({ app: 'global-business-os', version: 1, data: {
-      products: [{ ...product({ price: 14, cost: 5, stock: 10 }), id: 'p1', environment: 'mainnet' }],
+      products: [{ ...product({ price: 14, cost: 5, stock: 10 }), id: 'p1', costCurrency: 'BRL', environment: 'mainnet' }],
       sales: [legacy], settings: { currency: 'BRL' },
     } }))
     if (!backup.ok) throw new Error(backup.error)

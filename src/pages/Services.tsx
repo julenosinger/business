@@ -1,17 +1,20 @@
+import { uiAction } from '@/lib/ui-action'
+import { toast } from 'sonner'
 import { useState } from 'react'
 import { Plus, Wrench } from 'lucide-react'
 import { ServiceEditor } from '@/components/ServiceEditor'
 import { ServicesHeader } from '@/components/ServicesHeader'
 import { TCard } from '@/components/ds/Panel'
 import { Badge, Button, Empty, Field, inputCls } from '@/components/ui'
-import { formatCurrency, num } from '@/lib/format'
+import { catalogPrice } from '@/lib/service-pricing'
+import { num } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { CatalogService } from '@/lib/types'
 
 export function Services() {
-  const { data } = useStore()
+  const { data, saveService } = useStore()
   const network = useNetwork()
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
@@ -19,11 +22,12 @@ export function Services() {
   const [editor, setEditor] = useState<{ service?: CatalogService; network: typeof network } | null>(null)
   const services = data.services.filter(service => service.environment === network)
   const categories = [...new Set(services.flatMap(item => item.category ? [item.category] : []))].sort()
-  const search = query.trim().toLocaleLowerCase()
+  const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+  const search = fold(query.trim())
   const matches = services.filter(item =>
     (!category || item.category === category) &&
     (!status || item.active === (status === 'active')) &&
-    [item.name, item.category, item.description].some(value => value?.toLocaleLowerCase().includes(search)),
+    [item.id, item.name, item.category, item.description].some(value => fold(value ?? '').includes(search)),
   )
   return <div className="space-y-4 sm:space-y-5">
     <ServicesHeader section="services" subtitle={t('Organize os serviços que você oferece e disponibilize-os no PDV.', 'Organize your services and make them available in the POS.')}
@@ -56,11 +60,15 @@ export function Services() {
               {service.category && <p className="text-sm text-subtle">{service.category}</p>}
               {service.description && <p className="mt-1 whitespace-pre-wrap text-sm text-muted">{service.description}</p>}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="text-right">
-                <p className="num font-semibold">{formatCurrency(service.price, data.settings.currency, 20)}</p>
+                <p className="num font-semibold">{catalogPrice(service, data.settings.currency)}</p>
                 {service.durationMinutes && <p className="text-xs text-subtle">{num(service.durationMinutes)} min</p>}
               </div>
+              <Button small variant="ghost" onClick={uiAction(async () => {
+                if (!await saveService({ ...service, active: !service.active }, service.id))
+                  toast.error(t('Não foi possível atualizar o serviço.', 'Could not update service.'))
+              })}>{service.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')}</Button>
               <Button small variant="ghost" onClick={() => setEditor({ network, service })}>{t('Editar', 'Edit')}</Button>
             </div>
           </li>)}

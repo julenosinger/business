@@ -1,0 +1,118 @@
+name: Copilot recovery validation
+on:
+  push:
+    branches:
+      - work/erp-2.3e.2.8-complete-cloudflare-preview
+      - work/erp-2.3e.2.7-real-data-staging-certification
+      - work/erp-2.3e.2.6-hosted-enterprise-certification
+      - work/erp-2.3e.2.4-real-data-recovery
+      - work/erp-2.3e.2.3-hosted-release-certification
+      - work/erp-2.3e.2.2-final-enterprise-readiness
+      - work/erp-2.3e.2.1-hybrid-staging-activation
+      - work/erp-2.3e.2-hosted-enterprise-staging
+      - work/erp-2.3e.1-backend-staging-recovery
+      - work/erp-2.3e.0-production-readiness
+      - work/ai-intelligence-2.3d.3.1-preview-recovery
+      - work/ai-intelligence-2.3d.3.1-continuous-copilot
+  pull_request:
+    branches:
+      - work/erp-2.3e.2.6-hosted-enterprise-certification
+      - work/erp-2.3e.2.4-real-data-recovery
+      - work/erp-2.3e.2.3-hosted-release-certification
+      - work/erp-2.3e.2.2-final-enterprise-readiness
+      - work/erp-2.3e.2.1-hybrid-staging-activation
+      - work/erp-2.3e.2-hosted-enterprise-staging
+      - work/erp-2.3e.1-backend-staging-recovery
+      - work/erp-2.3e.0-production-readiness
+      - work/ai-intelligence-2.3d.3.1-continuous-copilot
+      - work/ai-intelligence-2.3d.3-enterprise-integration
+      - work/ai-intelligence-2.3d.3.1-preview-recovery
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+        ((github.head_ref == 'work/erp-2.3e.2.8-complete-cloudflare-preview' && github.base_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification') ||
+         (github.head_ref == 'work/erp-2.3e.2.7-real-data-staging-certification' && github.base_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification') ||
+         (github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' && github.base_ref == 'work/erp-2.3e.2.4-real-data-recovery') ||
+         (github.head_ref == 'work/erp-2.3e.2.4-real-data-recovery' && github.base_ref == 'work/erp-2.3e.2.3-hosted-release-certification'))) ||
+      (!contains(fromJSON('["work/erp-2.3e.2.3-hosted-release-certification","work/erp-2.3e.2.4-real-data-recovery","work/erp-2.3e.2.6-hosted-enterprise-certification"]'), github.base_ref) &&
+       (github.head_ref == 'work/erp-2.3e.2.3-hosted-release-certification' ||
+        github.head_ref == 'work/erp-2.3e.2.2-final-enterprise-readiness' ||
+        github.head_ref == 'work/erp-2.3e.2.1-hybrid-staging-activation' ||
+        github.head_ref == 'work/erp-2.3e.2-hosted-enterprise-staging' ||
+        github.head_ref == 'work/erp-2.3e.1-backend-staging-recovery' ||
+        github.head_ref == 'work/erp-2.3e.0-production-readiness' ||
+        github.head_ref == 'work/ai-intelligence-2.3d.3.1-preview-recovery' ||
+        github.head_ref == 'work/ai-intelligence-2.3d.3.1-continuous-copilot'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install isolated local test runtimes
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund bun@1.4.5 miniflare@4.20260730.0 node@24.22.3
+          echo "$RUNNER_TEMP/runtime/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "MINIFLARE_MODULE=$RUNNER_TEMP/runtime/node_modules/miniflare/dist/src/index.js" >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - name: Validate offline recovery controls and pinned Docker runtime
+        if: github.ref_name == 'work/erp-2.3e.2.3-hosted-release-certification' || github.head_ref == 'work/erp-2.3e.2.3-hosted-release-certification'
+        run: |
+          bun run tsc -p infra/erp-certification --noEmit
+          bash infra/erp-certification/image.sh
+      - name: Validate recovery tools and build the pinned PR 34 runtime twice
+        if: >-
+          github.ref_name == 'work/erp-2.3e.2.6-hosted-enterprise-certification' || github.head_ref == 'work/erp-2.3e.2.6-hosted-enterprise-certification' ||
+          github.ref_name == 'work/erp-2.3e.2.7-real-data-staging-certification' || github.head_ref == 'work/erp-2.3e.2.7-real-data-staging-certification'
+        run: |
+          bun run tsc -p infra/erp-certification --noEmit
+          bun run tsc -p infra/real-recovery --noEmit
+          bash infra/erp-certification/image.sh --recovery
+      - name: Verify pinned Bun compatibility and recovery inputs for the isolated Preview
+        if: github.ref_name == 'work/erp-2.3e.2.8-complete-cloudflare-preview' || github.head_ref == 'work/erp-2.3e.2.8-complete-cloudflare-preview'
+        run: |
+          bun run tsc -p infra/erp-certification --noEmit
+          bun run tsc -p infra/real-recovery --noEmit
+          bun run tsc -p infra/erp-preview --noEmit
+          git diff --exit-code fbb420bbd57fa9430c7734ce05f4c56e0ca10fa3 HEAD -- Dockerfile bun.lock server/db.ts server/session.ts server/staging.ts 'infra/**/*.sql'
+          git worktree add --detach "$RUNNER_TEMP/source27" 42a6a054a2f7afb04a12ef3f898ccd4489953e45
+          (cd "$RUNNER_TEMP/source27" && bash infra/erp-certification/image.sh --recovery)
+      - run: bun infra/erp-staging/rehearse.ts
+      - name: Rehearse encrypted recovery on synthetic storage
+        run: |
+          bash infra/erp-staging/age-tools.sh "$RUNNER_TEMP/age-tools"
+          bun infra/erp-staging/check-archive.ts "$RUNNER_TEMP/age-tools"
+      - run: python3 tests/audit_ai_preview_test.py
+      - run: bun run typecheck && bun run typecheck:server
+      - run: bun run lint && git diff --exit-code
+      - run: bun run build
+      - run: node scripts/validate-june-runtime.ts
+      - run: node scripts/validate-enterprise-runtime.ts
+      - name: Chromium with disposable D1 and synthetic provider
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa"
+          source "$RUNNER_TEMP/qa/bin/activate"
+          pip install playwright==1.62.0 python-docx==1.2.0 openpyxl==3.1.5 reportlab==4.4.9
+          python -m playwright install --with-deps chromium
+          export CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')"
+          node scripts/validate-staging.ts
+          if [[ "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" == "work/erp-2.3e.2.8-complete-cloudflare-preview" ]]; then
+            node scripts/validate-staging.ts --preview-pair
+          fi
+          python tests/browser/enterprise/preservation.py
+          python tests/browser/enterprise/seamless.py
+          python tests/browser/enterprise/seamless.py --lifecycle renew
+          python tests/browser/enterprise/seamless.py --lifecycle expired
+          PILOT_TEST_CONTINUOUS=1 python tests/browser/enterprise/seamless.py
+          PILOT_TEST_CONTINUOUS=1 python tests/browser/enterprise/seamless.py --lifecycle renew
+          python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM"
+          python tests/browser/persistence/pos_ui.py --dist dist --chromium "$CHROMIUM" --shots "$RUNNER_TEMP/screens"
+          python tests/browser/enterprise/copilot.py --dist dist --chromium "$CHROMIUM" --localized --lang pt --theme dark --width 390
+          bun run vite build --config tests/browser/persistence/vite.config.ts --outDir "$RUNNER_TEMP/register"
+          python tests/browser/persistence/register_stress.py --dist "$RUNNER_TEMP/register" --chromium "$CHROMIUM"

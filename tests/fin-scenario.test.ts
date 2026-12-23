@@ -16,8 +16,8 @@ import { CAT_PURCHASE, CAT_SALES } from '../src/lib/types'
 import type { AppData, Entry, Sale } from '../src/lib/types'
 
 const P = monthPeriod(0)
-const entry = (over: Partial<Entry>): Entry => ({ id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 0, ...over })
-const sale = (over: Partial<Sale>): Sale => ({ id: 's', date: P.from, customerName: 'c', items: [], total: 0, cogs: 0, method: 'pix', ...over })
+const entry = (over: Partial<Entry>): Entry => ({ currency: 'USDC', id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 0, ...over })
+const sale = (over: Partial<Sale>): Sale => ({ currency: 'USDC', id: 's', date: P.from, customerName: 'c', items: [], total: 0, cogs: 0, method: 'pix', ...over })
 
 describe('reprodução integral do cenário real (FIN-02 hotfix)', () => {
   test('fluxo de caixa, CMV e estoque do cenário ETH FOOD/AVAX', () => {
@@ -25,9 +25,9 @@ describe('reprodução integral do cenário real (FIN-02 hotfix)', () => {
       ...emptyData(),
       // Feijão 100.000×6, Arroz 150.000×5, Café 100.000×9.
       products: [
-        { id: 'p-f', sku: 'F', name: 'Feijão', category: 'x', unit: 'un', cost: 6, price: 8, stock: 90000, minStock: 0, environment: 'mainnet' },
-        { id: 'p-a', sku: 'A', name: 'Arroz', category: 'x', unit: 'un', cost: weightedAverageCost(150000, 5, 30000, 6), price: 7, stock: 180000, minStock: 0, environment: 'mainnet' },
-        { id: 'p-c', sku: 'C', name: 'Café', category: 'x', unit: 'un', cost: 9, price: 15, stock: 100000, minStock: 0, environment: 'mainnet' },
+        { id: 'p-f', sku: 'F', name: 'Feijão', category: 'x', unit: 'un', costCurrency: 'USDC', cost: 6, price: 8, stock: 90000, minStock: 0, environment: 'mainnet' },
+        { id: 'p-a', sku: 'A', name: 'Arroz', category: 'x', unit: 'un', costCurrency: 'USDC', cost: weightedAverageCost(150000, 5, 30000, 6), price: 7, stock: 180000, minStock: 0, environment: 'mainnet' },
+        { id: 'p-c', sku: 'C', name: 'Café', category: 'x', unit: 'un', costCurrency: 'USDC', cost: 9, price: 15, stock: 100000, minStock: 0, environment: 'mainnet' },
       ],
       // Venda de 10.000 feijão: receita 80.000, CMV 60.000.
       sales: [sale({ id: 's1', total: 80000, cogs: 60000, items: [{ productId: 'p-f', name: 'Feijão', qty: 10000, price: 8, cost: 6 }] })],

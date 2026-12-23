@@ -17,6 +17,7 @@ interface Props {
 
 /** Rótulo de data relativo ao dia atual, no idioma ativo. */
 function dayLabel(date: string): string {
+  date = date.slice(0,10)
   const now = today()
   if (date === now) return t('Hoje', 'Today')
   if (date === addDays(now, -1)) return t('Ontem', 'Yesterday')
@@ -45,8 +46,8 @@ export function ConversationSidebar({ conversations, activeId, onSelect, onNew, 
           <Bot size={20} />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="display truncate text-sm font-semibold">{t('Assistente de IA', 'AI assistant')}</div>
-          <div className="truncate text-[11px] text-subtle">{t('Converse com o seu negócio', 'Talk to your business')}</div>
+          <div className="display truncate text-sm font-semibold">{t('Conversas', 'Conversations')}</div>
+          <div className="truncate text-[11px] text-subtle">{t('Histórico desta empresa', 'Company chat history')}</div>
         </div>
         <button
           type="button"

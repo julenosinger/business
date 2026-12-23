@@ -1,10 +1,11 @@
+import { uiAction } from '@/lib/ui-action'
 import { useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { Button, Field, Modal, inputCls } from '@/components/ui'
 import { parseNum } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { tierValidationError } from '@/lib/supplier-costs'
 import type { Contact, Product, SupplierCostTable } from '@/lib/types'
 
@@ -26,8 +27,8 @@ export function SupplierCostModal({ supplier, product, table, onClose }: {
   const error = tierValidationError(tiers)
   const edit = (key: number, field: 'minQty' | 'unitCost', value: string) =>
     setRows(current => current.map(row => row.key === key ? { ...row, [field]: value } : row))
-  const save = () => {
-    if (saveSupplierCostTable({ environment, productId: product.id, supplierId: supplier.id, unit: product.unit, currency, tiers })) onClose()
+  const save = async () => {
+    if ((await saveSupplierCostTable({ environment, productId: product.id, supplierId: supplier.id, unit: product.unit, currency, tiers }))) onClose()
   }
 
   return <Modal open onClose={onClose} title={t('Faixas de custo', 'Purchase cost tiers')}
@@ -54,7 +55,7 @@ export function SupplierCostModal({ supplier, product, table, onClose }: {
     </div>
     <div className="mt-5 flex justify-end gap-2">
       <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-      <Button disabled={!!error || (!rows.length && !table)} onClick={save}>{t('Salvar faixas', 'Save tiers')}</Button>
+      <Button disabled={!!error || (!rows.length && !table)} onClick={uiAction(save)}>{t('Salvar faixas', 'Save tiers')}</Button>
     </div>
   </Modal>
 }

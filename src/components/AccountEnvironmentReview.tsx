@@ -1,7 +1,8 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { Badge, Button, Modal } from '@/components/ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { canClassifyEnvironment } from '@/lib/treasury-selectors'
 import { fmtDate, money } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -48,9 +49,9 @@ export function AccountEnvironmentReview() {
 
   const chainsOf = (id: string): string[] => [...new Set(data.treasuryOps.filter((o) => o.accountId === id).map((o) => o.chain).filter(Boolean))]
 
-  const classify = (a: Account, env: NetworkId) => {
+  const classify = async (a: Account, env: NetworkId) => {
     if (!window.confirm(t(`Definir o ambiente "${a.description}" como ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? Esta ação fica registrada na auditoria.`, `Set the "${a.description}" obligation environment to ${env === 'mainnet' ? 'Mainnet' : 'Testnet'}? This action is recorded in the audit trail.`))) return
-    setAccountEnvironment(a.id, env)
+    (await setAccountEnvironment(a.id, env))
   }
 
   const eligible = (a: Account, env: NetworkId): boolean => canClassifyEnvironment(a, data.treasuryOps, env).ok
@@ -105,10 +106,10 @@ export function AccountEnvironmentReview() {
                     </div>
                   </div>
                   <div className="mt-2 flex flex-wrap justify-end gap-2">
-                    <Button small variant="subtle" disabled={!canMain} onClick={() => classify(a, 'mainnet')}>
+                    <Button small variant="subtle" disabled={!canMain} onClick={uiAction(() => classify(a, 'mainnet'))}>
                       {t('Atribuir Mainnet', 'Assign Mainnet')}
                     </Button>
-                    <Button small variant="subtle" disabled={!canTest} onClick={() => classify(a, 'testnet')}>
+                    <Button small variant="subtle" disabled={!canTest} onClick={uiAction(() => classify(a, 'testnet'))}>
                       {t('Atribuir Testnet', 'Assign Testnet')}
                     </Button>
                   </div>

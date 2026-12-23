@@ -107,8 +107,8 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       if (!old) {
         // Vínculo determinístico (ID + ambiente): a entrada de caixa da venda carrega sourceKind/sourceId.
         const cashEntryId = !s.accountId ? claim((e) => e.sourceKind === 'sale' && e.sourceId === s.id && e.environment === s.environment && e.type === 'in' && e.amount === s.total) : undefined
-        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, items: s.items, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
-        if (res.ok) post({ ...res.draft, environment: s.environment, payload: { ...res.draft.payload, saleId: s.id, cashEntryId: str(cashEntryId), accountId: str(s.accountId) } })
+        const res = saleEvent(ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, cogsStatus: s.cogsStatus, delivery:s.delivery, items: s.items, method: s.method, canceled: !!s.canceledAt, immediateReceipt: !!cashEntryId }, next.accounts.find((a) => a.id === s.accountId)?.currency ?? currency)
+        if (res.ok) post({ ...res.draft, environment: s.environment, payload: { ...res.draft.payload, saleId: s.id, ...(s.workOrderId ? { workOrderId:s.workOrderId,customerId:str(s.customerId) } : {}), cashEntryId: str(cashEntryId), accountId: str(s.accountId) } })
       } else if (!old.canceledAt && s.canceledAt) {
         const ev = ledger.events.find((e) => e.type === 'sale.recorded' && e.source.recordId === s.id && e.environment === s.environment && activeJournal(ledger, e))
         const linked = prev.accounts.find((a) => a.id === s.accountId)
@@ -156,10 +156,16 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
       for (const acquisition of acquisitions) {
         const res = purchaseEvent(ledger, { id: p.id, ...acquisition, paidNow: !account, stockPosted: true }, acctCurrency)
         if (!res.ok) continue
+        const freight = p.inbound
+        const share = acquisition.receiptId ? receipts.find(r=>r.id===acquisition.receiptId)?.freightMinor : freight?.cost
+        const supplier = freight?.terms.provider==='supplier' && freight.terms.payment!=='existing'
         const sameFirst = original?.payload.receiptId === acquisition.receiptId
         const key = original && !sameFirst ? `purchase:${p.id}:receipt:${acquisition.receiptId}` : originalKey
         post({ ...res.draft, occurredAt: acquisition.occurredAt ?? opts.now, idempotencyKey: key, environment: p.environment, payload: {
-          ...res.draft.payload, purchaseId: p.id, cashEntryId: str(cashEntryId), accountId: str(account?.id),
+          ...res.draft.payload, purchaseId: p.id,
+          ...(freight ? {freightSource:freight.id,
+            ...(supplier && freight.terms.treatment==='expense'?{operatingFreightMinor:share??null}:{}),
+            ...(!supplier && freight.terms.treatment==='inventory'?{releaseFreightMinor:share??null}:{})}:{}), cashEntryId: str(cashEntryId), accountId: str(account?.id),
           ...(acquisition.receiptId ? { receiptId: acquisition.receiptId } : {}),
         } })
       }
@@ -174,6 +180,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const m = fromNumber(value, cur)
     return m !== null && m > 0n ? m.toString() : null
   }
+  // Explicit payroll covers legacy rows. Structured payroll also posts via the payables adapter.
   const enabledFor = (a: Account): boolean => (a.source === 'payroll' ? (flags.payroll || !!a.competence && flags.payables) : flags.payables)
 
   const postObligation = (a: Account, rev: number): void => {
@@ -183,6 +190,9 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
     const amountMinor = a.source === 'payroll' ? parseMinor(String(a.amount), acctCurrency)?.toString() : minor(a.amount, acctCurrency)
     if (!amountMinor || BigInt(amountMinor)<=0n || !/^\d{4}-\d{2}-\d{2}$/.test(opts.today)) return
     if (a.source === 'manual' && flags.payables) {
+      // A classified order cost is posted atomically with its own evidence.
+      // Never regenerate it through a manual-account fallback on replay.
+      if (a.serviceFee) return
       post(
         baseDraft(ledger, {
           idempotencyKey: `account:${a.id}:created:r${rev}`,
@@ -191,12 +201,12 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           accountingDate: opts.today,
           currency: acctCurrency,
           amountMinor,
-          payload: { accountId: a.id, category: a.category, description: a.description.slice(0, 120), revision: rev },
+          payload: { accountId: a.id, ...(a.freightSource?{freightSource:a.freightSource,freightTransit:!!a.freightTransit}:{}), category: a.category, description: a.description.slice(0, 120), revision: rev },
           confirmation: 'confirmed',
           environment: a.environment,
         }, opts.now),
       )
-    } else if (a.source === 'payroll' && enabledFor(a) && /\d{4}-\d{2}$/.test(a.description) && rev === 0) {
+    } else if (a.source === 'payroll' && enabledFor(a) && /^(?:\d{4})-(?:0[1-9]|1[0-2])$/.test(a.competence ?? a.description.slice(-7)) && rev === 0) {
       post(
         baseDraft(ledger, {
           idempotencyKey: `payroll:${a.id}:accrued`,
@@ -205,7 +215,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           accountingDate: a.competence ? (opts.today.startsWith(a.competence+'-') ? opts.today : a.competence+'-01') : opts.today,
           currency: acctCurrency,
           amountMinor,
-          payload: { accountId: a.id, month: a.description.slice(-7) },
+          payload: { accountId: a.id, month: a.competence ?? a.description.slice(-7) },
           confirmation: 'confirmed',
           environment: a.environment,
         }, opts.now),
@@ -256,7 +266,7 @@ function run(prev: AppData, next: AppData, opts: AutoPostOptions): LedgerState {
           currency: acctCurrency,
           amountMinor,
           // Pagamento via USDC/Gateway só vira liquidação CONFIRMADA quando já verificado (verified) ou quando for caixa.
-          payload: { accountId: a.id, settleIn: viaTreasury ? (rail ?? 'usdc_gateway') : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}), ...(supplierOrder ? { purchaseId: purchase.id } : {}) },
+          payload: { accountId: a.id, ...(a.serviceFee ? { serviceFee: a.serviceFee } : {}), settleIn: viaTreasury ? (rail ?? 'usdc_gateway') : 'cash', cashEntryId: str(cashEntryId), txRef: str(treasuryTx), ...(settlementId ? { settlementId } : {}), ...(supplierOrder ? { purchaseId: purchase.id } : {}) },
           confirmation: viaTreasury && (!verified || acctCurrency !== 'USDC') ? 'pending' : 'confirmed',
           environment: a.environment,
         }, opts.now),

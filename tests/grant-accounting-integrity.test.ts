@@ -17,7 +17,7 @@ const period = {from:'2026-05-01',to:'2026-05-31',label:'May'}
 function stock() {
   const d=emptyData()
   d.settings.currency='USDC'
-  d.products=[{id:'p',name:'Test inventory',environment:'mainnet',stock:4,cost:2.125,sku:'SKU',unit:'un',category:'Geral',price:3,minStock:0}]
+  d.products=[{id:'p',name:'Test inventory',environment:'mainnet',stock:4,costCurrency:'USDC',cost:2.125,sku:'SKU',unit:'un',category:'Geral',price:3,minStock:0}]
   d.moves=[{id:'m',productId:'p',environment:'mainnet',kind:'in',qty:4,date,note:'Entrada de estoque'}]
   return d
 }

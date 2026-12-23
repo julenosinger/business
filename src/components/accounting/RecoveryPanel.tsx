@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { OpeningRecovery } from './OpeningRecovery'
 import { deliveryReady } from '@/lib/accounting/operational-recovery'
 import { openingCandidates } from '@/lib/accounting/opening-stock'
@@ -7,7 +8,7 @@ import { FileSearch, PackageCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { planReconciliation, type ReconItem } from '@/lib/accounting/reconcile-missing'
 import { fmtDate } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -48,9 +49,9 @@ export function RecoveryPanel() {
   const deliveries = data.shipments.filter((s) => deliveryReady(data, s))
   if (!openings.length && !deliveries.length && plan.length === 0 && !repairs.length) return null
 
-  const apply = () => {
+  const apply = async () => {
     if (ready.length === 0) return
-    const r = reconcileMissing(ready.map((i) => i.key))
+    const r = (await reconcileMissing(ready.map((i) => i.key)))
     if (!r.ok) {
       toast.error(t('Falha ao recuperar lançamentos.', 'Failed to recover entries.'))
       return
@@ -81,10 +82,10 @@ export function RecoveryPanel() {
           <p>{t('Débito original → corrigido', 'Original → corrected debit')}: 1010 → 1100 · {sale.total} USDC</p>
           <p>{t('Evidência comercial', 'Commercial evidence')}: {account.description} · {account.amount} USDC</p>
           <p>{t('Receita e CMV preservados', 'Revenue and COGS preserved')}: {sale.total} / {sale.cogs} USDC</p>
-          <Button small disabled={closed} onClick={() => {
+          <Button small disabled={closed} onClick={uiAction(async () => {
             if (!window.confirm(t('Autorizar estorno e novo lançamento desta venda?', 'Authorize reversal and replacement for this sale?'))) return
-            if (!correctSaleRecognition(entry.id)) toast.error(t('Revise a prévia atualizada.', 'Review the updated preview.'))
-          }}>{closed ? t('Período encerrado', 'Closed period') : t('Autorizar correção', 'Authorize correction')}</Button>
+            if (!(await correctSaleRecognition(entry.id))) toast.error(t('Revise a prévia atualizada.', 'Review the updated preview.'))
+          })}>{closed ? t('Período encerrado', 'Closed period') : t('Autorizar correção', 'Authorize correction')}</Button>
         </div>
       ))}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4 sm:px-5">
@@ -96,7 +97,7 @@ export function RecoveryPanel() {
         <div className="flex items-center gap-2">
           <Badge tone="neutral">{ready.length} {t('prontas', 'ready')}</Badge>
           {review.length > 0 ? <Badge tone="warn">{review.length} {t('revisão', 'review')}</Badge> : null}
-          <Button small disabled={ready.length === 0} onClick={apply}>
+          <Button small disabled={ready.length === 0} onClick={uiAction(apply)}>
             <PackageCheck size={15} /> {t('Aplicar todos os seguros', 'Apply all safe')}
           </Button>
         </div>

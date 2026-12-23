@@ -8,7 +8,7 @@ import { readFeeReceipts } from '@/lib/accounting/gateway-burn-fee'
 import { gatewayOperationProof, readDepositReceipt } from '@/lib/gateway-operation-proof'
 import { gatewayChainIdOf } from '@/lib/network'
 import { t } from '@/lib/i18n'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 
 export function PayrollReview({ account, op }: { account?: Account; op?: TreasuryOp }) {
   const { data, recoverSalary, verifyAndSettle, submitSalary } = useStore()
@@ -80,7 +80,7 @@ export function PayrollReview({ account, op }: { account?: Account; op?: Treasur
           {account && !accrued && (
             <Button
               disabled={guarded}
-              onClick={() => void run(() => recoverSalary({ kind: 'salary_accrual', id: account.id, document }))}
+              onClick={() => void run(async () => (await recoverSalary({ kind: 'salary_accrual', id: account.id, document })))}
             >
               {t('Autorizar obrigação salarial · D 5110 / C 2100', 'Authorize salary accrual · Dr 5110 / Cr 2100')}
             </Button>
@@ -101,7 +101,7 @@ export function PayrollReview({ account, op }: { account?: Account; op?: Treasur
           {op?.status === 'confirmed' && op.receiptEvidence?.gatewayProof && !attributable(data, op) && (
             <Button
               disabled={guarded}
-              onClick={() => void run(() => recoverSalary({ kind: 'funding_document', id: op.id, document }))}
+              onClick={() => void run(async () => (await recoverSalary({ kind: 'funding_document', id: op.id, document })))}
             >
               {t('Atestar titularidade empresarial deste débito', 'Attest company ownership of this debit')}
             </Button>
@@ -111,7 +111,7 @@ export function PayrollReview({ account, op }: { account?: Account; op?: Treasur
               disabled={guarded}
               onClick={() =>
                 void run(async () =>
-                  recoverSalary({ kind: 'salary_link', id: op.id, document, reads: await readFeeReceipts(op) }),
+                  (await recoverSalary({ kind: 'salary_link', id: op.id, document, reads: await readFeeReceipts(op) })),
                 )
               }
             >
@@ -138,7 +138,7 @@ export function PayrollReview({ account, op }: { account?: Account; op?: Treasur
                       gatewayOperationProof({ ...op, txHash: hash }, chain, read).state !== 'confirmed'
                     )
                       return false
-                    return submitSalary(op.id, { txHash: hash })
+                    return (await submitSalary(op.id, { txHash: hash }))
                   })
                 }
               >
@@ -146,7 +146,7 @@ export function PayrollReview({ account, op }: { account?: Account; op?: Treasur
               </Button>
               <Button
                 disabled={guarded}
-                onClick={() => void run(() => recoverSalary({ kind: 'salary_not_submitted', id: op.id, document }))}
+                onClick={() => void run(async () => (await recoverSalary({ kind: 'salary_not_submitted', id: op.id, document })))}
               >
                 {t(
                   'Atestar que o envio não ocorreu e liberar obrigação',

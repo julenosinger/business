@@ -7,18 +7,18 @@
 # ---------------------------------------------------------------------------
 
 # 1) Build do frontend (Vite)
-FROM oven/bun:1 AS build
+FROM oven/bun:1.4.5 AS build
 WORKDIR /app
-COPY package.json bun.lock* ./
-RUN bun install --frozen-lockfile || bun install
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY . .
 RUN bun run build
 
 # 2) Runtime (backend Bun serve dist/ + /api/*)
-FROM oven/bun:1 AS runtime
+FROM oven/bun:1.4.5 AS runtime
 WORKDIR /app
-COPY package.json bun.lock* ./
-RUN bun install --production || bun install
+COPY package.json bun.lock ./
+RUN bun install --production --frozen-lockfile
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY src ./src

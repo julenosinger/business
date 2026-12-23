@@ -22,5 +22,11 @@ export function ServicesHeader({ section, subtitle, action }: {
       ]} />
       {action}
     </div>
+    {typeof location !== 'undefined' && location.hostname === 'rc.estockmerge-erp-staging.pages.dev' && (
+      <p className="text-xs text-muted">
+        {t('Ambiente de teste · Registros locais deste navegador. Use dados fictícios. Baixas administrativas não comprovam pagamentos externos.',
+          'Test environment · Records stay in this browser. Use fictional data. Administrative receipts do not verify external payments.')}
+      </p>
+    )}
   </>
 }

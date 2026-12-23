@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Field, inputCls } from '../ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { t } from '@/lib/i18n'
 import { isDateClosed } from '@/lib/accounting/engine'
 import { formatDecimal, SUPPORTED_CURRENCIES } from '@/lib/accounting/money'

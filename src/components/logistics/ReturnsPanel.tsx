@@ -1,10 +1,11 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { PackageX, Plus, Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { PillTabs } from '@/components/ds/PillTabs'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { returnsForEnvironment, shipmentsForEnvironment } from '@/lib/selectors'
 import { returnableQty, isReturnFinal } from '@/lib/returns'
@@ -60,10 +61,10 @@ export function ReturnRequestModal({ open, shipmentId, onClose, onCreated }: { o
   }
   const ship = scopedShipments.find((s) => s.id === sel)
 
-  const submit = () => {
+  const submit = async () => {
     if (!ship) return
     const lines = ship.items.map((i) => ({ itemId: i.id, qty: qty[i.id]?.trim() ? parseNum(qty[i.id] ?? '') : 0 })).filter((l) => l.qty !== 0)
-    const res = requestReturn({ shipmentId: ship.id, lines, reason })
+    const res = (await requestReturn({ shipmentId: ship.id, lines, reason }))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -117,7 +118,7 @@ export function ReturnRequestModal({ open, shipmentId, onClose, onCreated }: { o
             <Button variant="ghost" onClick={onClose}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button onClick={submit}>{t('Solicitar', 'Request')}</Button>
+            <Button onClick={uiAction(submit)}>{t('Solicitar', 'Request')}</Button>
           </div>
         </div>
       )}
@@ -156,14 +157,14 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
     setError('')
   }
 
-  const submitInspection = () => {
-    const out = inspectReturn(r.id, {
+  const submitInspection = async () => {
+    const out = (await inspectReturn(r.id, {
       lines: r.lines.map((l) => {
         const x = row(l.itemId, l.qty)
         return { itemId: l.itemId, receivedQty: x.received.trim() === '' ? NaN : parseNum(x.received), condition: x.condition, decision: x.decision || undefined }
       }),
       notes,
-    })
+    }))
     if (!out.ok) return fail(out.errors)
     const qty = out.value.restocked.reduce((s, x) => s + x.qty, 0)
     toast.success(qty > 0 ? t(`Inspeção registrada. ${num(qty)} un voltaram ao estoque.`, `Inspection recorded. ${num(qty)} units went back to stock.`) : t('Inspeção registrada. Nenhum item voltou ao estoque.', 'Inspection recorded. No items went back to stock.'))
@@ -228,7 +229,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
         <div className="flex flex-wrap gap-2">
           {r.status === 'requested' ? (
             <>
-              <Button small onClick={() => { const x = authorizeReturn(r.id); if (x.ok) toast.success(t('Devolução autorizada.', 'Return authorized.')); else fail(x.errors) }}>
+              <Button small onClick={uiAction(async () => { const x = (await authorizeReturn(r.id)); if (x.ok) toast.success(t('Devolução autorizada.', 'Return authorized.')); else fail(x.errors) })}>
                 {t('Autorizar', 'Authorize')}
               </Button>
               <Button small variant="ghost" onClick={() => { setMode('reject'); setError('') }}>
@@ -239,7 +240,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
           {r.status === 'authorized' ? (
             <>
               {!r.returnShipmentId ? (
-                <Button small variant="subtle" onClick={() => { const x = createReturnShipment(r.id); if (x.ok) toast.success(`${x.value.shipmentId}: ${t('remessa de retorno criada.', 'return shipment created.')}`); else fail(x.errors) }}>
+                <Button small variant="subtle" onClick={uiAction(async () => { const x = (await createReturnShipment(r.id)); if (x.ok) toast.success(`${x.value.shipmentId}: ${t('remessa de retorno criada.', 'return shipment created.')}`); else fail(x.errors) })}>
                   {t('Criar remessa de retorno', 'Create return shipment')}
                 </Button>
               ) : null}
@@ -254,7 +255,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
             </Button>
           ) : null}
           {r.status === 'requested' || r.status === 'authorized' ? (
-            <Button small variant="ghost" onClick={() => done(cancelReturn(r.id), t('Devolução cancelada.', 'Return cancelled.'))}>
+            <Button small variant="ghost" onClick={uiAction(async () => done((await cancelReturn(r.id)), t('Devolução cancelada.', 'Return cancelled.')))}>
               {t('Cancelar devolução', 'Cancel return')}
             </Button>
           ) : null}
@@ -270,7 +271,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
             <Button small variant="ghost" onClick={() => setMode('none')}>
               {t('Voltar', 'Back')}
             </Button>
-            <Button small variant="danger" onClick={() => done(rejectReturn(r.id, reasonText), t('Devolução recusada.', 'Return rejected.'))}>
+            <Button small variant="danger" onClick={uiAction(async () => done((await rejectReturn(r.id, reasonText)), t('Devolução recusada.', 'Return rejected.')))}>
               {t('Recusar devolução', 'Reject return')}
             </Button>
           </div>
@@ -322,7 +323,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
             <Button small variant="ghost" onClick={() => setMode('none')}>
               {t('Voltar', 'Back')}
             </Button>
-            <Button small onClick={submitInspection}>
+            <Button small onClick={uiAction(submitInspection)}>
               {t('Confirmar inspeção', 'Confirm inspection')}
             </Button>
           </div>
@@ -351,7 +352,7 @@ function ReturnCard({ r, onOpenShipment }: { r: ReturnAuthorization; onOpenShipm
             <Button small variant="ghost" onClick={() => setMode('none')}>
               {t('Voltar', 'Back')}
             </Button>
-            <Button small onClick={() => done(resolveReturn(r.id, res), t('Devolução encerrada.', 'Return closed.'))}>
+            <Button small onClick={uiAction(async () => done((await resolveReturn(r.id, res)), t('Devolução encerrada.', 'Return closed.')))}>
               {t('Encerrar devolução', 'Close return')}
             </Button>
           </div>

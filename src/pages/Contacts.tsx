@@ -1,3 +1,5 @@
+import { uiAction } from '@/lib/ui-action'
+import { saleProjection, outstandingProjection, displayProjection } from '@/lib/reporting-fx'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AlertTriangle, ClipboardList, Copy, Eye, Loader2, MapPin, Pencil, Phone, Plus, Receipt, Search, Trash2, TrendingUp, Truck, UserRound, Users, Wallet } from 'lucide-react'
@@ -7,7 +9,7 @@ import { ContactProfile } from '@/components/profiles/ContactProfile'
 import { KpiTile } from '@/components/ds/KpiTile'
 import { PageTop } from '@/components/ds/PageTop'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, salesForEnvironment } from '@/lib/selectors'
 import { isEmailValid } from '@/lib/documents'
@@ -63,7 +65,7 @@ function contactToForm(c?: Contact, orgCountry = ''): typeof blank {
   }
 }
 
-function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact | 'new' | null; onClose: () => void }) {
+export function ContactModal({ kind, target, onClose, onCreated }: { onCreated?: (id: string) => void; kind: Kind; target: Contact | 'new' | null; onClose: () => void }) {
   const { data, addContact, updateContact } = useStore()
   const network = useNetwork()
   const editing = target && target !== 'new' ? target : null
@@ -357,17 +359,19 @@ function ContactModal({ kind, target, onClose }: { kind: Kind; target: Contact |
           left={<EnvironmentBadge />}
           onCancel={onClose}
           submitDisabled={pendingReasons.length > 0 || dup.exact.length > 0}
-          onSubmit={() => {
+          onSubmit={uiAction(async () => {
             const payload = { ...form, doc: reg.identifiers[0].value, phoneE164: phoneDetails(form.phone, reg.countryCode).e164, secondaryPhoneE164: phoneDetails(form.secondaryPhone, reg.countryCode).e164, name: form.name.trim(), wallet: form.wallet.trim(), email: form.email.trim() }
-            const res = editing ? updateContact(editing.id, payload) : addContact({ ...payload, kind })
+            if (onCreated && dup.possible.length && !window.confirm(t('Há um cliente semelhante. Confirma que é outro cliente?', 'A similar customer exists. Confirm this is a different customer?'))) return
+            const res = editing ? (await updateContact(editing.id, payload)) : (await addContact({ ...payload, kind }))
             if (res.ok) {
               draft.clear()
+              if (!editing) onCreated?.(res.id)
               onClose()
               toast.success(editing ? t('Cadastro atualizado.', 'Record updated.') : t('Cadastro criado.', 'Record created.'))
             } else {
               toast.error(res.message)
             }
-          }}
+          })}
         />
       </div>
     </Modal>
@@ -384,9 +388,10 @@ export function Contacts({ kind }: { kind: Kind }) {
   const isCustomer = kind === 'customer'
   const all = contactsForEnvironment(data, network).filter((c) => c.kind === kind)
 
-  const volume = (c: Contact) => (isCustomer ? salesForEnvironment(data, network).filter((s) => s.customerId === c.id && !s.canceledAt).reduce((s, x) => s + x.total, 0) : 0)
-  const open = (c: Contact) =>
-    accountsForEnvironment(data.accounts, network).filter((a) => a.contactId === c.id && a.status === 'open' && a.kind === (isCustomer ? 'receivable' : 'payable')).reduce((s, a) => s + a.amount, 0)
+  const sales = salesForEnvironment(data,network).filter(s=>!s.canceledAt)
+  const obligations = accountsForEnvironment(data.accounts,network).filter(a=>a.status==='open' && !a.canceledAt && a.kind === (isCustomer?'receivable':'payable'))
+  const volume = (c:Contact) => displayProjection(saleProjection(data,sales.filter(s=>s.customerId===c.id)))
+  const open = (c:Contact) => displayProjection(outstandingProjection(data,obligations.filter(a=>a.contactId===c.id)))
 
   const s = q.trim().toLowerCase()
   const list = all.filter((c) => !s || c.name.toLowerCase().includes(s) || c.doc.toLowerCase().includes(s) || c.email.toLowerCase().includes(s))
@@ -415,7 +420,7 @@ export function Contacts({ kind }: { kind: Kind }) {
       <button aria-label={t('Editar', 'Edit')} onClick={() => setTarget(c)} className={`${iconBtn} text-muted`}>
         <Pencil size={15} />
       </button>
-      <button aria-label={t('Remover', 'Remove')} onClick={() => removeContact(c.id)} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
+      <button aria-label={t('Remover', 'Remove')} onClick={uiAction(async () => (await removeContact(c.id)))} className={`${iconBtn} text-bad hover:!bg-bad/10`}>
         <Trash2 size={15} />
       </button>
     </div>

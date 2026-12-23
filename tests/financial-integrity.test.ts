@@ -18,8 +18,8 @@ import type { AppData, Entry, Sale } from '../src/lib/types'
 import { CAT_PURCHASE, CAT_SALES } from '../src/lib/types'
 
 const P = monthPeriod(0)
-const entry = (over: Partial<Entry> = {}): Entry => ({ id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 100, ...over })
-const sale = (over: Partial<Sale> = {}): Sale => ({ id: 's', date: P.from, customerName: 'c', items: [], total: 100, cogs: 40, method: 'pix', ...over })
+const entry = (over: Partial<Entry> = {}): Entry => ({ currency: 'USDC', id: 'e', date: P.from, type: 'in', category: 'Outras receitas', description: 'd', amount: 100, ...over })
+const sale = (over: Partial<Sale> = {}): Sale => ({ currency: 'USDC', id: 's', date: P.from, customerName: 'c', items: [], total: 100, cogs: 40, method: 'pix', ...over })
 
 describe('integridade financeira (FIN-03.2) — classificação por natureza', () => {
   test('não trata toda entrada como receita nem toda saída como despesa', () => {

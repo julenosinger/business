@@ -1,9 +1,16 @@
+import { stagingOrigin, stagingOrganization } from '../src/lib/staging-realm'
+import { trustedBridge } from './staging'
+import { createHash } from 'node:crypto'
+import { capabilityKeys, record, validId } from '../src/lib/ai-contract'
+import { actionKeys, officialOrigin } from './edge/enterprise'
 /**
  * Handler HTTP do backend (fase UI 2.4.2) — testável, separado do bootstrap do servidor.
  *
  * Contém o roteamento, autenticação (sessão cookie para o chat; Bearer mestre para o ledger),
  * CORS e defesa CSRF. O bootstrap (`index.ts`) apenas configura e liga o `Bun.serve`.
  */
+import { runStoredTool } from './business-tools'
+import { validInput } from '../src/lib/business-tools'
 import { authenticate, loginUsers, type LoginUser } from './login'
 import { ForbiddenError, UnauthorizedError, type LedgerApi } from './api'
 import type { ChatApi, ChatRequest } from './chat'
@@ -40,6 +47,25 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const url = new URL(req.url)
     const method = req.method
 
+    const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
+    const stage = deployment === 'staging'
+    const deployedErp = deployment === 'production' && cfg.allowedOrigin === officialOrigin
+    if (deployedErp && url.pathname.startsWith('/api/auth/') &&
+        (req.headers.get('origin') !== officialOrigin || req.headers.get(CSRF_HEADER) !== '1' || !cfg.cookieSecure))
+      return json({ error: 'forbidden' }, 403)
+    if (stage && url.pathname !== '/api/health') {
+      if (!trustedBridge(req) || cfg.api.cfg.orgId!==stagingOrganization || !cfg.cookieSecure ||
+          cfg.allowedOrigin!==stagingOrigin || req.headers.get('origin')!==stagingOrigin)
+        return json({error:'forbidden'},403)
+      if (method==='POST' && req.headers.get(CSRF_HEADER)!=='1') return json({error:'csrf'},403)
+      // Enforce the staging boundary independently of Pages. A service key
+      // alone must never make mutation or settlement routes reachable.
+      if (method === 'GET' ? !['/api/chat/status','/api/ledger','/api/operations/status'].includes(url.pathname)
+        : method !== 'POST' || !['/api/auth/login','/api/auth/logout','/api/auth/renew','/api/ai/principal','/api/ai/tools/run','/api/ai/approve-local'].includes(url.pathname))
+        return json({error:'forbidden'},403)
+    }
+    const expectedDeployment = req.headers.get('x-gbos-expected-deployment')
+    if (expectedDeployment && expectedDeployment !== deployment) return json({error:'deployment_mismatch'}, 403)
     const origin = req.headers.get('origin')
     if (!['GET', 'HEAD'].includes(method) && origin && origin !== url.origin && origin !== cfg.allowedOrigin)
       return json({ error: 'origin_mismatch' }, 403)
@@ -61,17 +87,20 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         const release = process.env.GBOS_RELEASE || process.env.RENDER_GIT_COMMIT || null
         try {
           cfg.db.db.query('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()
-          return json({ service: 'gbos-bun', release, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
+          return json({ service: 'gbos-bun', release, deployment, database: cfg.db.path === ':memory:' ? 'memory' : 'file' }, 200, { 'cache-control': 'no-store' })
         } catch {
           return json({ service: 'gbos-bun', release, error: 'database_unavailable' }, 503)
         }
       }
       if (method === 'POST' && url.pathname === '/api/auth/login') {
-        const body = (await req.json()) as { secret?: string }
+        const body: unknown = await req.json().catch(() => null)
+        if (!record(body) || ((stage || deployedErp) && (Object.keys(body).length !== 1 || typeof body.secret !== 'string')))
+          return json({ error: 'invalid_input' }, 400, cors())
         if (!users.length) return json({ error: 'login_disabled' }, 403, cors())
         const user = authenticate(users, body?.secret)
         if (!user) return json({ error: 'unauthorized' }, 401, cors())
         const session = cfg.sessions.create(cfg.api.cfg.orgId, user.permissions, user.id)
+        if ((stage || deployedErp) && sessionId(req)) cfg.sessions.revoke(sessionId(req)!)
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': sessionCookieHeader(session.id, cfg.cookieSecure, cfg.sessionMaxAge) })
       }
       if (method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -81,15 +110,78 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
         return json({ ok: true }, 200, { ...cors(), 'set-cookie': clearSessionCookieHeader(cfg.cookieSecure) })
       }
 
+      if (url.pathname === '/api/ai/principal' || url.pathname==='/api/ai/approve-local' || url.pathname === '/api/auth/renew') {
+        if (method !== 'POST') return json({error:'method_not_allowed'},405)
+        const required = stage ? stagingOrigin : officialOrigin
+        if ((!stage && deployment !== 'production') || !cfg.cookieSecure || cfg.allowedOrigin !== required ||
+            origin !== required || req.headers.get(CSRF_HEADER) !== '1' ||
+            req.headers.get('content-type')?.split(';')[0] !== 'application/json') throw new ForbiddenError()
+        const sid=sessionId(req)
+        const s=cfg.sessions.validate(sid)
+        if (!s) throw new UnauthorizedError()
+        const user=users.find(u=>u.id===s.userId)
+        if (!user || !validId(s.organizationId) || s.organizationId==='local' || s.organizationId!==cfg.api.cfg.orgId ||
+            !s.permissions.includes('chat:write') || !user.permissions.includes('chat:write')) throw new ForbiddenError()
+        if (url.pathname === '/api/auth/renew') {
+          const live=cfg.sessions.renew(sid)
+          if (!live) throw new UnauthorizedError()
+          return json({ok:true},200,{'set-cookie':sessionCookieHeader(live.id,true,Math.floor((live.expiresAt-Date.now())/1000))})
+        }
+        const both=(permission:string)=>s.permissions.includes(permission)&&user.permissions.includes(permission)
+        if (url.pathname==='/api/ai/approve-local') {
+          const payload:unknown=await req.json()
+          if(!record(payload)||Object.keys(payload).length!==3 || payload.scope!==s.organizationId ||
+            typeof payload.kind!=='string'||!['products','sale','purchase','customer','supplier'].includes(payload.kind)||
+            typeof payload.digest!=='string'||!/^[a-f0-9]{64}$/.test(payload.digest))throw new ForbiddenError()
+          const capability=payload.kind==='products'?'inventory':['customer','sale'].includes(payload.kind)?'sales':'purchasing'
+          if(!both('ai:approve:'+payload.kind)||!both('ai:read:'+capability) || !cfg.sessions.validate(sid))throw new ForbiddenError()
+          return json({scope:s.organizationId,kind:payload.kind,digest:payload.digest,actor:s.userId,
+            sessionView:createHash('sha256').update('approval:'+s.id).digest('hex').slice(0,24)})
+        }
+        return json({deployment,org:s.organizationId,workspace:s.organizationId,user:s.userId,expires:s.expiresAt,
+          capabilities:capabilityKeys.filter(c=>s.userId==='owner'||both('ai:read:'+c)),
+          actions:actionKeys.filter(k=>both('ai:propose:'+k))})
+      }
+
+      if (url.pathname === '/api/ai/tools/run') {
+        if (method !== 'POST') return json({error:'method_not_allowed'},405,{allow:'POST'})
+        const sid=sessionId(req)
+        if (!cfg.sessions.validate(sid)) throw new UnauthorizedError()
+        if (req.headers.get(CSRF_HEADER)!=='1') return json({error:'csrf'},403,cors())
+        if (req.headers.get('content-type')?.split(';')[0]!=='application/json') return json({error:'json_required'},415,cors())
+        const reader=req.body?.getReader()
+        if(!reader) return json({error:'invalid_input'},400,cors())
+        const decoder=new TextDecoder(), deadline=AbortSignal.timeout(3000)
+        const cancel=()=>{void reader.cancel()}
+        deadline.addEventListener('abort',cancel,{once:true})
+        let size=0, body=''
+        try {
+          for(;;){
+            const part=await reader.read()
+            if(deadline.aborted)return json({error:'read_timeout'},408,cors())
+            if(part.done)break
+            size+=part.value.byteLength
+            if(size>2048){await reader.cancel();return json({error:'input_too_large'},413,cors())}
+            body+=decoder.decode(part.value,{stream:true})
+          }
+        }finally{deadline.removeEventListener('abort',cancel);reader.releaseLock()}
+        const input:unknown=JSON.parse(body+decoder.decode())
+        if(!validInput(input))return json({error:'invalid_input'},400,cors())
+        const session=cfg.sessions.validate(sid)
+        if(!session)throw new UnauthorizedError()
+        return json(runStoredTool(cfg.db,session,input,cfg.api.cfg.orgId,process.env.GBOS_AI_WORKSPACE_ID,process.env.GBOS_AI_TOOL_AGENTS),200,cors())
+      }
       if (method === 'POST' && url.pathname === '/api/chat') {
         if (!req.headers.get(CSRF_HEADER)) return json({ error: 'csrf' }, 403, cors())
         return json(await cfg.chat.chat(sessionId(req), (await req.json()) as ChatRequest), 200, cors())
       }
       if (method === 'GET' && url.pathname === '/api/chat/status') {
-        return json(cfg.chat.status(sessionId(req)), 200, cors())
+        return json(cfg.chat.status(sessionId(req), url.searchParams.get('workspace')==='2'), 200, cors())
       }
 
       const auth = req.headers.get('authorization') ?? undefined
+      if (stage && !auth && (url.pathname === '/api/ledger' || url.pathname === '/api/operations/status')
+          && cfg.sessions.validate(sessionId(req))) throw new ForbiddenError()
       if (method === 'GET' && url.pathname === '/api/operations/status') {
         if (auth !== `Bearer ${cfg.api.cfg.token}`) throw new UnauthorizedError()
         const org = cfg.api.cfg.orgId
@@ -191,6 +283,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
 
       return json({ error: 'not_found' }, 404)
     } catch (err) {
+      if (err instanceof Error && err.message==='receipt_conflict') return json({error:'receipt_conflict'},409,cors())
+      if (err instanceof Error && err.message==='scope_limit') return json({error:'scope_limit'},422,cors())
       if (err instanceof ForbiddenError) return json({ error: 'forbidden' }, 403, cors())
       if (err instanceof UnauthorizedError) return json({ error: 'unauthorized' }, 401, cors())
       if (err instanceof Error && err.message === 'org_mismatch') return json({ error: 'org_mismatch' }, 403, cors())

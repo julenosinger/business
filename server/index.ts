@@ -10,6 +10,7 @@
  *
  * IA (opcional): GBOS_AI_PROVIDER, GBOS_AI_API_KEY, GBOS_AI_MODEL, GBOS_AI_BASE_URL.
  */
+import { checkStaging, checkHost } from './staging'
 import { startCheckoutMonitor } from './checkout-monitor'
 import { createApi } from './api'
 import { createChatApi } from './chat'
@@ -18,7 +19,7 @@ import { LedgerDb } from './db'
 import { SessionStore } from './session'
 import { loginUsers, sessionScope } from './login'
 import { createHandler } from './handler'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const token = process.env.GBOS_API_TOKEN
@@ -29,7 +30,7 @@ const port = Number(process.env.PORT ?? 8787)
 const loginSecret = process.env.GBOS_LOGIN_SECRET
 const allowedOrigin = process.env.GBOS_ALLOWED_ORIGIN?.trim()
 const deployment = process.env.GBOS_DEPLOYMENT || 'standalone'
-const hosted = deployment === 'preview' || deployment === 'production' || process.env.NODE_ENV === 'production'
+const hosted = deployment === 'staging' || deployment === 'preview' || deployment === 'production' || process.env.NODE_ENV === 'production'
 const cookieSecure = hosted || process.env.GBOS_COOKIE_SECURE === '1'
 // Diretório do frontend compilado (same-origin). Default: `dist/` na raiz do projeto.
 const staticDir = process.env.GBOS_STATIC_DIR?.trim() || resolve(process.cwd(), 'dist')
@@ -43,15 +44,26 @@ if ((!dbPath || dbPath === ':memory:') && (hosted || !allowMemory)) {
   process.exit(1)
 }
 
+const users = loginUsers(loginSecret, process.env.GBOS_LOGIN_USERS)
+if (deployment === 'staging') {
+  if (process.env.RENDER) checkHost(process.env, readFileSync('/proc/self/mountinfo', 'utf8'))
+  checkStaging(process.env, users)
+} else if (process.env.GBOS_STAGING_KEY) throw Error('unexpected_staging_configuration')
 const db = new LedgerDb(dbPath ?? ':memory:')
+const stage = deployment === 'staging'
+const opened = stage ? lstatSync(db.path, { bigint: true }) : undefined
+if (stage) db.db.exec('PRAGMA synchronous=FULL')
 const depositors = {
   mainnet: process.env.GBOS_DEPOSITOR_MAINNET?.trim() || undefined,
   testnet: process.env.GBOS_DEPOSITOR_TESTNET?.trim() || undefined,
 }
 const api = createApi(db, { token, orgId, depositors })
-const users = loginUsers(loginSecret, process.env.GBOS_LOGIN_USERS)
 if (users.some(user => user.secret === token)) throw Error('distinct_server_and_browser_credentials_required')
-const sessions = new SessionStore(undefined, db, sessionScope(token, orgId, deployment, users))
+const scope = sessionScope(token, orgId, deployment, users)
+// A previous authorization must not revive if a configuration is rolled back.
+// The staging volume is single-org, single-writer and checked before this point.
+if (deployment === 'staging') db.db.query('DELETE FROM web_sessions WHERE scope<>?').run(scope)
+const sessions = new SessionStore(undefined, db, scope)
 const provider = resolveProvider({
   provider: process.env.GBOS_AI_PROVIDER,
   apiKey: process.env.GBOS_AI_API_KEY,
@@ -65,11 +77,48 @@ if (!users.length) console.log('Browser login disabled: set GBOS_LOGIN_SECRET to
 if (existsSync(resolve(staticDir, 'index.html'))) console.log(`Serving frontend from ${staticDir} (same-origin).`)
 else console.log(`Frontend not found at ${staticDir} — only /api/* will be served.`)
 
-startCheckoutMonitor(db, orgId)
+// The synthetic realm has no chain credentials or external settlement jobs.
+if (deployment !== 'staging') startCheckoutMonitor(db, orgId)
 
+const handler = createHandler({ api, chat, sessions, db, users, allowedOrigin, cookieSecure, sessionMaxAge: 8 * 60 * 60, staticDir })
+function sameVolume() {
+  try {
+    const current = lstatSync(db.path, { bigint: true })
+    return opened && current.dev === opened.dev && current.ino === opened.ino && current.nlink === 1n
+  } catch {
+    return false
+  }
+}
+
+let draining = false
 const server = Bun.serve({
   port,
-  fetch: createHandler({ api, chat, sessions, db, users, allowedOrigin, cookieSecure, sessionMaxAge: 8 * 60 * 60, staticDir }),
+  ...(deployment === 'staging' && port === 0 ? { hostname: '127.0.0.1' } : {}),
+  ...(stage ? { maxRequestBodySize: 8192, idleTimeout: 15 } : {}),
+  fetch: stage ? (req: Request) => {
+    if (draining || !sameVolume())
+      return Response.json({ error: 'staging_volume_unavailable' }, {status: 503, headers: {'cache-control':'no-store'}})
+    return handler(req)
+  } : handler,
 })
 
 console.log(JSON.stringify({ event: 'backend_listening', port: server.port }))
+
+if (stage) {
+  const shutdown = async () => {
+    if (draining) return
+    draining = true
+    // Reserve time for the host's termination deadline. Do not close SQLite
+    // while a request is executing or remove a WAL on an interrupted drain.
+    const timeout = setTimeout(() => process.exit(1), 25000)
+    try {
+      await server.stop(false)
+      db.close()
+      console.log(JSON.stringify({ event: 'staging_drained' }))
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
+}

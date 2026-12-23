@@ -4,13 +4,13 @@ import { businessDate } from '@/lib/business-date'
 // O lançamento em contas a pagar é feito uma única vez por remessa e só na moeda do app (sem conversão inventada).
 import type { Account, AppData, FreightFee, Shipment } from './types'
 import { CAT_LOGISTICS } from './types'
-import { clean, event, fail, isFreightPosted, replace, round2, uid, type Outcome } from './logistics'
+import { clean, event, fail, isFreightPosted, replace, round2, uid,sumShipping, type Outcome } from './logistics'
 
 const isMoney = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
 
 /** Custo total da remessa: frete + seguro + taxas. */
-export const freightTotal = (s: Pick<Shipment, 'freightCost' | 'freight'>): number =>
-  round2(s.freightCost + (s.freight?.insurance ?? 0) + (s.freight?.fees ?? []).reduce((sum, f) => sum + f.amount, 0))
+export const freightTotal = (s: Pick<Shipment, 'freightCost' | 'freight'|'tradeFreightId'>): number =>
+  s.tradeFreightId?s.freightCost:round2(s.freightCost + (s.freight?.insurance ?? 0) + (s.freight?.fees ?? []).reduce((sum, f) => sum + f.amount, 0))
 
 /** Diferença entre o custo total e o estimado. Null quando não há estimativa. */
 export const freightVariance = (s: Pick<Shipment, 'freightCost' | 'freight'>): number | null => (s.freight?.estimated === undefined ? null : round2(freightTotal(s) - s.freight.estimated))
@@ -66,6 +66,7 @@ export function postFreight(d: AppData, id: string, input: { dueDate: string }, 
     amount,
     dueDate: input.dueDate,
     category: CAT_LOGISTICS,
+    currency:cur.currency, environment:cur.environment,
     status: 'open',
     source: 'manual',
   }
@@ -112,10 +113,10 @@ export function freightReport(shipments: readonly Shipment[], from: string): Fre
   for (const { shipment: s, total } of rows) {
     const key = `${s.carrier}|${s.currency}`
     const cur = map.get(key) ?? { carrier: s.carrier, currency: s.currency, count: 0, total: 0, average: 0 }
-    map.set(key, { ...cur, count: cur.count + 1, total: round2(cur.total + total) })
+    map.set(key, { ...cur, count: cur.count + 1, total: sumShipping(cur.total,total,s.currency) })
     const t = totals[s.currency] ?? { total: 0, estimated: 0, withEstimate: 0, totalWithEstimate: 0 }
     totals[s.currency] = {
-      total: round2(t.total + total),
+      total: sumShipping(t.total,total,s.currency),
       estimated: s.freight?.estimated === undefined ? t.estimated : round2(t.estimated + s.freight.estimated),
       withEstimate: t.withEstimate + (s.freight?.estimated === undefined ? 0 : 1),
       totalWithEstimate: s.freight?.estimated === undefined ? t.totalWithEstimate : round2(t.totalWithEstimate + total),

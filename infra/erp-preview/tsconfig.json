@@ -1,0 +1,1 @@
+{"extends":"../../tsconfig.server.json","include":["worker.ts","../../tests/erp-preview.test.ts"]}

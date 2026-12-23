@@ -1,9 +1,10 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { Pencil, Plus, Trash2, Truck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Empty, Field, Modal, inputCls } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { carriersForEnvironment, shipmentsForEnvironment } from '@/lib/selectors'
 import { CURRENCIES } from '@/lib/logistics'
@@ -79,7 +80,7 @@ function CarrierModal({ target, onClose }: { target: Carrier | 'new' | null; onC
     },
   })
 
-  const submit = () => {
+  const submit = async () => {
     const input: CarrierInput = {
       name: form.name,
       countries: csv(form.countries),
@@ -92,7 +93,7 @@ function CarrierModal({ target, onClose }: { target: Carrier | 'new' | null; onC
       cost: form.costOn ? { currency: form.currency, baseFee: form.baseFee.trim() ? parseNum(form.baseFee) : 0, perKg: form.perKg.trim() ? parseNum(form.perKg) : 0 } : undefined,
       active: form.active,
     }
-    const res = editing ? updateCarrier(editing.id, input) : createCarrier(input)
+    const res = editing ? (await updateCarrier(editing.id, input)) : (await createCarrier(input))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -191,7 +192,7 @@ function CarrierModal({ target, onClose }: { target: Carrier | 'new' | null; onC
           <Button variant="ghost" onClick={onClose}>
             {t('Cancelar', 'Cancel')}
           </Button>
-          <Button onClick={submit}>{editing ? t('Salvar alterações', 'Save changes') : t('Cadastrar', 'Add carrier')}</Button>
+          <Button onClick={uiAction(submit)}>{editing ? t('Salvar alterações', 'Save changes') : t('Cadastrar', 'Add carrier')}</Button>
         </div>
       </div>
     </Modal>
@@ -281,10 +282,10 @@ export function CarriersPanel() {
                     <Button
                       small
                       variant="ghost"
-                      onClick={() => {
-                        const r = setCarrierActive(c.id, !c.active)
+                      onClick={uiAction(async () => {
+                        const r = (await setCarrierActive(c.id, !c.active))
                         if (!r.ok) toast.error(explain(r.errors))
-                      }}
+                      })}
                     >
                       {c.active ? t('Desativar', 'Deactivate') : t('Ativar', 'Activate')}
                     </Button>
@@ -293,11 +294,11 @@ export function CarriersPanel() {
                       variant="danger"
                       disabled={n > 0}
                       title={n > 0 ? t('Tem remessas: desative em vez de remover.', 'Has shipments: deactivate instead of removing.') : undefined}
-                      onClick={() => {
-                        const r = removeCarrier(c.id)
+                      onClick={uiAction(async () => {
+                        const r = (await removeCarrier(c.id))
                         if (!r.ok) toast.error(explain(r.errors))
                         else toast.success(t('Transportadora removida.', 'Carrier removed.'))
-                      }}
+                      })}
                     >
                       <Trash2 size={14} /> {t('Remover', 'Remove')}
                     </Button>

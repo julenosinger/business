@@ -3,7 +3,7 @@ import { AlertTriangle, BarChart3, Gauge, Lightbulb, PackageSearch, Plug, Route,
 import { Badge, Button, Empty, TableWrap, td, th } from '@/components/ui'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { CountBars } from './CountBars'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav } from '@/lib/nav'
 import { DUE_SOON_DAYS, STALE_DAYS, carrierPerformance, delayRisks, exceptionSummaries, forecast, freightAnalysis, reorderSuggestions, type DelayReason } from '@/lib/analytics'
 import { buildSnapshot, rulesProvider, runInsights, type LogisticsInsight } from '@/lib/logistics-ai'

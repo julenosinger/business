@@ -1,3 +1,4 @@
+import { uiAction } from '@/lib/ui-action'
 import { businessDate } from '@/lib/business-date'
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Globe2, Search, BookText, AlertTriangle } from 'lucide-react'
@@ -7,7 +8,7 @@ import { DateField } from '@/components/DateField'
 import { PanelTitle, TCard } from '@/components/ds/Panel'
 import { EntryDrawer } from './EntryDrawer'
 import { SOURCE_LABELS, TYPE_LABELS, explainLedger } from './messages'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { glCsvHeader, glCsvRows, glRows, type GlRow, type GlStatus } from '@/lib/accounting/gl'
 import { formatDecimal, SUPPORTED_CURRENCIES, parseMinor } from '@/lib/accounting/money'
@@ -38,8 +39,8 @@ function FxModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [source, setSource] = useState('')
   const [date, setDate] = useState(today)
   const [error, setError] = useState('')
-  const submit = () => {
-    const r = recordLedgerFxRate({ from, to, rate: rate.trim().replace(',', '.'), source, at: `${date}T12:00:00.000Z` })
+  const submit = async () => {
+    const r = (await recordLedgerFxRate({ from, to, rate: rate.trim().replace(',', '.'), source, at: `${date}T12:00:00.000Z` }))
     if (!r.ok) setError(explainLedger(r.errors))
     else {
       setError('')
@@ -76,7 +77,7 @@ function FxModal({ open, onClose }: { open: boolean; onClose: () => void }) {
       {error ? <p role="alert" className="mt-3 text-sm text-bad">{error}</p> : null}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Fechar', 'Close')}</Button>
-        <Button onClick={submit}>{t('Registrar taxa', 'Record rate')}</Button>
+        <Button onClick={uiAction(submit)}>{t('Registrar taxa', 'Record rate')}</Button>
       </div>
       {data.ledger.fxRates.length > 0 ? (
         <ul className="mt-4 divide-y divide-line rounded-xl border border-line text-sm">

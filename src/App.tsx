@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { EnterpriseShell } from '@/components/ErpSession'
 import { Layout } from '@/components/Layout'
 import { NavContext, type Intent, type Nav, type PageId, type ProfileIntent } from '@/lib/nav'
 import { DEFAULT_PAGE, pageFromPath, routeFor } from '@/lib/router'
-import { StoreProvider } from '@/lib/store'
+import { CommittedStoreProvider as StoreProvider } from '@/lib/committed-store'
 import { I18nProvider, useLang } from '@/lib/i18n'
 import { BRAND_COPY } from '@/lib/brand'
 import { readInvoiceFromLocation } from '@/lib/invoice'
@@ -86,7 +87,7 @@ export default function App() {
   if (link.present) {
     return <I18nProvider>{link.invoice ? <PayPage invoice={link.invoice} /> : <InvalidInvoice />}</I18nProvider>
   }
-  return <Workspace />
+  return <EnterpriseShell><Workspace /></EnterpriseShell>
 }
 
 function Workspace() {
@@ -117,6 +118,7 @@ function Workspace() {
   }, [])
 
   const pageFor = (i: ProfileIntent): PageId => {
+    if (i.kind === 'service-quote') return 'work-orders'
     if (i.kind === 'sale' || i.kind === 'sales' || i.kind === 'appointment' || i.kind === 'work-order') return 'sales'
     if (i.kind === 'purchase' || i.kind === 'purchases') return 'purchases'
     return 'finance'

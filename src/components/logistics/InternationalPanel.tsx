@@ -1,8 +1,9 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { CheckCircle2, Circle, Globe2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button, Field, inputCls } from '@/components/ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { INCOTERMS, adapterForShipment, countryCode, isInternational, readiness, type ReadinessKey } from '@/lib/international'
 import { parseNum } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -51,8 +52,8 @@ export function InternationalPanel({ s }: { s: Shipment }) {
     setEditing(true)
   }
   const num0 = (v: string) => (v.trim() === '' ? 0 : parseNum(v))
-  const save = () => {
-    const res = setShipmentInternational(s.id, { incoterm, customsRef, importExportRef: ieRef, dutiesAmount: num0(duties), taxesAmount: num0(taxes), hsCodes: hs })
+  const save = async () => {
+    const res = (await setShipmentInternational(s.id, { incoterm, customsRef, importExportRef: ieRef, dutiesAmount: num0(duties), taxesAmount: num0(taxes), hsCodes: hs }))
     if (!res.ok) {
       setError(explain(res.errors))
       return
@@ -169,7 +170,7 @@ export function InternationalPanel({ s }: { s: Shipment }) {
             <Button small variant="ghost" onClick={() => setEditing(false)}>
               {t('Cancelar', 'Cancel')}
             </Button>
-            <Button small onClick={save}>
+            <Button small onClick={uiAction(save)}>
               {t('Salvar', 'Save')}
             </Button>
           </div>

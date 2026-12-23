@@ -1,3 +1,10 @@
+import {InboundReview} from '@/components/InboundReview'
+import {FreightFields} from '@/components/FreightFields'
+import {addExact,invoiceFreight,prepareFreight,type FreightInput} from '@/lib/trade-freight'
+import { uiAction } from '@/lib/ui-action'
+import { FxNotice } from '@/components/accounting/FxNotice'
+import { displayProjection, reportingContext, include, projection, outstandingProjection } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { purchaseMoneyLine, unpackPurchase, type PurchasePackaging } from '@/lib/purchase-packaging'
 import { weightQuantityError } from '@/lib/quantity'
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
@@ -16,7 +23,7 @@ import { PillTabs } from '@/components/ds/PillTabs'
 import { PurchaseReconciliationPanel } from '@/components/accounting/PurchaseReconciliationPanel'
 import { PurchaseDiscrepancies } from '@/components/PurchaseDiscrepancies'
 import { SupplierCredits } from '@/components/SupplierCredits'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { accountsForEnvironment, contactsForEnvironment, entriesForEnvironment, inPeriod, monthPeriod, productsForEnvironment } from '@/lib/selectors'
@@ -63,8 +70,8 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
   const cost = parseNum(form.cost)
   const price = parseNum(form.price)
   const valid = form.name.trim() !== '' && cost >= 0 && price >= 0 && !Number.isNaN(cost) && !Number.isNaN(price)
-  const save = () => {
-    const id = addProduct({
+  const save = async () => {
+    const id = (await addProduct({
       sku: form.sku.trim(),
       name: form.name.trim(),
       brand: form.brand.trim() || undefined,
@@ -75,7 +82,7 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
       price,
       minStock: Math.max(0, parseNum(form.minStock) || 0),
       stock: 0,
-    })
+    }))
     if (!id) return
     onCreated(id)
     onClose()
@@ -112,7 +119,7 @@ function QuickAddProductModal({ open, onClose, onCreated }: { open: boolean; onC
       </div>
       <div className="mt-6 flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>{t('Cancelar', 'Cancel')}</Button>
-        <Button disabled={!valid} onClick={save}>{t('Salvar', 'Save')}</Button>
+        <Button disabled={!valid} onClick={uiAction(save)}>{t('Salvar', 'Save')}</Button>
       </div>
     </Modal>
   )
@@ -126,6 +133,9 @@ export function Purchases() {
   const products = productsForEnvironment(data, network)
   const scopedAccounts = accountsForEnvironment(data.accounts, network)
   const [supplierId, setSupplierId] = useState('')
+  const [attaching,setAttaching]=useState(false)
+  const [freight,setFreight]=useState<FreightInput>()
+  const [intent,setIntent]=useState(()=>crypto.randomUUID())
   const [paidNow, setPaidNow] = useState(false)
   const [awaitReceipt, setAwaitReceipt] = useState(false)
   const [dueDate, setDueDate] = useState(addDays(today(), 15))
@@ -189,23 +199,31 @@ export function Purchases() {
   const amounts = merchandiseBreakdown(parsed.map(line => validLine(line)
     ? purchaseMoneyLine({ qty: line.q, cost: line.c, packaging: line.packaging })
     : { quantity: 0, unitValue: 0 }), data.settings.currency)
-  const total = amounts?.total ?? null
-  const valid = (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
+  const items=parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging }))
+  const basisKey=JSON.stringify(items)
+  const [agreedBasis,setAgreedBasis]=useState('')
+  const stale=!!freight?.bases&&agreedBasis!==basisKey
+  const terms=freight?.provider==='supplier'?{...freight,due:paidNow?today():dueDate}:freight
+  const preview=stale?'allocation':terms&&prepareFreight(data,terms,network,today(),{lines:items,supplier:supplier?.name??''})
+  const total = amounts ? addExact(amounts.total,invoiceFreight(typeof preview==='string'?undefined:preview),data.settings.currency):null
+  const valid = (!terms?.deferred||awaitReceipt)&&!attaching&&typeof preview!=='string'&& (!supplierId || !!supplier) && (paidNow || isValidIso(dueDate)) && total !== null && parsed.length > 0 && parsed.every(validLine)
 
-  const submit = () => {
+  const submit = async () => {
     // Proteção contra duplo clique/submissão concorrente na mesma intenção.
     if (submitting.current || !valid) return
     submitting.current = true
     try {
       // Só limpa o formulário e confirma após sucesso efetivo (sem falso sucesso).
-      const ok = recordPurchase({
+      const ok = (await recordPurchase({
         supplierId: supplierId || undefined,
         paidNow,
         dueDate,
         awaitReceipt,
-        items: parsed.map((l) => ({ productId: l.productId, qty: l.q, cost: l.c, packaging: l.packaging })),
-      })
+        items,intentId:intent,...(terms?{freight:terms}:{}),
+      }))
       if (!ok) return
+      setIntent(crypto.randomUUID())
+      setFreight(undefined)
       toast.success(
         awaitReceipt
           ? t('Compra registrada. Aguardando recebimento na Logística Global.', 'Purchase recorded. Awaiting receipt in Global Logistics.')
@@ -219,11 +237,12 @@ export function Purchases() {
     }
   }
 
+  const fx = reportingContext(data)
   const history = [
-    ...entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE).map((e) => ({ id: e.id, date: e.date, desc: e.description, amount: e.amount, paid: true, contactId: undefined as string | undefined })),
+    ...entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE).map((e) => ({ id: e.id, date: e.date, desc: e.description, amount: e.amount, currency: fx.entrySource(e).currency, paid: true, contactId: undefined as string | undefined })),
     ...scopedAccounts
       .filter((a) => a.kind === 'payable' && a.category === CAT_PURCHASE && a.status === 'open')
-      .map((a) => ({ id: a.id, date: a.dueDate, desc: a.description, amount: a.amount, paid: false, contactId: a.contactId })),
+      .map((a) => ({ id: a.id, date: a.dueDate, desc: a.description, amount: a.amount, currency: a.currency, paid: false, contactId: a.contactId })),
   ].sort((a, b) => b.date.localeCompare(a.date))
   const filteredHistory = supplierFilter ? history.filter((h) => h.contactId === supplierFilter.id) : history
   const shown = filteredHistory.slice(0, limit)
@@ -231,9 +250,12 @@ export function Purchases() {
   const month = monthPeriod(0)
   const paidMonth = entriesForEnvironment(data, network).filter((e) => e.category === CAT_PURCHASE && e.type === 'out' && inPeriod(e.date, month))
   const openPurchases = scopedAccounts.filter((a) => a.kind === 'payable' && a.category === CAT_PURCHASE && a.status === 'open')
-  const openTotal = openPurchases.reduce((s, a) => s + a.amount, 0)
+  const open = outstandingProjection(data,openPurchases)
+  const openTotal = displayProjection(open)
+  const paid = projection(fx.target)
+  for (const e of paidMonth) include(paid,fx.convert(e.id,e.date,fx.entrySource(e),e.amount))
   const soon = openPurchases.filter((a) => daysUntil(a.dueDate) <= 7)
-  const soonTotal = soon.reduce((s, a) => s + a.amount, 0)
+  const soonTotal = displayProjection(outstandingProjection(data,soon))
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
   const statusBadge = (paid: boolean) => (paid ? <Badge tone="ok">{t('Paga', 'Paid')}</Badge> : <Badge tone="warn">{t('A pagar', 'Payable')}</Badge>)
@@ -287,8 +309,10 @@ export function Purchases() {
         subtitle={t('Registre a entrada de mercadorias. O estoque e o custo são atualizados, e a obrigação vira conta a pagar até ser liquidada na tesouraria.', 'Record incoming goods. Stock and cost are updated, and the obligation becomes a payable until settled in Treasury.')}
       />
 
+      {data.purchases.filter(p=>p.environment===network&&p.inbound?.org===data.ledger.orgId&&p.inbound?.terms.deferred).map(p=><InboundReview purchase={p} key={p.id}/>)}
+      <FxNotice lines={[...paid.lines,...open.lines]} currency={data.settings.currency} />
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-        <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Pago no mês', 'Paid this month')} value={money(paidMonth.reduce((s, e) => s + e.amount, 0))} sub={count(paidMonth.length, t('pagamento', 'payment'), t('pagamentos', 'payments'))} />
+        <KpiTile tone="violet" icon={<Truck size={20} />} label={t('Pago no mês', 'Paid this month')} value={money(displayProjection(paid))} sub={count(paidMonth.length, t('pagamento', 'payment'), t('pagamentos', 'payments'))} />
         <KpiTile tone="warn" icon={<CalendarClock size={20} />} label={t('A pagar a fornecedores', 'Owed to suppliers')} value={money(openTotal)} sub={count(openPurchases.length, t('compra em aberto', 'open purchase'), t('compras em aberto', 'open purchases'))} />
         <KpiTile
           tone="bad"
@@ -390,6 +414,8 @@ export function Purchases() {
                   </Button>
                 </div>
 
+                <FreightFields loading={setAttaching} buy value={stale?{...terms!,bases:undefined}:terms} change={v=>{if(v?.deferred)setAwaitReceipt(true);setFreight(v);if(v?.bases!==freight?.bases)setAgreedBasis(basisKey)}} review={preview} due={paidNow?today():dueDate}
+                  lines={parsed.map((l,i)=>(i+1)+' · '+(l.product?.name??'—'))}/>
                 <div>
                   <span className="label mb-1.5 block">{t('Pagamento', 'Payment')}</span>
                   <PillTabs
@@ -409,7 +435,7 @@ export function Purchases() {
                 ) : null}
 
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2.5">
-                  <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={awaitReceipt} onChange={(e) => setAwaitReceipt(e.target.checked)} />
+                  <input type="checkbox" className="mt-0.5 size-4 accent-violet" checked={awaitReceipt} disabled={terms?.deferred} onChange={(e) => setAwaitReceipt(e.target.checked)} />
                   <span className="text-sm">
                     <span className="font-medium">{t('Aguardar recebimento da mercadoria', 'Wait for goods receipt')}</span>
                     <span className="block text-xs text-muted text-pretty">
@@ -431,11 +457,11 @@ export function Purchases() {
                 </p>
 
                 <div className="flex items-center justify-between border-t border-line pt-4">
-                  <span className="text-sm text-muted">{t('Total da compra', 'Purchase total')}</span>
+                  <span className="text-sm text-muted">{terms?t('Total do fornecedor','Supplier total'):t('Total da compra', 'Purchase total')}</span>
                   <span className="display num text-xl font-semibold">{total === null ? '—' : money(total)}</span>
                 </div>
                 {total === null && <p className="text-xs text-bad">{t('Valor não representável na moeda da compra.', 'Amount cannot be represented in the purchase currency.')}</p>}
-                <Button className="w-full" disabled={!valid} onClick={submit}>
+                <Button className="w-full" disabled={!valid} onClick={() => uiAction(submit)()}>
                   {t('Registrar compra', 'Record purchase')}
                 </Button>
               </div>
@@ -469,7 +495,7 @@ export function Purchases() {
                       </p>
                     </div>
                     <div className="shrink-0 space-y-1 text-right">
-                      <div className="num whitespace-nowrap text-sm font-semibold">{money(h.amount)}</div>
+                      <div className="num whitespace-nowrap text-sm font-semibold">{originalMoney(h.amount,h.currency ?? undefined)}</div>
                       <div className="flex items-center justify-end gap-1.5">
                         {statusBadge(h.paid)}
                         <button

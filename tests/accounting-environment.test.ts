@@ -78,8 +78,8 @@ describe('Contabilidade (componente real): isolamento financeiro por ambiente', 
         store().importData({
           ...emptyData(),
           entries: [
-            { id: 'e-m', date: currentMonth, type: 'in', category: 'Serviços prestados', description: 'Receita Mainnet', amount: 1234, environment: 'mainnet' },
-            { id: 'e-t', date: currentMonth, type: 'in', category: 'Serviços prestados', description: 'Receita Testnet', amount: 9876, environment: 'testnet' },
+            { id: 'e-m', date: currentMonth, currency: 'USDC', type: 'in', category: 'Serviços prestados', description: 'Receita Mainnet', amount: 1234, environment: 'mainnet' },
+            { id: 'e-t', date: currentMonth, currency: 'USDC', type: 'in', category: 'Serviços prestados', description: 'Receita Testnet', amount: 9876, environment: 'testnet' },
           ],
         })
       })

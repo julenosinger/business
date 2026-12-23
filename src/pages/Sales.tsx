@@ -1,3 +1,15 @@
+import {FreightFields} from '@/components/FreightFields'
+import {addExact,prepareFreight,saleDirect,type FreightInput} from '@/lib/trade-freight'
+import { LinePurpose } from '@/components/MaterialRoles'
+import { QuoteBreakdown } from '@/components/Quotation'
+import { BillingFields, billingLabel, orderTerms, emptyPlan, remaining } from '@/components/ServiceBilling'
+import { billing as orderBilling } from '@/lib/service-billing'
+import { saleIntent, type SaleInput } from '@/lib/store'
+import { uiAction } from '@/lib/ui-action'
+import { FxNotice } from '@/components/accounting/FxNotice'
+import { kpis } from '@/lib/selectors'
+import { reportingContext, displayProjection, saleProjection } from '@/lib/reporting-fx'
+import { originalMoney } from '@/lib/format'
 import { SerialScaleCapture } from '@/components/SerialScaleCapture'
 import { loadScaleBaudRate, saveScaleBaudRate } from '@/lib/serial-scale'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
@@ -15,11 +27,14 @@ import { getReceiptPaper, saveReceiptPaper } from '@/lib/pos-equipment'
 import { loadWeightLabelFormat, parseWeightLabel, saveWeightLabelFormat } from '@/lib/weight-label'
 import { ScaleCapture } from '@/components/ScaleCapture'
 import { ChargeModal } from '@/components/ChargeModal'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNav, type ProfileIntent } from '@/lib/nav'
 import { useNetwork } from '@/lib/network'
 import { contactsForEnvironment, inPeriod, monthPeriod, productsForEnvironment, salesForEnvironment } from '@/lib/selectors'
+import { catalogPrice, flexible } from '@/lib/service-pricing'
 import { addDays, fmtDate, formatCurrency, formatMinorCurrency, money, num, today } from '@/lib/format'
+import { servicePerformance } from '@/lib/service-profit'
+import { SaleDisclosure } from '@/components/SaleDisclosure'
 import { salePrice, saleBreakdown, type SalePriceMode } from '@/lib/sale-pricing'
 import { orderItemKey } from '@/lib/work-orders'
 import { quantityError, weightQuantityError, type QuantityError } from '@/lib/quantity'
@@ -41,7 +56,7 @@ const methods = (): { id: PayMethod; label: string }[] => [
 
 export function Sales() {
   const { data, recordSale, cancelSale } = useStore()
-  const { go, profileIntent, clearProfileIntent } = useNav()
+  const { go, profileIntent, clearProfileIntent, openProfileIntent } = useNav()
   const network = useNetwork()
   const [baudRate, setBaudRate] = useState(loadScaleBaudRate)
   const [serialTarget, setSerialTarget] = useState<string>()
@@ -59,7 +74,7 @@ export function Sales() {
   const [catalogTab, setCatalogTab] = useState<'products' | 'services'>('products')
   const catalogServices = data.services.filter(service => service.environment === network).map(service => ({
     ...service, service, byWeight: false, key: JSON.stringify(['service', service.id]), unitPrice: service.price,
-    stock: service.active ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
+    stock: service.active && (!service.currency || service.currency === data.settings.currency) ? Number.MAX_SAFE_INTEGER : 0, retailFallback: false,
   }))
   const catalog = [...catalogProducts, ...catalogServices]
   const scopedSales = salesForEnvironment(data, network)
@@ -70,12 +85,19 @@ export function Sales() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [customerId, setCustomerId] = useState('')
   const [appointmentId, setAppointmentId] = useState<string>()
+  const [plan,setPlan]=useState(emptyPlan)
+  const [attaching,setAttaching]=useState(false)
+  const [delivery,setDelivery]=useState<FreightInput>()
   const [workOrderId, setWorkOrderId] = useState<string>()
   const [method, setMethod] = useState<PayMethod>('pix')
   const [dueDate, setDueDate] = useState(addDays(today(), 30))
   const [salesFilter, setSalesFilter] = useState<{ id: string; name: string } | null>(null)
   const [chargeAccount, setChargeAccount] = useState<string | null>(null)
   const [intentId, setIntentId] = useState<string>(() => crypto.randomUUID())
+  const receiptKey = 'gbos:pos:awaiting-ack:' + JSON.stringify([data.ledger.orgId, data.settings.aiWorkspaceId, network])
+  const [saving, setSaving] = useState(false)
+  const waitingFor = sessionStorage.getItem(receiptKey)
+  const previousSale = waitingFor ? scopedSales.find(s => s.intentId === waitingFor) : undefined
 
   const customers = contactsForEnvironment(data, network).filter((c) => c.kind === 'customer')
 
@@ -89,7 +111,11 @@ export function Sales() {
     if (profileIntent.kind === 'work-order') {
       const target = data.workOrders.find(item => item.id === profileIntent.workOrderId && item.environment === network)
       if (target?.status === 'completed' && !target.saleId) {
+        setDelivery(undefined)
         setWorkOrderId(target.id)
+        setPlan(emptyPlan())
+        setDueDate(addDays(today(),30))
+        setMethod('prazo')
         setAppointmentId(undefined)
         setCustomerId(target.customerId)
         setCart({})
@@ -100,14 +126,17 @@ export function Sales() {
     } else if (profileIntent.kind === 'appointment') {
       const target = data.appointments.find(item => item.id === profileIntent.appointmentId && item.environment === network)
       const service = catalogServices.find(item => item.active && item.id === target?.serviceId)
-      if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
+      if (service?.currency && service.currency !== data.settings.currency) {
+        toast.error(t('Revise a moeda do serviço e do PDV.', 'Check service and POS currencies.'))
+      } else if (target?.status === 'completed' && !target.saleId && service && customers.some(item => item.id === target.customerId)) {
         setAppointmentId(target.id)
-        setWorkOrderId(undefined)
+        setDelivery(undefined);setWorkOrderId(undefined)
         setCustomerId(target.customerId)
         setCart({ [service.key]: 1 })
         setDrafts({})
         setPriceMode('retail')
         setCatalogTab('services')
+        setDelivery(undefined)
         setIntentId('appointment:' + target.id)
       }
     } else if (profileIntent.kind === 'sale') {
@@ -130,22 +159,33 @@ export function Sales() {
 
   const lines = workOrder ? workOrder.items.flatMap(item => {
     const p = catalog.find(row => row.key === orderItemKey(item))
-    return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price }] : []
+    return p ? [{ p: { ...p, name: item.name, stock: p.service ? Number.MAX_SAFE_INTEGER : p.stock }, qty: item.qty, price: item.price, discount: item.discount }] : []
   }) : Object.entries(cart).flatMap(([id, qty]) => {
     const p = catalog.find((x) => x.key === id)
-    return p ? [{ p, qty, price: p.unitPrice }] : []
+    return p && p.unitPrice !== undefined && (!p.service || !flexible(p.service)) ? [{ p, qty, price: p.unitPrice }] : []
   })
   const serialLine = !workOrderId && lines.find(line => line.p.key === serialTarget && line.p.byWeight)
   const scaleLine = !workOrderId && lines.find(line => line.p.key === scaleTarget && line.p.byWeight)
   const appointmentUnavailable = appointmentId !== undefined && (!appointment || appointment.saleId !== undefined ||
     !lines.some(line => line.p.service?.id === appointment.serviceId && line.p.service.active))
-  const workOrderUnavailable = workOrderId !== undefined && (!workOrder || workOrder.status !== 'completed' ||
-    !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
+  const status=workOrder&&orderBilling(data,workOrder)
+  const freight=delivery&&prepareFreight(data,delivery,network,today())
+  const blocked=attaching||typeof freight==='string'
+  const shipping=BigInt((!blocked&&freight?.charge)||'0')
+  const netDue=status?.due==null?status?.due:status.due+shipping
+  const invoiceOrder=workOrder&&shipping?{...workOrder,total:addExact(workOrder.total,shipping,workOrder.currency)??NaN}:workOrder
+  const prepaid=!!status?.advanced
+  const orderPlan=invoiceOrder&&method==='prazo'?orderTerms(invoiceOrder,plan,dueDate):undefined
+  const orderDue = invoiceOrder && method === 'prazo' ? remaining(invoiceOrder, plan) : netDue
+  const showDue = workOrder && (prepaid || (method==='prazo' && plan.now))
+  const workOrderUnavailable = workOrderId !== undefined && (!workOrder || !!workOrder.noCharge || workOrder.status !== 'completed' ||
+    status?.state!=='unbilled'||workOrder.customerId!==customerId || orderPlan===null || !!workOrder.saleId || workOrder.currency !== data.settings.currency || lines.length !== workOrder.items.length ||
     !customers.some(item => item.id === workOrder.customerId))
   const breakdown = saleBreakdown(lines, data.settings.currency)
-  const total = breakdown?.total ?? null
+  const total = !breakdown?null:shipping?addExact(breakdown.total,shipping,data.settings.currency):breakdown.total
   const formattedTotal = total === null ? '—' : money(total)
-  const overStock = lines.some((l) => l.qty > l.p.stock)
+  const changedCart = !workOrderId && lines.length !== Object.keys(cart).length
+  const overStock = changedCart || lines.some(l => (workOrder ? lines.filter(v=>v.p.key===l.p.key).reduce((s,v)=>s+v.qty,0) : l.qty)>l.p.stock)
   const itemCount = lines.reduce((s, l) => s + (l.p.byWeight ? 1 : l.qty), 0)
   // Linhas com quantidade digitada inválida (vazio/zero/negativo/científico/acima do estoque) bloqueiam a finalização.
   const invalidLines = lines.filter((l) => {
@@ -162,8 +202,30 @@ export function Sales() {
   const todaySales = live.filter((s) => s.date === day)
   const month = monthPeriod(0)
   const monthSales = live.filter((s) => inPeriod(s.date, month))
-  const monthTotal = monthSales.reduce((s, x) => s + x.total, 0)
-  const monthProfit = monthSales.reduce((s, x) => s + (x.total - x.cogs), 0)
+  const fx = reportingContext(data)
+  const saleResult = (s: Sale) => {
+    const order = data.workOrders.find(
+      (o) => o.environment === network && o.saleId === s.id && (!s.workOrderId || s.workOrderId === o.id),
+    )
+    if(!order&&s.delivery&&s.currency&&!s.workOrderId){
+      const result=saleDirect(data,s)
+      return result===null?t('Resultado provisório','Provisional result'):formatMinorCurrency(result,s.currency)
+    }
+    if (!order)
+      return s.workOrderId
+        ? t('Em conferência', 'Under review')
+        : s.cogsStatus
+          ? t('CMV pendente', 'COGS pending')
+          : originalMoney(s.total - s.cogs, fx.saleSource(s).currency ?? undefined)
+    const c = servicePerformance(data, order).consolidated
+    if (c.result === null) return t('Custo pendente', 'Cost pending')
+    return (
+      formatMinorCurrency(c.result, order.currency) + (c.complete ? '' : t(' · parcial', ' · provisional'))
+    )
+  }
+  const monthly = kpis({...data,sales:monthSales,entries:[]},month)
+  const monthTotal = monthly.revenue
+  const monthProfit = monthly.grossProfit
   const ticket = monthSales.length > 0 ? monthTotal / monthSales.length : 0
   const saleCount = (n: number) => `${n} ${n === 1 ? t('venda', 'sale') : t('vendas', 'sales')}`
 
@@ -249,45 +311,67 @@ export function Sales() {
     }
   }
 
-  const finish = () => {
-    if (lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
-    const result = recordSale({
+  const finish = async () => {
+    if (blocked || lines.length === 0 || total === null || overStock || hasInvalidQty || appointmentUnavailable || workOrderUnavailable) return
+    const collectRemainder=prepaid && method!=='prazo' && method!=='usdc'
+    const input: SaleInput = {
+      ...(delivery?{delivery}:{}),
+      ...(orderPlan ? {terms:orderPlan} : prepaid && status?.advanced ? {terms:{expectedAdvance:String(status.advanced),
+       ...(collectRemainder && netDue?{receipt:{date:today(),method,amountMinor:String(netDue),reference:'POS-'+workOrderId}}:{})}}:{}),
       appointmentId,
       workOrderId,
       customerId: customerId || undefined,
-      method,
+      method:collectRemainder||netDue===0n?'prazo':method,
       dueDate: method === 'prazo' ? dueDate : undefined,
       intentId,
       items: lines.map(({ p, qty, price }) => p.service
         ? { serviceId: p.id, qty, price }
         : { productId: p.id, qty, price }),
-    })
+    }
+    // Persist only the in-flight identity. A new cashier tab starts with its own identity.
+    // Retrying after refresh reuses the original key while the receipt is outstanding.
+    const awaiting = sessionStorage.getItem(receiptKey)
+    if (awaiting) input.intentId = awaiting
+    if (previousSale && previousSale.intentPayload !== saleIntent(input)) {
+      toast.info(t('Confira a venda anterior no histórico.', 'Review the previous sale in history.'))
+      return
+    }
+    sessionStorage.setItem(receiptKey,input.intentId!)
+    setSaving(true)
+    let result
+    try {
+      const pendingSale = recordSale(input)
+      result = pendingSale instanceof Promise ? await pendingSale : pendingSale
+    } finally { setSaving(false) }
+    sessionStorage.removeItem(receiptKey)
     // Só limpa o carrinho e confirma após sucesso efetivo (sem falso sucesso).
-    if (!result.ok) return
+    if (!result.ok) {if(workOrderId)toast.error(t('Confira o saldo e os lançamentos da ordem.', 'Review the balance and order entries.'));return}
+    setPlan(emptyPlan())
     setPriceMode('retail')
     setCart({})
     setDrafts({})
     setCustomerId('')
     setAppointmentId(undefined)
-    setWorkOrderId(undefined)
+    setDelivery(undefined);setWorkOrderId(undefined)
     setIntentId(crypto.randomUUID())
-    if (method === 'usdc' && result.accountId) {
+    if(netDue===0n || (orderPlan?.receipt&&netDue===BigInt(orderPlan.receipt.amountMinor)))toast.success(t('Venda registrada e saldo quitado.', 'Sale recorded and balance settled.'))
+    else if (method === 'usdc' && result.accountId) {
       // Venda em USDC: a obrigação fica pendente até a Treasury confirmar o recebimento.
       toast.success(t('Venda registrada. Gere a cobrança USDC para receber.', 'Sale recorded. Generate the USDC payment request to get paid.'))
       setChargeAccount(result.accountId)
     } else if (method === 'prazo') {
       toast.success(t('Venda registrada como conta a receber.', 'Sale recorded as a receivable.'))
     } else {
-      toast.success(t('Venda registrada e pagamento confirmado.', 'Sale recorded and payment confirmed.'))
+      toast.success(t('Venda e recebimento administrativo registrados.', 'Sale and administrative receipt recorded.'))
     }
   }
 
-  const cancel = (id: string) => {
-    if (window.confirm(t('Cancelar esta venda? O estoque volta e o valor é estornado no caixa.', 'Cancel this sale? Stock is restored and the amount is refunded in cash.'))) cancelSale(id)
+  const cancel = async (id: string) => {
+    if (window.confirm(t('Cancelar esta venda? O estoque volta e o valor é estornado no caixa.', 'Cancel this sale? Stock is restored and the amount is refunded in cash.'))) (await cancelSale(id))
   }
 
   const cancelButton = (id: string) => (
-    <Button small variant="ghost" onClick={() => cancel(id)}>
+    <Button small variant="ghost" onClick={uiAction(() => cancel(id))}>
       <Undo2 size={14} /> {t('Cancelar', 'Cancel')}
     </Button>
   )
@@ -351,11 +435,12 @@ export function Sales() {
         </form>
       </Modal>}
 
+      <FxNotice lines={[...monthly.projections.revenue.lines,...monthly.projections.cogs.lines]} currency={data.settings.currency} />
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
-        <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(todaySales.reduce((s, x) => s + x.total, 0))} sub={saleCount(todaySales.length)} />
+        <KpiTile tone="ok" icon={<Coins size={20} />} label={t('Vendas de hoje', "Today's sales")} value={money(displayProjection(saleProjection(data,todaySales)))} sub={saleCount(todaySales.length)} />
         <KpiTile tone="violet" icon={<CalendarDays size={20} />} label={t('Vendas do mês', 'Sales this month')} value={money(monthTotal)} sub={saleCount(monthSales.length)} />
         <KpiTile tone="sky" icon={<Tag size={20} />} label={t('Ticket médio', 'Average ticket')} value={money(ticket)} sub={t('Média por venda no mês', 'Average per sale this month')} />
-        <KpiTile tone="warn" icon={<BarChart3 size={20} />} label={t('Lucro bruto do mês', 'Gross profit this month')} value={money(monthProfit)} valueTone={monthProfit < 0 ? 'bad' : undefined} sub={monthTotal > 0 ? `${((monthProfit / monthTotal) * 100).toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}` : t('Sem vendas no mês', 'No sales this month')} />
+        <KpiTile tone="warn" icon={<BarChart3 size={20} />} label={t('Vendas menos CMV no mês', 'Monthly sales less COGS')} value={money(monthProfit)} valueTone={monthProfit < 0 ? 'bad' : undefined} sub={monthTotal > 0 ? `${((monthProfit / monthTotal) * 100).toFixed(1).replace('.', t(',', '.'))}% ${t('de margem', 'margin')}` : t('Sem vendas no mês', 'No sales this month')} />
       </div>
 
       <div className="grid items-start gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
@@ -364,6 +449,10 @@ export function Sales() {
             { id: 'products', label: t('Produtos', 'Products') },
             { id: 'services', label: t('Serviços', 'Services') },
           ]} />
+          {changedCart && <p role="alert" className="my-2 text-sm text-warn">{t('O catálogo mudou. Confira os preços.', 'Catalog changed. Review prices.')} <Button small variant="ghost" onClick={() => {
+            setCart(c => Object.fromEntries(Object.entries(c).filter(([id]) => lines.some(l => l.p.key === id))))
+            setAppointmentId(undefined)
+          }}>{t('Remover itens indisponíveis','Remove unavailable items')}</Button></p>}
           {catalogTab === 'services' ? <div className="mt-4 space-y-3">
             {lines.length === 0 && <Button small variant="ghost" onClick={() => go('services')}>{t('Gerenciar catálogo', 'Manage catalog')}</Button>}
             {!catalogServices.some(service => service.active) && <Empty icon={<ShoppingCart size={22} />} title={t('Sem serviços disponíveis', 'No services available')} />}
@@ -371,12 +460,20 @@ export function Sales() {
               {catalogServices.filter(service => service.active).map(service => <li key={service.key} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <p className="font-semibold">{service.name}</p>
-                  <p className="text-sm text-subtle">{formatCurrency(service.price, data.settings.currency, 20)}
+                  <p className="text-sm text-subtle">{catalogPrice(service, data.settings.currency)}
                     {service.durationMinutes ? ' · ' + num(service.durationMinutes) + ' min' : ''}
-                    {service.active ? '' : ' · ' + t('Inativo', 'Inactive')}</p>
+                    {service.currency && service.currency !== data.settings.currency ? t(' · Moeda diferente do PDV', ' · Different POS currency') : ''}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>
+                  {flexible(service) ?
+                    <Button small variant="subtle" disabled={!!workOrderId || !service.stock} onClick={() => {
+                      if (Object.keys(cart).length) {
+                        toast.info(t('Conclua ou limpe o carrinho antes de abrir uma ordem.', 'Finish or clear the cart before opening an order.'))
+                        return
+                      }
+                      openProfileIntent({kind:'service-quote', serviceId:service.id, customerId})
+                    }}>{t('Orçar serviço','Quote service')}</Button>
+                  : <Button small disabled={!!workOrderId || !service.active || (cart[service.key] ?? 0) >= service.stock} onClick={() => add(service.key)}>{t('Adicionar ao carrinho', 'Add to cart')}</Button>}
                 </div>
               </li>)}
             </ul>
@@ -446,11 +543,13 @@ export function Sales() {
               {lines.map((l, index) => {
                 const err = drafts[l.p.key] !== undefined ? cartQuantityError(drafts[l.p.key], l.p.stock, l.p.byWeight) : null
                 return (
-                  <li key={l.p.key} className="rounded-xl bg-fill/5 p-2">
+                  <li key={workOrder?.items[index]?.use?.id??l.p.key} className="rounded-xl bg-fill/5 p-2">
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold">{l.p.name}</div>
+                        {workOrder&&workOrder.items[index]&&<LinePurpose item={workOrder.items[index]} items={workOrder.items}/>}
                         <div className="num text-xs text-subtle">
+                          {workOrder?.items[index]?.discount ? t('Desconto', 'Discount') + ' ' + formatCurrency(workOrder.items[index].discount ?? 0, workOrder.currency) + ' · ' : ''}
                           {formatCurrency(l.price, data.settings.currency, 20)} {l.p.byWeight ? '/kg' : t('cada', 'each')} · {breakdown ? formatMinorCurrency(breakdown.subtotals[index], data.settings.currency) : '—'}
                         </div>
                       </div>
@@ -496,13 +595,16 @@ export function Sales() {
 
           <div className="mt-4 space-y-3">
             {workOrderId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <Badge tone="accent">{t('Valores do orçamento aprovado', 'Approved quote prices')}</Badge>
+              <div className="min-w-0"><Badge tone="accent">{t('Valores do orçamento aprovado', 'Approved quote prices')}</Badge>
+              {workOrder&&status&&<><p className="mt-2 break-words font-semibold">OS-{workOrder.id.slice(-8)} · {workOrder.customerName}</p><p className="text-xs text-muted">{billingLabel(status.state)} · {t('Saldo', 'Balance')} {netDue==null?'—':formatMinorCurrency(netDue,workOrder.currency)}</p></>}
+              </div>
               <Button small variant="ghost" onClick={() => go('work-orders')}>{t('Voltar às ordens', 'Back to work orders')}</Button>
             </div>}
             {appointmentId && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <Badge tone="accent">{appointment?.serviceName ?? t('Atendimento indisponível', 'Appointment unavailable')}</Badge>
               <Button small variant="ghost" onClick={() => {
                 setAppointmentId(undefined)
+                setDelivery(undefined)
                 setCart({})
                 setDrafts({})
                 setCustomerId('')
@@ -531,23 +633,28 @@ export function Sales() {
               <span className="label mb-1.5 block">{t('Pagamento', 'Payment')}</span>
               <PillTabs label={t('Pagamento', 'Payment')} value={method} onChange={setMethod} items={methods()} />
             </div>
-            {method === 'prazo' ? (
+            <FreightFields loading={setAttaching} value={delivery} change={setDelivery} review={freight}/>
+            {method==='prazo'&&invoiceOrder?<BillingFields order={invoiceOrder} plan={plan} change={setPlan} due={dueDate} setDue={setDueDate}/>:method === 'prazo' ? (
               <Field label={t('Vencimento', 'Due date')}>
                 <DateField value={dueDate} onChange={setDueDate} />
               </Field>
             ) : null}
           </div>
 
+          {workOrder && <div className="mt-3"><QuoteBreakdown order={workOrder} showNet={false}/></div>}
           <div className="mt-4 flex items-center justify-between border-t border-line pt-4">
-            <span className="text-sm text-muted">Total</span>
+            <span className="text-sm text-muted">{shipping>0n?t('Total com frete','Total with delivery'):workOrder?t('Orçamento aprovado','Approved net quotation'):'Total'}</span>
             <span className="display num text-2xl font-semibold">{formattedTotal}</span>
           </div>
+          {showDue && <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-base font-semibold text-sky"><span>{t('Saldo a receber','Balance due')}</span><span className="num">{orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)}</span></div>}
           {total === null && <p className="mt-2 text-xs text-bad">{t('Valor não representável na moeda da venda.', 'Amount cannot be represented in the sale currency.')}</p>}
           {appointmentUnavailable && <p className="mt-2 text-xs text-bad">{t('Inclua o serviço do atendimento ou volte à agenda.', 'Include the scheduled service or return to appointments.')}</p>}
           {workOrderId && overStock && <p className="mt-2 text-xs text-bad">{t('Estoque insuficiente para as peças da ordem.', 'Insufficient stock for the work order parts.')}</p>}
           {workOrderUnavailable && <p className="mt-2 text-xs text-bad">{t('Confira a situação da ordem, os itens, o cliente e a moeda.', 'Check the work order status, items, customer, and currency.')}</p>}
-          <Button className="mt-3 w-full" disabled={workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={finish}>
-            <Check size={16} /> {method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
+          {previousSale && !saving && <p role="status">{t('Venda registrada','Sale recorded')} · {previousSale.id}
+            <Button small variant="ghost" onClick={()=>{sessionStorage.removeItem(receiptKey);setIntentId(crypto.randomUUID())}}>{t('Confirmar leitura','Acknowledge receipt')}</Button></p>}
+          <Button className="mt-3 w-full" disabled={blocked || saving || workOrderUnavailable || appointmentUnavailable || lines.length === 0 || total === null || overStock || hasInvalidQty || (method === 'prazo' && !isValidIso(dueDate))} onClick={uiAction(finish)}>
+            <Check size={16} /> {netDue===0n?t('Faturar e aplicar sinal','Invoice and apply deposit'):orderPlan?.receipt&&orderDue===0n?t('Faturar e registrar recebimento','Invoice and record receipt'):method === 'usdc' ? t('Gerar cobrança USDC', 'Generate USDC charge') : method === 'prazo' ? t('Registrar venda a prazo', 'Record credit sale') : t('Registrar e confirmar pagamento', 'Record and confirm payment')}
           </Button>
         </TCard>
       </div>
@@ -594,12 +701,12 @@ export function Sales() {
                     <tr key={s.id} className={`transition hover:bg-fill/5 ${s.canceledAt ? 'opacity-60' : ''}`}>
                       <td className={td}>{fmtDate(s.date)}</td>
                       <td className={td}>{s.customerName}</td>
-                      <td className={`${td} max-w-[260px] truncate`}>{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</td>
+                      <td className={`${td} max-w-[260px]`}><p className="truncate">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p><SaleDisclosure sale={s}/></td>
                       <td className={td}>
                         <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
                       </td>
-                      <td className={`${td} num text-right font-semibold`}>{money(s.total)}</td>
-                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : money(s.total - s.cogs)}</td>
+                      <td className={`${td} num text-right font-semibold`}>{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</td>
+                      <td className={`${td} num text-right text-ok`}>{s.canceledAt ? '-' : saleResult(s)}</td>
                       <td className={`${td} text-right`}>
                         <div className="flex items-center justify-end gap-1">
                           {noteButton(s)}
@@ -620,13 +727,13 @@ export function Sales() {
                       <p className="truncate text-sm font-semibold">{s.customerName}</p>
                       <p className="text-xs text-subtle">{fmtDate(s.date)}</p>
                     </div>
-                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{money(s.total)}</div>
+                    <div className="num shrink-0 whitespace-nowrap text-sm font-semibold">{originalMoney(s.total,fx.saleSource(s).currency ?? undefined)}</div>
                   </div>
-                  <p className="text-xs text-muted">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p>
+                  <p className="text-xs text-muted">{s.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}</p><SaleDisclosure sale={s}/>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <Badge tone={s.method === 'prazo' ? 'warn' : 'neutral'}>{methodLabel(s.method)}</Badge>
-                      {s.canceledAt ? null : <span className="num text-xs text-ok">{money(s.total - s.cogs)}</span>}
+                      {s.canceledAt ? null : <span className="num text-xs text-ok">{saleResult(s)}</span>}
                     </span>
                     <span className="flex items-center gap-1">
                       {noteButton(s)}
@@ -656,7 +763,7 @@ export function Sales() {
             <span className="flex items-center gap-2">
               <ShoppingCart size={16} className="text-violet" /> {itemCount} {itemCount === 1 ? t('item', 'item') : t('itens', 'items')}
             </span>
-            <span className="num">{formattedTotal}</span>
+            <span className="num">{showDue?t('Saldo','Balance')+' · '+(orderDue==null?'—':formatMinorCurrency(orderDue,workOrder.currency)):formattedTotal}</span>
           </button>
         </div>
       ) : null}

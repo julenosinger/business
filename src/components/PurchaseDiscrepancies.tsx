@@ -6,7 +6,7 @@ import { formatMinorCurrency, fmtDate } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { useNetwork } from '@/lib/network'
 import { purchaseDiscrepancy, type PurchaseDiscrepancyStatus } from '@/lib/purchase-discrepancy'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import type { Account } from '@/lib/types'
 
 const statusLabel = (status?: PurchaseDiscrepancyStatus) => {

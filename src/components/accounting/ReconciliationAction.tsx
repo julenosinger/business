@@ -1,3 +1,4 @@
+import { LegacyCogsReview } from './LegacyCogsReview'
 import { SupplierFundingReview } from './SupplierFundingReview'
 import {getCircleFeeComponents} from '@/lib/gateway-fee-details'
 import { gatewayBurnFee, readFeeReceipts, type FeeReceipts } from '@/lib/accounting/gateway-burn-fee'
@@ -10,7 +11,7 @@ import { chargeBreakdown } from '@/lib/payment-tag'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button, Modal, Field, inputCls } from '../ui'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { getLang, t } from '@/lib/i18n'
 import { buildTxExplorerUrl } from '@/onchain-facts'
 import { readDepositReceipt } from '@/lib/gateway-operation-proof'
@@ -28,6 +29,10 @@ export function ReconciliationAction({item, review}: {item: ReconItem; review: (
   const [credit, setCredit] = useState<typeof differenceCategories[number] | ''>('')
   if (item.state === 'matched' || item.resolved || item.group === 'fees') return null
   const refs = item.refs
+  if (item.reason === 'sale_cogs_review') {
+    const sale = data.sales.find(s => s.id === refs.saleId)
+    if (sale) return <LegacyCogsReview sale={sale} />
+  }
   if (refs.moveId) return <Button variant="ghost" onClick={() => {
     const section = window.document.getElementById('opening-' + refs.moveId)
     section?.scrollIntoView({block:'center'})

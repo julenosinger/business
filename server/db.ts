@@ -241,6 +241,14 @@ function mapSettlement(row: Record<string, unknown> | undefined): SettlementReco
   }
 }
 
+/** AI receipts are independent of the versioned financial tables. The only tool write is its audit receipt. */
+export const toolAuditSchema = `CREATE TABLE IF NOT EXISTS ai_tool_receipts (
+  org TEXT NOT NULL, user_id TEXT NOT NULL, run_id TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL,
+  PRIMARY KEY(org,user_id,run_id)
+);
+CREATE INDEX IF NOT EXISTS ai_settlements_scope ON settlements(org_id,chain_id,currency,created_at);
+CREATE INDEX IF NOT EXISTS ai_reservations_scope ON payment_reservations(organization_id,environment,currency,state);`
+
 export class LedgerDb {
   readonly db: Database
   readonly path: string
@@ -253,6 +261,7 @@ export class LedgerDb {
     try {
       if (path !== ':memory:') this.enableWal()
       this.migrate()
+      this.db.exec(toolAuditSchema)
     } catch (error) {
       this.db.close()
       throw error

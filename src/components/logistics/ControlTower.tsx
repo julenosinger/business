@@ -1,9 +1,10 @@
+import { uiAction } from '@/lib/ui-action'
 import { useState } from 'react'
 import { CalendarClock, Truck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, Button, Field, inputCls } from '@/components/ui'
 import { TCard } from '@/components/ds/Panel'
-import { useStore } from '@/lib/store'
+import { useCommittedStore as useStore } from '@/lib/committed-store'
 import { useNetwork } from '@/lib/network'
 import { employeesForEnvironment } from '@/lib/selectors'
 import { remainingPurchaseAllocation } from '@/lib/receiving'
@@ -51,8 +52,8 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
   const pending = purchase?.awaitsReceipt
     ? [...remainingPurchaseAllocation(purchase, data.receipts).values()].flat().reduce((sum, line) => sum + line.qty, 0)
     : undefined
-  const update = (patch: Partial<Pick<IncidentFollowUp, 'assignee' | 'status'>>) => {
-    if (incident && !trackIncident(incident.shipment.id, incident.reason, patch))
+  const update = async (patch: Partial<Pick<IncidentFollowUp, 'assignee' | 'status'>>) => {
+    if (incident && !(await trackIncident(incident.shipment.id, incident.reason, patch)))
       toast.error(t('Não foi possível salvar o acompanhamento.', 'Could not save the follow-up.'))
   }
   const heading = 'display text-lg font-semibold'
@@ -110,11 +111,11 @@ export function ControlTower({ incidents, arrivals, onOpen }: {
           {last ? <><p className="text-sm">{eventTitle(last)} {eventDetail(last)}</p><p className="text-xs text-muted">{dateTimeText(last.occurredAt ?? last.at)} · {eventSource(last)}</p></> : <p>{t('Sem evento registrado', 'No recorded event')}</p>}
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('Responsável', 'Assignee')}><select aria-label={t('Responsável', 'Assignee')} className={inputCls} value={followUp?.assignee ?? ''} onChange={e => update({ assignee: e.target.value || undefined })}>
+          <Field label={t('Responsável', 'Assignee')}><select aria-label={t('Responsável', 'Assignee')} className={inputCls} value={followUp?.assignee ?? ''} onChange={uiAction(e => update({ assignee: e.target.value || undefined }))}>
             <option value="">{unassigned}</option><option value="owner">{assigneeName('owner')}</option>
             {followUp?.assignee && followUp.assignee !== 'owner' && !employees.some(e => e.id === followUp.assignee) && <option value={followUp.assignee}>{assigneeName(followUp.assignee)}</option>}
             {employees.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></Field>
-          <Field label={t('Status da ocorrência', 'Incident status')}><select aria-label={t('Status da ocorrência', 'Incident status')} className={inputCls} value={followUp?.status ?? 'open'} onChange={e => update({ status: e.target.value as IncidentFollowUp['status'] })}>
+          <Field label={t('Status da ocorrência', 'Incident status')}><select aria-label={t('Status da ocorrência', 'Incident status')} className={inputCls} value={followUp?.status ?? 'open'} onChange={uiAction(e => update({ status: e.target.value as IncidentFollowUp['status'] }))}>
             <option value="open">{t('Aberta', 'Open')}</option><option value="working">{t('Em atendimento', 'In progress')}</option><option value="resolved">{t('Resolvida', 'Resolved')}</option></select></Field>
         </div>
         {!!followUp?.history?.length && <details className="text-sm">

@@ -5,6 +5,7 @@
  */
 import type { AccountSubtype, EventDraft, EventType, FeeKind, LedgerState, PostErrorCode, Side } from './types'
 import { accountBySubtype } from './chart'
+import { documentedFee, isServiceFee, serviceFees } from '../service-fees'
 import { isUnsupportedCategory } from '../financial-categories'
 
 export interface LineSpec {
@@ -75,6 +76,28 @@ const cashbookExpense: Rule = (d, ledger, amount) => {
 /** Obrigação a pagar criada manualmente (aluguel, frete lançado, etc.): despesa (ou estoque) a crédito de contas a pagar. */
 const payableCreated: Rule = (d, ledger, amount) => {
   if (isUnsupportedCategory(str(d, 'category'))) return fail('unsupported_category')
+  // Only explicit service fees take this route. The legacy generic fallback is
+  // not a valid substitute for a missing/disabled fee account or a conflicting mapping.
+  if(d.payload.freightSource){
+    if(!str(d,'freightSource')||!str(d,'accountId')||str(d,'category')!=='Logística')return fail('missing_payload')
+    return ok(str(d,'description'),[
+      {subtype:d.payload.freightTransit===true?'freight_transit':'expense_freight',side:'debit',amount},
+      {subtype:'payable',side:'credit',amount}
+    ])
+  }
+  const kind = d.payload.serviceFee
+  if (kind !== undefined || d.payload.costCategory === 'fee') {
+    if (!isServiceFee(kind) || d.payload.costCategory !== 'fee' || !str(d,'serviceCostId') || !str(d,'workOrderId') ||
+        !documentedFee(kind, d.payload.reference, d.payload.directTax)) return fail('missing_payload')
+    const { category, account } = serviceFees[kind]
+    const configured = ledger.categoryMap[category]
+    if (str(d, 'category') !== category || (configured && configured !== account) ||
+        accountBySubtype(ledger, account)?.class !== 'expense') return fail('unsupported_category')
+    return ok(str(d, 'description') || category, [
+      { subtype: account, side: 'debit', amount },
+      { subtype: 'payable', side: 'credit', amount },
+    ])
+  }
   const mapped = accountBySubtype(ledger, ledger.categoryMap[str(d, 'category')] ?? 'expense_operating')
   const okTarget = mapped && (mapped.class === 'expense' || mapped.subtype === 'inventory')
   return ok(str(d, 'description') || 'Conta a pagar', [
@@ -98,9 +121,12 @@ const saleRecorded: Rule = (d, _l, amount) => {
   const where = settleIn(d)
   const cogs = bigPayload(d, 'cogsMinor')
   const services = bigPayload(d, 'serviceMinor')
-  if (where === null || cogs === null || services === null || services > amount) return fail('missing_payload')
+  const shipping=bigPayload(d,'shippingMinor')
+  if (where === null || cogs === null || services === null || shipping===null ||
+     (shipping>0n&&(d.payload.shippingRole!=='principal'||!str(d,'freightSource'))) || services+shipping > amount) return fail('missing_payload')
   const lines: LineSpec[] = [{ subtype: paidNow ? where : 'receivable', side: 'debit', amount }]
-  if (amount > services) lines.push({ subtype: 'revenue_sales', side: 'credit', amount: amount - services })
+  if (amount > services+shipping) lines.push({ subtype: 'revenue_sales', side: 'credit', amount: amount - services-shipping })
+  if (shipping > 0n) lines.push({ subtype:'revenue_other',side:'credit',amount:shipping,memo:'Frete cobrado / Delivery charge' })
   if (services > 0n) lines.push({ subtype: 'revenue_services', side: 'credit', amount: services })
   if (cogs > 0n) {
     lines.push({ subtype: 'cogs', side: 'debit', amount: cogs }, { subtype: 'inventory', side: 'credit', amount: cogs })
@@ -108,7 +134,32 @@ const saleRecorded: Rule = (d, _l, amount) => {
   return ok('Venda registrada', lines)
 }
 
-const receivableSettled: Rule = (d, _l, amount) => {
+const customerAdvance: Rule = (d, ledger, amount) => {
+  if (!str(d,'workOrderId') || d.source.recordId !== str(d,'workOrderId') || !str(d,'advanceId') || !str(d,'cashEntryId')
+    || !str(d,'customerId') || ledger.events.some(e => e.type==='customer.advance' && e.status==='posted' && e.environment===d.environment &&
+      (e.payload.advanceId===d.payload.advanceId || e.payload.cashEntryId===d.payload.cashEntryId))) return fail('missing_payload')
+  return ok('Adiantamento de cliente', [
+    {subtype:'cash', side:'debit', amount},
+    {subtype:'customer_advance', side:'credit', amount},
+  ])
+}
+
+const receivableSettled: Rule = (d, ledger, amount) => {
+  if (d.payload.advanceId || d.payload.settleIn === 'customer_advance') {
+    const original = ledger.events.find(e=>e.type==='customer.advance' && e.payload.advanceId===d.payload.advanceId &&
+      e.status==='posted' && e.environment===d.environment && e.currency===d.currency && e.orgId===d.orgId)
+    const matches = ledger.events.some(e=>e.type==='sale.recorded' && e.status==='posted' && e.payload.accountId===d.payload.accountId &&
+      e.payload.workOrderId===d.payload.workOrderId && e.payload.customerId===d.payload.customerId && e.environment===d.environment && e.currency===d.currency)
+    if (!original || !matches || d.payload.cashEntryId || d.payload.txRef || d.payload.settleIn!=='customer_advance' ||
+      !str(d,'workOrderId') || original.payload.workOrderId!==d.payload.workOrderId || original.payload.customerId!==d.payload.customerId ||
+      original.accountingDate>d.accountingDate || original.amountMinor!==d.amountMinor ||
+      ledger.journal.some(j=>j.reversalOf===original.journalEntryId) || !ledger.journal.some(j=>j.id===original.journalEntryId) ||
+      ledger.events.some(e=>e.type==='receivable.settled' && e.status==='posted' && e.payload.advanceId===d.payload.advanceId && e.environment===d.environment)) return fail('missing_payload')
+    return ok('Aplicação de adiantamento', [
+      {subtype:'customer_advance',side:'debit',amount},
+      {subtype:'receivable',side:'credit',amount},
+    ])
+  }
   const where = settleIn(d)
   if (where === null) return fail('missing_payload')
   return ok('Recebimento de conta a receber', [
@@ -122,7 +173,13 @@ const purchaseRecorded: Rule = (d, _l, amount) => {
   if (where === null) return fail('missing_payload')
   const paidNow = d.payload.paidNow === true
   const advance = bigPayload(d, 'advanceMinor') ?? 0n
-  const lines: LineSpec[] = [{ subtype: 'inventory', side: 'debit', amount }]
+  const expense=bigPayload(d,'operatingFreightMinor')
+  const release=bigPayload(d,'releaseFreightMinor')
+  if(expense===null||release===null||expense>amount||(expense&&release)||((expense||release)&&!str(d,'freightSource')))return fail('missing_payload')
+  const lines: LineSpec[] = []
+  if(amount-expense+release>0n)lines.push({subtype:'inventory',side:'debit',amount:amount-expense+release})
+  if(expense)lines.push({subtype:'expense_freight',side:'debit',amount:expense})
+  if(release)lines.push({subtype:'freight_transit',side:'credit',amount:release})
   if (advance > 0n) lines.push({ subtype: 'supplier_advance', side: 'credit', amount: advance })
   if (amount > advance) lines.push({ subtype: paidNow ? where : 'payable', side: 'credit', amount: amount - advance })
   return ok('Compra de mercadorias', lines)
@@ -209,6 +266,7 @@ export const RULES: Record<EventType, Rule> = {
   'payable.created': payableCreated,
   'receivable.created': receivableCreated,
   'sale.recorded': saleRecorded,
+  'customer.advance': customerAdvance,
   'receivable.settled': receivableSettled,
   'purchase.recorded': purchaseRecorded,
   'payable.settled': payableSettled,

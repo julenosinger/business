@@ -71,11 +71,11 @@ function planSales(data: AppData): ReconItem[] {
     const cashEntryId = !s.accountId ? data.entries.find((e) => e.sourceKind === 'sale' && e.sourceId === s.id && (e.environment === s.environment || (!s.environment && e.environment === 'mainnet')) && e.type === 'in' && e.amount === s.total)?.id : undefined
     const obligation = data.accounts.find((a) => a.id === s.accountId && a.source === 'sale' && a.kind === 'receivable' &&
       (!a.sourceId || a.sourceId === s.id) && a.amount === s.total && a.environment === s.environment)
-    if (!cashEntryId && !obligation) {
+    if (s.delivery||(!cashEntryId && !obligation)) {
       items.push({ ...base, status: 'requires_review', reason: 'no_evidence', drafts: [] })
       continue
     }
-    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, items: s.items, method: s.method, canceled: false, immediateReceipt: !!cashEntryId }, data.accounts.find((a) => a.id === s.accountId)?.currency ?? currency, { forceEnabled: true, imported: true })
+    const res = saleEvent(data.ledger, { id: s.id, date: s.date, total: s.total, cogs: s.cogs, cogsStatus: s.cogsStatus, items: s.items, method: s.method, canceled: false, immediateReceipt: !!cashEntryId }, data.accounts.find((a) => a.id === s.accountId)?.currency ?? currency, { forceEnabled: true, imported: true })
     if (!res.ok) {
       items.push({ ...base, status: 'requires_review', reason: res.reason, drafts: [] })
       continue
@@ -106,6 +106,10 @@ function planSettlements(data: AppData): ReconItem[] {
       const existing = data.ledger.events.find((e) => e.idempotencyKey === `account:${a.id}:settle:${st.sequence}`)
       if (existing?.status === 'posted' && existing.journalEntryId && !isReversed(data.ledger, existing.journalEntryId)) {
         items.push({ ...base, status: 'posted', drafts: [] })
+        continue
+      }
+      if(a.settlements?.some(s=>s.id===st.id && s.advanceId)){
+        items.push({...base,status:'requires_review',reason:'obligation_missing',drafts:[]})
         continue
       }
       if (existing) {

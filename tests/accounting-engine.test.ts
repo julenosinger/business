@@ -73,6 +73,7 @@ describe('partida dobrada e regras', () => {
     'cashbook.income': { payload: { category: 'Serviços prestados' } },
     'cashbook.expense': { payload: { category: 'Aluguel' } },
     'sale.recorded': { payload: { paidNow: false, cogsMinor: '3000' } },
+    'customer.advance': { source: { module: 'receivables', recordId: 'ord-1' }, payload: { customerId: 'customer-1', workOrderId: 'ord-1', advanceId: 'advance-1', cashEntryId: 'cash-1' } },
     'receivable.settled': { payload: { settleIn: 'cash' } },
     'purchase.recorded': { payload: { paidNow: false } },
     'payable.settled': { payload: { settleIn: 'cash' } },

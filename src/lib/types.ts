@@ -20,6 +20,8 @@ export interface SupplierCostTable {
 }
 
 export interface Product {
+  /** Currency of the moving average. Explicit null means its basis is under review. */
+  costCurrency?: CurrencyCode | null
   saleByWeight?: boolean
   id: string
   sku: string
@@ -85,6 +87,14 @@ export interface Product {
 }
 
 export interface StockMove {
+  freightMinor?:string
+  costAddedMinor?:string
+  /** Explicit sale identity for new work-order issues. Historical movements keep their original notes. */
+  saleId?: string
+  workOrderId?: string
+  serviceCostId?: string
+  purchaseId?: string
+  receiptId?: string
   id: string
   productId: string
   kind: 'in' | 'out' | 'adjust'
@@ -150,6 +160,8 @@ export interface Contact {
 }
 
 export interface Entry {
+  /** Original denomination captured at creation; legacy records may lack it. */
+  currency?: CurrencyCode
   id: string
   date: string
   type: 'in' | 'out'
@@ -159,7 +171,7 @@ export interface Entry {
   /** Ambiente financeiro de ORIGEM do lançamento. `unassigned`/ausente = legado sem classificação. */
   environment?: Environment
   /** Tipo da operação de origem (vínculo inequívoco para recuperação do ambiente). */
-  sourceKind?: 'sale' | 'account' | 'purchase'
+  sourceKind?: 'sale' | 'account' | 'purchase' | 'work-order'
   /** ID da operação de origem (venda/conta/compra), quando aplicável. */
   sourceId?: string
   /** ID da liquidação individual (vínculo inequívoco quando há múltiplas liquidações na mesma conta). */
@@ -172,7 +184,27 @@ export type AccountSource = 'manual' | 'sale' | 'purchase' | 'payroll'
 export type AccountEnvironment = Environment
 
 /** Liquidação parcial (ou total) de uma conta. Várias liquidações por conta são permitidas. */
+export type AdminMethod = 'pix' | 'dinheiro' | 'cartao' | 'transfer'
+export interface ReceiptInput {
+  amountMinor: string
+  method: AdminMethod
+  date: string
+  reference: string
+  notes?: string
+}
+export interface ServiceAdvance extends ReceiptInput {
+  operationId?: string
+  id: string
+  recordedAt: string
+  eventId: string
+}
+export interface Installment { dueDate: string; amountMinor: string }
+export interface OrderTerms { installments?: Installment[]; receipt?: ReceiptInput; expectedAdvance?: string }
 export interface AccountSettlement {
+  operationId?: string
+  administrative?: ReceiptInput
+  advanceId?: string
+  recordedAt?: string
   id: string
   /** Sequência da liquidação na conta (1, 2, ...): garante idempotência no razão. */
   sequence: number
@@ -186,6 +218,10 @@ export interface AccountSettlement {
 }
 
 export interface Account {
+  freightSource?:string
+  freightTransit?:boolean
+  serviceFee?: import('./service-fees').ServiceFee
+  installments?: Installment[]
   supplierCredit?: SupplierCredit
   purchaseDiscrepancyHistory?: PurchaseDiscrepancyDecision[]
   payrollBeneficiary?: string
@@ -233,15 +269,69 @@ export interface Account {
 export type PayMethod = 'dinheiro' | 'pix' | 'cartao' | 'usdc' | 'prazo'
 
 export type WorkOrderStatus = 'draft' | 'approved' | 'in_progress' | 'completed' | 'canceled'
-export type WorkOrderLine = SaleItemReference & { name: string; qty: number; price: number }
+export interface MaterialRole {
+  id: string
+  label: string
+  required: boolean
+  qty: number
+  compatibility: string
+}
+export type PartUse = {
+  id: string
+  unit: string
+} & ({mode: 'extra'; gift?: true} | {mode: 'included' | 'billed' | 'free'; forService: string; roleId?: string})
+export interface ServiceTask {
+  roles: MaterialRole[]
+  provided: {id: string; name: string; qty: number; roleId?: string}[]
+  employeeId?: string
+  minutes?: number
+  finish?: string
+  notes?: string
+  requirements?: string
+  work?: string
+}
+export type WorkOrderLine = SaleItemReference & {task?: ServiceTask; use?: PartUse;  serviceCategory?: string; pricing?: ServicePricing; name: string; qty: number; price: number; discount?: number; description?: string }
+export interface WorkAttachment { id: string; name: string; size: number; content: string }
+export interface WorkStep { status: WorkOrderStatus | 'invoiced'; at: string; reason?: string; completedOn?: string }
+
+export interface ServiceDates {
+  start?: string
+  finish?: string
+  delivery?: string
+  trackDelivery?: boolean
+}
 
 export interface WorkOrderInput {
+  noCharge?: string
+  plan?: ServiceDates
+  appointmentId?: string
+  requestId?: string
+  employeeId?: string
+  scheduled?: string
+  durationMinutes?: number
+  priority?: 'normal' | 'high' | 'urgent'
+  instructions?: string
+  internalNotes?: string
+  attachments?: WorkAttachment[]
   customerId: string
   description: string
   items: WorkOrderLine[]
 }
 
 export interface WorkOrder extends WorkOrderInput {
+  amendments?: {at:string;actor:string;reason:string;prior:import('./quotation').QuoteSnapshot;estimate?:import('./service-stock').StockQuote;status:WorkOrderStatus}[]
+  progressLog?: {at:string;actor:string;serviceId:string;completed:number}[]
+  inventoryEstimate?: import('./service-stock').StockQuote
+  scheduleHistory?: { at: string; actor: string; previous?: ServiceDates; plan: ServiceDates }[]
+  delivered?: { at: string; actor: string; date: string }
+  costing?: import('./service-costs').CostFile
+  advances?: ServiceAdvance[]
+  originalQuoteMinor?: string
+  quoteRevisions?: import('./quotation').QuoteSnapshot[]
+  reviews?: { saleId: string; decision: 'distinct' | 'linked'; evidence: string; at: string; actor: string }[]
+  schema?: 1
+  employeeName?: string
+  history?: WorkStep[]
   id: string
   customerName: string
   environment: NetworkId
@@ -270,13 +360,17 @@ export interface Appointment extends AppointmentInput {
   saleId?: string
 }
 
+export type ServicePricing = 'fixed' | 'starting' | 'quote'
 export interface CatalogService {
+  materials?: MaterialRole[]
+  pricing?: ServicePricing
+  currency?: CurrencyCode
   category?: string
   description?: string
   id: string
   environment: NetworkId
   name: string
-  price: number
+  price?: number
   durationMinutes?: number
   active: boolean
 }
@@ -286,6 +380,12 @@ export type SaleItemReference =
   | { serviceId: string; productId?: never }
 
 export type SaleItem = SaleItemReference & {
+  landedBasis?:{unit:number;prior:string;remaining:string}
+  use?: PartUse
+  discount?: number
+  description?: string
+  costFxId?: string
+  costPending?: true
   quantityUnit?: 'kg'
   name: string
   qty: number
@@ -294,6 +394,13 @@ export type SaleItem = SaleItemReference & {
 }
 
 export interface Sale {
+  delivery?:import('./trade-freight').TradeFreight
+  cogsZeroReview?: { key:string; reason:string; evidence:string; originalEntry:string; reviewer:string; at:string; fxEvidence:string }
+  cogsRecoveryId?: string
+  intentPayload?: string
+  cogsStatus?: 'pending_review'
+  /** Original denomination captured at creation; legacy records may lack it. */
+  currency?: CurrencyCode
   workOrderId?: string
   appointmentId?: string
   id: string
@@ -314,6 +421,7 @@ export interface Sale {
 }
 
 export interface Employee {
+  salaryCurrency?: CurrencyCode
   countryCode?: string
   phoneE164?: string
   id: string
@@ -546,6 +654,8 @@ export interface PaymentReservation {
 }
 
 export interface Settings {
+  /** Browser AI workspace identity, carried by explicit backup export/restore. */
+  aiWorkspaceId?: string
   businessRegistration?: import('./registration').CompanyIdentity
   accountingTimeZone?: string
   company: string
@@ -581,6 +691,7 @@ export type ShipmentStatus =
   | 'exception'
 
 export interface ShipmentParty {
+  address?:string
   /** Nome do local ou da empresa (ex.: Armazém central). */
   name: string
   city: string
@@ -734,6 +845,8 @@ export interface PurchaseRefItem {
  * aguarda o recebimento físico. Garante que o estoque seja somado uma única vez, no registro ou no recebimento.
  */
 export interface PurchaseRef {
+  inbound?:import('./trade-freight').TradeFreight
+  currency?: CurrencyCode
   id: string
   date: string
   supplierId?: string
@@ -832,6 +945,8 @@ export interface ReceiptLine {
 }
 
 export interface GoodsReceipt {
+  freightMinor?:string
+  landedMinor?:string
   /** O operador encerrou o saldo pendente desta remessa, com justificativa em notes. */
   closedWithDifference?: true
   id: string
@@ -867,6 +982,7 @@ export interface IncidentFollowUp {
 }
 
 export interface Shipment {
+  tradeFreightId?:string
   /** First recorded ETA. Null means earlier edits make the original date unknowable. */
   promisedDelivery?: string | null
   incidentFollowUp?: Partial<Record<IncidentReason, IncidentFollowUp>>
@@ -915,6 +1031,7 @@ import type { AccountingStatus, TreasuryOpStatus } from './accounting/settlement
 import type { NetworkId } from './network'
 
 export interface AppData {
+  enterpriseReceipts?: import('./enterprise/actions').EnterpriseReceipt[]
   services: CatalogService[]
   appointments: Appointment[]
   workOrders: WorkOrder[]
