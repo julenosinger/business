@@ -13,13 +13,23 @@ jobs:
         with:
           ref: 268d6e2aa776cdd0c26d721afa6f0d0094e26cc4
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify the exact release revision
         run: |
           set -eu
           git log -1 --format='%H %T'
           test "$(git rev-parse HEAD)" = "268d6e2aa776cdd0c26d721afa6f0d0094e26cc4"
           test "$(git rev-parse HEAD^{tree})" = "b7dfe02a7e3afdeca9c9f2ae2ce12438ce47ee3e"
+          git --version
           git fsck --full
+          test -z "$(git status --porcelain)"
+          git branch work/erp-2.3e.2.19-unified-freight-accounting HEAD
+          git bundle create "$RUNNER_TEMP/verified.bundle" HEAD refs/heads/work/erp-2.3e.2.19-unified-freight-accounting
+          git bundle verify "$RUNNER_TEMP/verified.bundle"
+          git clone "$RUNNER_TEMP/verified.bundle" "$RUNNER_TEMP/restored"
+          git -C "$RUNNER_TEMP/restored" fsck --full
+          test "$(git -C "$RUNNER_TEMP/restored" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+          test -z "$(git -C "$RUNNER_TEMP/restored" status --porcelain)"
           git diff --exit-code
       - name: Install the test runtime
         run: |
@@ -28,7 +38,7 @@ jobs:
           echo "$RUNNER_TEMP/runtime/node_modules/.bin" >> "$GITHUB_PATH"
           python3 -m venv "$RUNNER_TEMP/qa"
           source "$RUNNER_TEMP/qa/bin/activate"
-          pip install playwright==1.62.0
+          pip install playwright==1.62.0 reportlab==4.4.4 python-docx==1.2.0 openpyxl==3.1.5
           python -m playwright install --with-deps chromium
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
           python -c 'from playwright.sync_api import sync_playwright; print("CHROMIUM="+sync_playwright().start().chromium.executable_path)' >> "$GITHUB_ENV"
@@ -37,7 +47,7 @@ jobs:
           bun install --frozen-lockfile
           npm run build
           git diff --exit-code
-      - name: Read public health and check production settings offline with no user data
+      - name: Check unavailable session behavior entirely offline
         run: |
           python - <<'PY'
           import json, mimetypes, os
@@ -48,22 +58,6 @@ jobs:
           from playwright.sync_api import sync_playwright, expect
           
           origin='https://estockmerge.com'
-          def check(path):
-              try:
-                  response=urlopen(Request(origin+path,headers={'Accept':'application/json' if path.startswith('/api/') else 'text/html'}),timeout=30)
-              except HTTPError as err:
-                  response=err
-              with response:
-                  assert urlsplit(response.url).hostname=='estockmerge.com'
-                  content=response.headers.get_content_type()
-                  if path.startswith('/api/'):
-                      data=json.loads(response.read(8000)) if content=='application/json' else {}
-                      print(path, response.status, content,'backend not configured:',data.get('error')=='backend_not_configured','pages-api:',data.get('service')=='pages-api')
-                  else:
-                      print(path,response.status,content)
-                      assert response.status==200 and content=='text/html'
-          for path in ['/stock','/api/chat/status?workspace=2','/api/health']:
-              check(path)
           dist=Path('dist').resolve()
           with sync_playwright() as pw:
               browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
@@ -105,6 +99,35 @@ jobs:
                       print('Warning reappears on focus:',alert.count())
                   assert not writes and not errors
                   context.close()
+              browser.close()
+          PY
+      - name: Check publicly served version in a clean Chromium profile with GET only
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from urllib.parse import urlsplit
+          import os
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(executable_path=os.environ['CHROMIUM'])
+              ctx=browser.new_context(service_workers='block')
+              page=ctx.new_page()
+              origin='https://estockmerge.com'
+              ctx.route('**/*',lambda route: route.continue_() if route.request.method=='GET' and urlsplit(route.request.url).hostname=='estockmerge.com' else route.abort())
+              errors=[]
+              page.on('pageerror',lambda err:errors.append(type(err).__name__))
+              response=page.goto(origin+'/stock',wait_until='domcontentloaded',timeout=60000)
+              print('stock response',response.status,response.headers.get('content-type'))
+              for path in ['/api/chat/status?workspace=2','/api/health']:
+                  status=ctx.request.get(origin+path,max_redirects=0)
+                  ct=status.headers.get('content-type','')
+                  data=status.json() if 'application/json' in ct else {}
+                  print(path,status.status,ct,'backend not configured:',data.get('error')=='backend_not_configured','pages-api:',data.get('service')=='pages-api')
+              assert response.status==200 and 'text/html' in response.headers.get('content-type','')
+              page.locator('main').wait_for(timeout=30000)
+              assert not errors
+              print("Public stock page, clean browser profile, no page errors")
+              ctx.close()
               browser.close()
           PY
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
