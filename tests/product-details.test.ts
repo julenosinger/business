@@ -1,36 +1,10 @@
 import { expect, test } from 'bun:test'
-import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { StockMove, WorkOrder } from '../src/lib/types'
-import type { FreightInput } from '../src/lib/trade-freight'
-
-if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register()
-const { productDetails, reconcileMoves, listMargin } = await import('../src/lib/product-details')
-const { emptyData, storeCommands, hydrateStore } = await import('../src/lib/store')
-const { setNetwork } = await import('../src/lib/network')
+import { fixture } from './browser/persistence/product_fixture'
+const { reconcileMoves, listMargin } = await import('../src/lib/product-details')
+const { hydrateStore } = await import('../src/lib/store')
 const { today } = await import('../src/lib/format')
 const { parseBackup } = await import('../src/lib/backup')
-
-function fixture(currency: 'BRL' | 'USDC' = 'USDC') {
-  setNetwork('mainnet')
-  const ref = { current: emptyData() }
-  const data = () => ref.current
-  const api = () => storeCommands(data(),ref,n=>{ref.current=n},async()=>undefined,()=>{})
-  api().updateSettings({ currency })
-  const id = api().addProduct({name:'Bearing',sku:'B-1',category:'Parts',unit:'ea',stock:100,cost:70,price:90,minStock:5})
-  const contact = (kind: 'supplier' | 'customer')=>{
-    const r = api().addContact({ name:'Synthetic '+kind, kind, wallet:'', email:'', doc:'', phone:'' })
-    if (!r.ok) throw Error('fixture')
-    return r.id
-  }
-  const supplierId=contact('supplier')
-  const customerId=contact('customer')
-  const po={items:[{productId:id,qty:10,cost:70}],paidNow:false,dueDate:today(),supplierId,intentId:'po-a'}
-  const sale={items:[{productId:id,qty:2,price:90}],method:'prazo' as const,dueDate:today(),customerId,intentId:'qa-sale'}
-  const freight:FreightInput={id:'carrier-a',currency,amount:'50',payer:'merchant',provider:'other',
-    providerName:'Carrier',payment:'later',treatment:'inventory',due:today()}
-  const inspect = (d=data()) => productDetails(d,d.products[0])
-  return {api,data,inspect,id,po,sale,freight}
-}
 
 for (const currency of ['USDC','BRL'] as const) test('Inventory drill-down preserves sale snapshots after a new receipt in '+currency,()=>{
   const {api,data,inspect,po,sale,freight}=fixture(currency)
