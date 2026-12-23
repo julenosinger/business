@@ -31,17 +31,17 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/restored" rev-parse HEAD)" = "$(git rev-parse HEAD)"
           test -z "$(git -C "$RUNNER_TEMP/restored" status --porcelain)"
           git diff --exit-code
-      - name: Install the test runtime
+      - name: Install Bun and Playwright using the runner Chrome
         run: |
           set -eu
           npm install --prefix "$RUNNER_TEMP/runtime" --no-audit --no-fund bun@1.4.5
           echo "$RUNNER_TEMP/runtime/node_modules/.bin" >> "$GITHUB_PATH"
           python3 -m venv "$RUNNER_TEMP/qa"
           source "$RUNNER_TEMP/qa/bin/activate"
-          pip install playwright==1.62.0 reportlab==4.4.4 python-docx==1.2.0 openpyxl==3.1.5
-          python -m playwright install --with-deps chromium
+          pip install --timeout 20 --retries 3 playwright==1.62.0
+          google-chrome --version
           echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
-          python -c 'from playwright.sync_api import sync_playwright; print("CHROMIUM="+sync_playwright().start().chromium.executable_path)' >> "$GITHUB_ENV"
+          echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - name: Compile the frontend using the production build command
         run: |
           bun install --frozen-lockfile
@@ -145,4 +145,6 @@ jobs:
           npm run build
       - name: Exercise all routes and rehearse recovery of an offline synthetic sale
         if: ${{ !cancelled() }}
-        run: python tests/browser/enterprise/recovery.py --candidate dist --fallback previous-rc/dist
+        run: |
+          python -m pip install --timeout 20 --retries 3 reportlab==4.4.4 python-docx==1.2.0 openpyxl==3.1.5
+          python tests/browser/enterprise/recovery.py --candidate dist --fallback previous-rc/dist
