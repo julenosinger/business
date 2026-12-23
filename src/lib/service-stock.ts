@@ -147,7 +147,7 @@ export interface SoldPart {
 type SaleProof = { journal: JournalEntry; event: FinancialEvent }
 
 // A separately documented recovery belongs to the existing engine. Never replay the sale.
-function costEntry(d: AppData, sale: Sale, proof: SaleProof, total: bigint) {
+export function costEntry(d: AppData, sale: Sale, proof: SaleProof, total: bigint) {
   const { event, journal } = proof
   if (!event.payload.cogsPending) {
     if (!sale.cogsRecoveryId && !sale.cogsZeroReview && event.payload.cogsMinor === String(total)) return journal

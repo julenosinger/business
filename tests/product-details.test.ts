@@ -113,3 +113,44 @@ test('Movements reconcile independently of filters, with absolute adjustments an
   expect(reconcileMoves([move('a','out',0.1),move('b','adjust',0.3),first],0.2).rows.map(r=>r.balance)).toEqual([null,0.3,0.2])
   expect(reconcileMoves([],0).reconciled).toBe(false)
 })
+
+test('A zero placeholder is not a free acquisition. Only a linked zero-cost review unlocks the result',()=>{
+  const {api,data,inspect,sale}=fixture()
+  expect(api().recordSale(sale).ok).toBe(true)
+  const d=structuredClone(data())
+  const s=d.sales[0]
+  const event=d.ledger.events.find(e=>e.type==='sale.recorded' && e.source.recordId===s.id)!
+  const journal=d.ledger.journal.find(j=>j.id===event.journalEntryId)!
+  s.cogs=s.items[0].cost=0
+  const line=()=>inspect(d).transactions[0].lines[0]
+  expect(line()).toMatchObject({cogs:null,gross:null})
+  event.payload.cogsPending=true
+  event.payload.cogsMinor='0'
+  journal.lines=journal.lines.filter(l=>l.amountMinor!=='140000000')
+  expect(line()).toMatchObject({cogs:null,gross:null})
+  s.cogsZeroReview={key:'sale:'+s.id+':documented-cogs',reason:'gift',evidence:'synthetic document',
+    originalEntry:journal.id,reviewer:'tester',at:today(),fxEvidence:''}
+  expect(line()).toMatchObject({cogs:0n,gross:180000000n})
+  s.cogsZeroReview.originalEntry='unrelated'
+  expect(line()).toMatchObject({cogs:null,gross:null})
+})
+
+test('Independent stock histories preserve counts, earlier costs and unclassified origins',()=>{
+  for(const [incoming,qty,cost] of [[100,2,20],[203,3,250],[200,3,3]]){
+    const {api,data,inspect,sale}=fixture()
+    const d0=data().products[0]
+    d0.stock=incoming
+    d0.cost=cost
+    data().moves[0].qty=incoming
+    data().moves[0].openingOrigin='unclassified'
+    expect(api().recordSale({...sale,items:[{...sale.items[0],qty,price:cost+10}]}).ok).toBe(true)
+    const before=JSON.stringify(data())
+    const r=inspect()
+    expect(r.summary).toMatchObject({incoming,outgoing:qty,reconciled:true})
+    expect(r.rows[0].balance).toBe(incoming-qty)
+    expect(r.rows[1].purchase).toBeUndefined()
+    expect(r.rows[1].average).toBeNull()
+    expect(r.transactions[0].lines[0].cogs).toBe(BigInt(qty*cost)*1000000n)
+    expect(JSON.stringify(data())).toBe(before)
+  }
+})

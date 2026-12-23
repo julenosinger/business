@@ -7,7 +7,7 @@ import { purchaseMoneyLine } from './purchase-packaging'
 import { tracePurchase } from './purchase-trace'
 import { saleBreakdown, saleCostBreakdown } from './sale-pricing'
 import { saleProof } from './sale-trace'
-import { saleIssue } from './service-stock'
+import { costEntry, saleIssue } from './service-stock'
 import { allocateFreight, exact, invoiceFreight, merchandiseOnly, quantityUnits, releaseShare } from './trade-freight'
 import type { AppData, CurrencyCode, Product, PurchaseRef, Sale, StockMove } from './types'
 
@@ -112,15 +112,19 @@ export function productSaleLines(d: AppData, sale: Sale, productId: string) {
   const proof = valid && !sale.canceledAt && saleProof(d, sale)
   const total = valid ? fromNumber(sale.cogs, c) : null
   const journal = proof && proof.journal
-  const verified = proof && journal && total !== null && !proof.event.payload.cogsPending &&
-    proof.event.payload.cogsMinor === String(total) && proof.event.payload.saleId === sale.id &&
+  const entry = proof && total !== null && costEntry(d, sale, proof, total)
+  const verified = proof && journal && entry && total !== null && proof.event.payload.saleId === sale.id &&
     proof.event.source.module === 'sales' && journal.idempotencyKey === proof.event.idempotencyKey &&
-    !validateEntry(d.ledger, journal).length && journalNet(d.ledger, journal, 'cogs') === total &&
-    journalNet(d.ledger, journal, 'inventory') === -total
+    [journal, entry].every(j => !validateEntry(d.ledger, j).length &&
+      d.ledger.journal.filter(v => v.id === j.id).length === 1 &&
+      d.ledger.events.filter(v => v.id === j.eventId).length === 1) &&
+    journalNet(d.ledger, entry, 'cogs') === total && journalNet(d.ledger, entry, 'inventory') === -total
   return sale.items.flatMap((item, index) => {
     if (item.productId !== productId || item.serviceId !== undefined) return []
     const revenue = net && net.total === merchandiseOnly(sale) ? net.subtotals[index] : null
-    const cogs = costs && costs.total === sale.cogs ? costs.subtotals[index] : null
+    // Zero in an older sale can mean its acquisition cost was never entered.
+    const reviewed = verified && !!(sale.cogsZeroReview || sale.cogsRecoveryId)
+    const cogs = costs && costs.total === sale.cogs && (item.cost > 0 || reviewed) ? costs.subtotals[index] : null
     const bundled = item.use?.mode === 'included'
     const gross = verified && !bundled && revenue !== null && cogs !== null ? revenue - cogs : null
     return [{ item, revenue, cogs, gross, bundled, index }]
